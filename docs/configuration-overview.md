@@ -143,17 +143,17 @@ authorised to use it.
 
 | Field        | Type                 | Notes                                                  |
 | ------------ | -------------------- | ------------------------------------------------------ |
-| `path`       | string               | Anchored to the upstream path. Supports `*` and `**` wildcards. |
+| `path`       | string               | Anchored to the incoming request path before the destination base path is added. Supports `*` and `**` wildcards. |
 | `methods`     | map[string]RequestConstraint | Keys are HTTP verbs. Map a verb to `{}` to allow it without extra checks. |
-| `methods.<name>.query`   | map[string][]string | Each element is a list of allowed values per query key. All must match. |
-| `methods.<name>.headers` | map[string][]string | Header names and required values. Empty list checks only presence. |
-| `methods.<name>.body` | map[string]interface{} | Recursive subset of the request body (JSON or form). Arrays matched unordered. The proxy inspects `Content-Type`; unknown types skip body checks. |
+| `methods.<name>.query`   | map[string][]string | All values of a named key must match the list exactly, in any order. An empty list checks presence. |
+| `methods.<name>.headers` | map[string][]string | Header names are case-insensitive. Required values must match exactly, in any order. An empty list checks presence. |
+| `methods.<name>.body` | map[string]interface{} | JSON object subset with unordered arrays, or exact values per named form field. See [body constraints](allowlist-yaml.md) for supported encodings and limits. An unreadable or unsupported body fails the check. |
 
 ---
 
 ## 3  `denylist.yaml` – request blockers
 
-Denylists complement allowlists by describing requests that must never be forwarded. Each entry targets an integration and groups `CallRule` objects (the same schema as allowlist rules) per caller ID—just like the allowlist. Provide specific IDs for callers you want to block or use `"*"`/omit the field for a wildcard block. If **any** rule matches a request for that caller, the proxy immediately returns **403 Forbidden**.
+Denylists complement allowlists by describing requests that must never be forwarded. Each entry targets an integration and groups `CallRule` objects (the same schema as allowlist rules) per caller ID—just like the allowlist. Provide specific IDs for callers you want to block or use `"*"`/omit the field for a wildcard block. The proxy checks these rules before the allowlist. A match returns **403 Forbidden**. Additional field values cannot cancel a match. When a rule reaches a query or body check that cannot be evaluated, the request is blocked.
 
 ```yaml
 - integration: example
@@ -187,7 +187,7 @@ Denylists complement allowlists by describing requests that must never be forwar
 | `integration` | string             | Integration name (case-insensitive).                                        |
 | `callers`     | array of callers   | Per-caller deny rules. Omit `id` or set to `"*"` for a wildcard entry.      |
 
-> **Performance note** Low‑level matching adds negligible latency (<50 µs at 10 rules). Tune rule ordering so the most frequent match comes first.
+> **Performance note** The proxy parses query parameters and the body on demand, then reuses the result across rules for the same request.
 
 ---
 

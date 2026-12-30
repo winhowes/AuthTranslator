@@ -387,3 +387,23 @@ func TestValidateAllowlistRejectsAmbiguousEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicySyntaxSharedByAllowlistsAndDenylists(t *testing.T) {
+	for _, tc := range []struct {
+		id, method string
+		headers    map[string][]string
+	}{
+		{" Alice", "GET", nil}, {"*", "BAD METHOD", nil},
+		{"*", "GET", map[string][]string{"bad name": {"x"}}},
+		{"*", "GET", map[string][]string{"X-Test": {"x"}, "x-test": {"y"}}},
+		{"*", "GET", map[string][]string{"X-Test": {"a\r\nb"}}},
+	} {
+		rules := []CallRule{{Path: "/", Methods: map[string]RequestConstraint{tc.method: {Headers: tc.headers}}}}
+		if err := validateAllowlistEntry("valid", []CallerConfig{{ID: tc.id, Rules: rules}}); err == nil {
+			t.Errorf("accepted %+v in allowlist", tc)
+		}
+		if err := validateDenylistCallers("valid", []DenylistCaller{{ID: tc.id, Rules: rules}}); err == nil {
+			t.Errorf("accepted %+v in denylist", tc)
+		}
+	}
+}

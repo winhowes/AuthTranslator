@@ -12,34 +12,6 @@ var denylists = struct {
 	m map[string]map[string][]CallRule
 }{m: make(map[string]map[string][]CallRule)}
 
-func validateDenylist(name, caller string, rules []CallRule) error {
-	seen := make(map[string]map[string]struct{})
-	for ri, r := range rules {
-		path := strings.TrimSpace(r.Path)
-		if path == "" {
-			return fmt.Errorf("caller %s rule %d missing path", caller, ri)
-		}
-		if len(r.Methods) == 0 {
-			return fmt.Errorf("caller %s rule %d has no methods", caller, ri)
-		}
-		if seen[path] == nil {
-			seen[path] = make(map[string]struct{})
-		}
-		for m := range r.Methods {
-			method := strings.TrimSpace(m)
-			if method == "" {
-				return fmt.Errorf("caller %s rule %d invalid method %q", caller, ri, m)
-			}
-			method = strings.ToUpper(method)
-			if _, dup := seen[path][method]; dup {
-				return fmt.Errorf("duplicate rule for caller %s path %q method %s (rule %d)", caller, path, method, ri)
-			}
-			seen[path][method] = struct{}{}
-		}
-	}
-	return nil
-}
-
 func validateDenylistCallers(name string, callers []DenylistCaller) error {
 	seen := make(map[string]struct{})
 	for ci, c := range callers {
@@ -51,7 +23,7 @@ func validateDenylistCallers(name string, callers []DenylistCaller) error {
 			return fmt.Errorf("duplicate caller id %q in denylist %s (index %d)", id, name, ci)
 		}
 		seen[id] = struct{}{}
-		if err := validateDenylist(name, id, c.Rules); err != nil {
+		if err := validatePolicyRules(id, c.Rules); err != nil {
 			return err
 		}
 	}
@@ -73,13 +45,7 @@ func buildDenylist(name string, callers []DenylistCaller) (map[string][]CallRule
 		rules := make([]CallRule, len(caller.Rules))
 		for i := range caller.Rules {
 			r := caller.Rules[i]
-			r.Segments = splitPath(r.Path)
-			methods := make(map[string]RequestConstraint, len(r.Methods))
-			for method, cons := range r.Methods {
-				cleaned := strings.ToUpper(strings.TrimSpace(method))
-				methods[cleaned] = cons
-			}
-			r.Methods = methods
+			normalizeRule(&r)
 			rules[i] = r
 		}
 		processed[id] = rules
@@ -157,7 +123,7 @@ func (check *requestCheck) matchDenylistRules(rules []CallRule, segments []strin
 		if !ok {
 			continue
 		}
-		if ok, _ := check.matches(cons); ok {
+		if ok, _ := check.matches(cons, denyMode); ok {
 			return true, rule.Path
 		}
 	}

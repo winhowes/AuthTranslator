@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"mime"
 	"net/http"
@@ -178,7 +177,7 @@ func validateRequest(r *http.Request, c RequestConstraint) bool {
 // describing the first failure encountered when the request does not satisfy
 // the constraint.
 func validateRequestReason(r *http.Request, c RequestConstraint) (bool, string) {
-	return (&requestCheck{r: r}).matches(c)
+	return (&requestCheck{r: r}).matches(c, allowMode)
 }
 
 // requestCheck lazily decodes a request once, even if it matches many rules.
@@ -187,6 +186,7 @@ type requestCheck struct {
 	r         *http.Request
 	segments  []string
 	query     url.Values
+	queryErr  error
 	bodyRead  bool
 	bodyError string
 	jsonBody  map[string]any
@@ -200,50 +200,79 @@ func (check *requestCheck) path(p string) []string {
 	return check.segments
 }
 
-func (check *requestCheck) matches(c RequestConstraint) (bool, string) {
+type constraintMode uint8
+
+const (
+	allowMode constraintMode = iota
+	denyMode
+)
+
+// A constrained field must contain exactly the requested values for an allow
+// rule. For deny rules, extra values cannot cancel a match. Unspecified
+// fields are ignored in both modes. An empty list checks only presence.
+func (mode constraintMode) valuesMatch(got, want []string) bool {
+	if len(want) == 0 {
+		return len(got) > 0
+	}
+	if len(got) < len(want) || mode == allowMode && len(got) != len(want) {
+		return false
+	}
+	if len(want) == 1 {
+		return slices.Contains(got, want[0])
+	}
+	counts := make(map[string]int, len(want))
+	for _, v := range want {
+		counts[v]++
+	}
+	missing := len(want)
+	for _, v := range got {
+		if counts[v] > 0 {
+			counts[v]--
+			missing--
+		}
+	}
+	return missing == 0
+}
+
+func (mode constraintMode) matchQuery(vals url.Values, rule map[string][]string) (bool, string) {
+	for k, want := range rule {
+		present, ok := vals[k]
+		if !ok {
+			return false, "missing query param " + k
+		}
+		if !mode.valuesMatch(present, want) {
+			return false, "query param " + k + " value mismatch"
+		}
+	}
+	return true, ""
+}
+
+func (check *requestCheck) matches(c RequestConstraint, mode constraintMode) (bool, string) {
 	r := check.r
-	for name, wantVals := range c.Headers {
+	for name, want := range c.Headers {
 		canon := http.CanonicalHeaderKey(name)
-		gotVals, ok := r.Header[canon]
+		got, ok := r.Header[canon]
+		if canon == "Host" {
+			got, ok = []string{r.Host}, r.Host != ""
+		}
 		if !ok {
 			return false, "missing header " + canon
 		}
-		for _, want := range wantVals {
-			found := false
-			for _, got := range gotVals {
-				if got == want {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false, fmt.Sprintf("missing header %s=%s", canon, want)
-			}
+		if !mode.valuesMatch(got, want) {
+			return false, "header " + canon + " value mismatch"
 		}
 	}
-
 	if len(c.Query) > 0 {
 		if check.query == nil {
-			check.query = r.URL.Query()
+			check.query, check.queryErr = url.ParseQuery(r.URL.RawQuery)
 		}
-		vals := check.query
-		for k, wantVals := range c.Query {
-			present, ok := vals[k]
-			if !ok {
-				return false, "missing query param " + k
-			}
-			for _, want := range wantVals {
-				found := false
-				for _, got := range present {
-					if got == want {
-						found = true
-						break
-					}
-				}
-				if !found {
-					return false, fmt.Sprintf("missing query param %s=%s", k, want)
-				}
-			}
+		// A failed parse can return partial results. Never use those for
+		// authorization, including subsequent rules on the same request.
+		if check.queryErr != nil {
+			return mode == denyMode, "invalid query encoding"
+		}
+		if ok, reason := mode.matchQuery(check.query, c.Query); !ok {
+			return false, reason
 		}
 	}
 
@@ -255,18 +284,21 @@ func (check *requestCheck) matches(c RequestConstraint) (bool, string) {
 		check.bodyError = check.parseBody()
 	}
 	if check.bodyError != "" {
-		return false, check.bodyError
+		return mode == denyMode, check.bodyError
 	}
 	if check.form != nil {
-		return matchFormReason(check.form, c.Body)
+		return mode.matchFormReason(check.form, c.Body)
 	}
 	return matchBodyMapReason(check.jsonBody, c.Body)
 }
 
 func (check *requestCheck) parseBody() string {
-	mediaType, _, err := mime.ParseMediaType(check.r.Header.Get("Content-Type"))
+	if len(check.r.Header.Values("Content-Type")) != 1 || len(check.r.Header.Values("Content-Encoding")) != 0 {
+		return "unsupported content type for body constraint"
+	}
+	mediaType, params, err := mime.ParseMediaType(check.r.Header.Get("Content-Type"))
 	isJSON := mediaType == "application/json" || (strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))
-	if err != nil || (!isJSON && mediaType != "application/x-www-form-urlencoded") {
+	if err != nil || params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8") || (!isJSON && mediaType != "application/x-www-form-urlencoded") {
 		return "unsupported content type for body constraint"
 	}
 	body, err := authplugins.GetBody(check.r)
@@ -274,7 +306,9 @@ func (check *requestCheck) parseBody() string {
 		return "error reading body"
 	}
 	if isJSON {
-		if err := json.Unmarshal(body, &check.jsonBody); err != nil {
+		var ok bool
+		check.jsonBody, ok = decodePolicyBody(body)
+		if !ok {
 			return "invalid json"
 		}
 	} else {
@@ -286,73 +320,46 @@ func (check *requestCheck) parseBody() string {
 	return ""
 }
 
-func matchForm(vals url.Values, rule map[string]interface{}) bool {
-	ok, _ := matchFormReason(vals, rule)
-	return ok
+func formValues(v any) ([]string, bool) {
+	switch want := v.(type) {
+	case string:
+		return []string{want}, true
+	case []any:
+		values := make([]string, 0, len(want))
+		for _, elem := range want {
+			s, ok := elem.(string)
+			if !ok {
+				return nil, false
+			}
+			values = append(values, s)
+		}
+		return values, true
+	default:
+		return nil, false
+	}
 }
 
-func matchFormReason(vals url.Values, rule map[string]interface{}) (bool, string) {
+func (mode constraintMode) matchFormReason(vals url.Values, rule map[string]interface{}) (bool, string) {
 	for k, v := range rule {
 		present, ok := vals[k]
 		if !ok {
 			return false, "missing form field " + k
 		}
-		switch want := v.(type) {
-		case string:
-			found := false
-			for _, got := range present {
-				if got == want {
-					found = true
-					break
-				}
+		values, ok := formValues(v)
+		if !ok {
+			// JSON-only predicates cannot be checked against form data.
+			// For a deny rule, treat this field conservatively and keep
+			// checking the other fields, independent of map iteration order.
+			if mode == denyMode {
+				continue
 			}
-			if !found {
-				return false, fmt.Sprintf("form field %s=%s not found", k, want)
-			}
-		case []interface{}:
-			for _, elem := range want {
-				s, ok := elem.(string)
-				if !ok {
-					return false, "invalid rule"
-				}
-				found := false
-				for _, got := range present {
-					if got == s {
-						found = true
-						break
-					}
-				}
-				if !found {
-					return false, fmt.Sprintf("form field %s=%s not found", k, s)
-				}
-			}
-		default:
 			return false, "invalid rule"
+		}
+		if !mode.valuesMatch(present, values) {
+			return false, "form field " + k + " value mismatch"
 		}
 	}
 	return true, ""
-}
-
-func matchQuery(vals url.Values, rule map[string][]string) bool {
-	for k, wantVals := range rule {
-		present, ok := vals[k]
-		if !ok {
-			return false
-		}
-		for _, want := range wantVals {
-			found := false
-			for _, got := range present {
-				if got == want {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func matchBodyMap(data map[string]interface{}, rule map[string]interface{}) bool {
@@ -403,12 +410,8 @@ func matchValueReason(data, rule interface{}, path string) (bool, string) {
 		}
 		return true, ""
 	default:
-		if df, ok := toFloat(data); ok {
-			if rf, ok2 := toFloat(rv); ok2 {
-				if df == rf {
-					return true, ""
-				}
-			}
+		if numericEqual(data, rule) {
+			return true, ""
 		}
 		if data == rule {
 			return true, ""
@@ -420,37 +423,6 @@ func matchValueReason(data, rule interface{}, path string) (bool, string) {
 func matchValue(data, rule interface{}) bool {
 	ok, _ := matchValueReason(data, rule, "")
 	return ok
-}
-
-func toFloat(v interface{}) (float64, bool) {
-	switch n := v.(type) {
-	case int:
-		return float64(n), true
-	case int8:
-		return float64(n), true
-	case int16:
-		return float64(n), true
-	case int32:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case uint:
-		return float64(n), true
-	case uint8:
-		return float64(n), true
-	case uint16:
-		return float64(n), true
-	case uint32:
-		return float64(n), true
-	case uint64:
-		return float64(n), true
-	case float32:
-		return float64(n), true
-	case float64:
-		return n, true
-	default:
-		return 0, false
-	}
 }
 
 // findConstraint returns the first path and method match, without checking a body.
@@ -492,7 +464,7 @@ func (check *requestCheck) allowed(integration string, callers map[string]Caller
 		if check.r == nil {
 			return cons, true, ""
 		}
-		if ok, reason := check.matches(cons); ok {
+		if ok, reason := check.matches(cons, allowMode); ok {
 			return cons, true, ""
 		} else if firstReason == "" {
 			firstReason = reason

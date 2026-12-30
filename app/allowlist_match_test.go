@@ -80,7 +80,7 @@ func TestValidateRequestFormBody(t *testing.T) {
 
 func TestValidateRequestQuery(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "http://x?a=1&a=2&b=3", nil)
-	cons := RequestConstraint{Query: map[string][]string{"a": {"1"}, "b": {"3"}}}
+	cons := RequestConstraint{Query: map[string][]string{"a": {"1", "2"}, "b": {"3"}}}
 	if !validateRequest(r, cons) {
 		t.Fatal("expected query match")
 	}
@@ -242,7 +242,7 @@ func recursiveMatchSegments(pattern, path []string) bool {
 	return false
 }
 
-func TestToFloatVariousTypes(t *testing.T) {
+func TestNumericPolicyTypes(t *testing.T) {
 	cases := []struct {
 		val  interface{}
 		want float64
@@ -263,9 +263,8 @@ func TestToFloatVariousTypes(t *testing.T) {
 		{"nope", 0, false},
 	}
 	for i, tt := range cases {
-		got, ok := toFloat(tt.val)
-		if ok != tt.ok || (ok && got != tt.want) {
-			t.Errorf("case %d: toFloat(%T)=(%v,%v) want (%v,%v)", i, tt.val, got, ok, tt.want, tt.ok)
+		if numericEqual(tt.val, tt.want) != tt.ok {
+			t.Errorf("case %d: numeric comparison failed for %T", i, tt.val)
 		}
 	}
 }
@@ -322,5 +321,82 @@ func TestMatchBodyMapFailure(t *testing.T) {
 	rule := map[string]interface{}{"a": "b", "c": "d"}
 	if matchBodyMap(data, rule) {
 		t.Fatal("expected matchBodyMap to fail")
+	}
+}
+
+func TestPolicyJSONNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		json string
+		rule any
+		want bool
+	}{
+		{"9007199254740993", int64(9007199254740993), true},
+		{"9007199254740992", int64(9007199254740993), false},
+		{"9007199254740993", int64(9007199254740992), false},
+		{"18446744073709551615", uint64(18446744073709551615), true},
+		{"9.007199254740993e15", int64(9007199254740993), true},
+		{"1.000", 1, true}, {"1.00000000000000001", 1, false},
+		{"-0", 0, true}, {"0.3", float64(0.3), true}, {"1e-25", 0, false},
+		{`"123"`, 123, false}, {"123", "123", false}, {"false", false, true}, {"null", nil, true},
+	} {
+		r := newRequest("POST", "http://test", "application/json", []byte(`{"id":`+tc.json+`}`))
+		if got := validateRequest(r, RequestConstraint{Body: map[string]any{"id": tc.rule}}); got != tc.want {
+			t.Errorf("%s vs %#v matched %t", tc.json, tc.rule, got)
+		}
+	}
+}
+
+func TestPolicyJSONRequiresUnambiguousObjects(t *testing.T) {
+	for _, body := range []string{
+		`{"a":1,"a":2}`, `{"a":null,"\u0061":2}`, `{"nested":[{"a":1,"a":1}]}`,
+		`{"a":{},"b":{"x":1,"x":2}}`, `{"a":1} {"a":2}`, `{"a":1} null`, `{"a":1} junk`,
+		`{"a":tr`, `{not-a-key}`, `{"a":[}`, `{"a":[1,]}`, `{"a":1`, "null", "[]", "", "{\"\xff\":1}",
+		`{"n":1e99999999}`, `{"n":` + strings.Repeat("1", 257) + "}",
+		`{"x":` + strings.Repeat("[", 129) + strings.Repeat("]", 129) + "}",
+		`{"x":[` + strings.Repeat("0,", 100_000) + "0]}",
+	} {
+		if _, ok := decodePolicyBody([]byte(body)); ok {
+			t.Errorf("accepted %.70q", body)
+		}
+	}
+	if _, ok := decodePolicyBody([]byte(`{"a":[{},true,0,null],"b":{"a":1}}`)); !ok {
+		t.Fatal("different objects can reuse a key")
+	}
+}
+
+func TestPolicyRepeatedFields(t *testing.T) {
+	for _, tc := range []struct {
+		got, want   []string
+		allow, deny bool
+	}{
+		{[]string{"1", "2"}, []string{"1"}, false, true},
+		{[]string{"2", "1"}, []string{"1", "2"}, true, true},
+		{[]string{"1", "1"}, []string{"1"}, false, true},
+		{[]string{"1", "2"}, []string{"1", "1"}, false, false},
+		{[]string{"1", "1"}, []string{"1", "1"}, true, true},
+		{[]string{"1", "1", "2"}, []string{"1", "2"}, false, true},
+		{[]string{"1"}, []string{"1", "2"}, false, false},
+		{[]string{"1", "2"}, nil, true, true},
+		{nil, nil, false, false},
+	} {
+		if allowMode.valuesMatch(tc.got, tc.want) != tc.allow || denyMode.valuesMatch(tc.got, tc.want) != tc.deny {
+			t.Errorf("got %v vs %v", tc.got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		r *http.Request
+		c RequestConstraint
+	}{
+		{httptest.NewRequest("GET", "/?env=prod&env=dev", nil), RequestConstraint{Query: map[string][]string{"env": {"prod"}}}},
+		{newRequest("POST", "/", "application/x-www-form-urlencoded", []byte("env=prod&env=dev")), RequestConstraint{Body: map[string]any{"env": "prod"}}},
+		{&http.Request{Header: http.Header{"X-Env": []string{"dev", "prod"}}}, RequestConstraint{Headers: map[string][]string{"X-Env": {"prod"}}}},
+	} {
+		check := requestCheck{r: tc.r}
+		if ok, _ := check.matches(tc.c, allowMode); ok {
+			t.Error("extra value allowed")
+		}
+		if ok, _ := check.matches(tc.c, denyMode); !ok {
+			t.Error("extra value canceled a block")
+		}
 	}
 }

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
@@ -370,7 +372,7 @@ func TestConstraintMatchesRequestForm(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://form/path", strings.NewReader(vals.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	cons := RequestConstraint{Body: map[string]interface{}{
-		"a": []interface{}{"1"},
+		"a": []interface{}{"1", "2"},
 		"b": "x",
 	}}
 	if !validateRequest(req, cons) {
@@ -504,5 +506,131 @@ func TestConstraintMatchesRequestFormParseError(t *testing.T) {
 	cons := RequestConstraint{Body: map[string]interface{}{"foo": "bar"}}
 	if validateRequest(req, cons) {
 		t.Fatal("expected form parse error to fail constraint match")
+	}
+}
+
+func TestPolicyProxyBoundaries(t *testing.T) {
+	const name = "policy-boundaries"
+	var hits atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		b, err := io.ReadAll(r.Body)
+		if err != nil || string(b) != `{"env":"prod"}` || r.URL.RawQuery != "id=ok" {
+			t.Errorf("unexpected forwarded data %q, %v", b, err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	intg := Integration{Name: name, Destination: backend.URL, InRateLimit: 100, OutRateLimit: 100}
+	if err := AddIntegration(&intg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(name) })
+	rule := func(path string, c RequestConstraint) CallRule {
+		return CallRule{Path: path, Methods: map[string]RequestConstraint{"POST": c}}
+	}
+	const private = "sample-policy-value"
+	if err := SetDenylist(name, []DenylistCaller{{Rules: []CallRule{
+		rule("/body", RequestConstraint{Body: map[string]any{"env": "dev"}}),
+		rule("/query", RequestConstraint{Query: map[string][]string{"id": {"blocked"}}}),
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetAllowlist(name, []CallerConfig{{Rules: []CallRule{
+		rule("/body", RequestConstraint{}),
+		rule("/query", RequestConstraint{}),
+		rule("/restricted", RequestConstraint{Headers: map[string][]string{"X-Item": {private}}}),
+		rule("/params", RequestConstraint{Query: map[string][]string{"id": {private}}}),
+		rule("/form", RequestConstraint{Body: map[string]any{"env": private}}),
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	const form = "application/x-www-form-urlencoded"
+	const js = "application/json"
+	for _, tc := range []struct {
+		target, media, body string
+		status              int
+	}{
+		{"/body?id=ok", js, `{"env":"prod"}`, 204},
+		{"/body", js, `{"env":"dev"}`, 403},
+		{"/body", js, `{"env":"dev","env":"prod"}`, 403},
+		{"/body", js, `{"env":`, 403},
+		{"/body", "text/plain", "unknown", 403},
+		{"/body", form, "env=%zz", 403},
+		{"/body", form, "env=prod&env=dev", 403},
+		{"/body", js + "; charset=iso-8859-1", `{"env":"prod"}`, 403},
+		{"/query?id=ok&id=blocked", "", "", 403},
+		{"/query?id=ok&other=%zz", "", "", 403},
+		{"/restricted", "", "", 403},
+		{"/params?id=oops", "", "", 403},
+		{"/form", form, "env=oops", 403},
+	} {
+		req := httptest.NewRequest("POST", "http://"+name+tc.target, strings.NewReader(tc.body))
+		req.Header.Set("X-Item", "wrong")
+		if tc.media != "" {
+			req.Header.Set("Content-Type", tc.media)
+		}
+		rec := httptest.NewRecorder()
+		proxyHandler(rec, req)
+		if rec.Code != tc.status {
+			t.Errorf("%s, %q got %d want %d", tc.target, tc.body, rec.Code, tc.status)
+		}
+		message := rec.Body.String() + rec.Header().Get("X-AT-Error-Reason")
+		for _, data := range []string{private, "X-Item", "env=", "/body", "/query"} {
+			if strings.Contains(message, data) {
+				t.Errorf("policy details in response %q", message)
+			}
+		}
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("unexpected upstream call count %d", n)
+	}
+}
+
+func TestDenylistParsingFailuresRemainClosed(t *testing.T) {
+	cons := RequestConstraint{Body: map[string]any{"env": "dev"}}
+	for _, header := range []string{"Content-Type", "Content-Encoding"} {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(`{"env":"prod"}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Add(header, "application/json")
+		check := requestCheck{r: r}
+		if ok, _ := check.matches(cons, denyMode); !ok {
+			t.Errorf("unchecked %s", header)
+		}
+		if ok, _ := check.matches(cons, allowMode); ok {
+			t.Errorf("allowed %s", header)
+		}
+	}
+	r := httptest.NewRequest("POST", "/?env=prod&extra=%zz", strings.NewReader(`{"env":"prod"}`))
+	r.Header.Set("Content-Type", "application/json")
+	old := authplugins.MaxBodySize
+	authplugins.MaxBodySize = 1
+	defer func() { authplugins.MaxBodySize = old }()
+	check := requestCheck{r: r}
+	for _, c := range []RequestConstraint{cons, {Query: map[string][]string{"env": {"prod"}}}} {
+		if ok, _ := check.matches(c, allowMode); ok {
+			t.Error("partial parse matched allow rule")
+		}
+		if ok, _ := check.matches(c, denyMode); !ok {
+			t.Error("cached parse failure skipped a block")
+		}
+	}
+}
+
+func TestDenylistConstraintAlternatives(t *testing.T) {
+	rules := []CallRule{}
+	for _, host := range []string{"one.test", "two.test"} {
+		rules = append(rules, CallRule{Path: "/post", Methods: map[string]RequestConstraint{"POST": {Headers: map[string][]string{"Host": {host}}}}})
+	}
+	deny, err := buildDenylist("valid", []DenylistCaller{{ID: "*", Rules: rules}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"one.test", "two.test", "three.test"} {
+		r := httptest.NewRequest("POST", "http://"+host+"/post", nil)
+		check := requestCheck{r: r}
+		if blocked, _ := check.denied(deny, "alice"); blocked != (host != "three.test") {
+			t.Errorf("incorrect policy decision for %s", host)
+		}
 	}
 }
