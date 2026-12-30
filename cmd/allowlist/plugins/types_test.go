@@ -39,3 +39,16 @@ func TestRequestConstraintQueryRoundTrip(t *testing.T) {
 		t.Fatalf("query missing from output: %s", out)
 	}
 }
+
+func TestRulesOmitOnlyWhenAbsent(t *testing.T) {
+	for _, caller := range []CallerConfig{{ID: "denied", Rules: Rules{}}, {ID: "absent"}, {ID: "read", Rules: Rules{{Path: "/"}}}} {
+		data, err := yaml.Marshal(caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result CallerConfig
+		if err := yaml.Unmarshal(data, &result); err != nil || !reflect.DeepEqual(result, caller) {
+			t.Fatalf("rule presence lost in %s, error %v", data, err)
+		}
+	}
+}

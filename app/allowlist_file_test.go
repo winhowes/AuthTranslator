@@ -167,3 +167,32 @@ func TestLoadParameterlessCapabilityFromCLI(t *testing.T) {
 		t.Fatal("lost the CLI's parameterless capability")
 	}
 }
+
+func TestExplicitEmptyRulesOverrideWildcard(t *testing.T) {
+	file := writeTempFile(t, `- integration: example
+  callers:
+  - id: service
+    rules: []
+  - id: "*"
+    rules: [{path: /, methods: {GET: {}}}]
+`)
+	defer os.Remove(file)
+	entries, err := loadAllowlists(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAllowlistEntries(entries); err != nil {
+		t.Fatal(err)
+	}
+	callers, err := buildAllowlist("example", entries[0].Callers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := &requestCheck{}
+	if _, ok, _ := check.allowed("example", callers, "service", "/", "GET"); ok {
+		t.Fatal("empty permissions inherited wildcard access")
+	}
+	if _, ok, _ := check.allowed("example", callers, "other", "/", "GET"); !ok {
+		t.Fatal("wildcard access was lost for an unrelated caller")
+	}
+}

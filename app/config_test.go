@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
 func TestLoadConfigInvalidFile(t *testing.T) {
@@ -138,7 +140,7 @@ func TestLoadConfigRequiresSingleCompleteDocument(t *testing.T) {
 func TestConfigDocumentLimit(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "cfg")
 	const valid = "integrations: []\n#"
-	if err := os.WriteFile(file, []byte(valid+strings.Repeat("a", maxConfigSize+1-len(valid))), 0600); err != nil {
+	if err := os.WriteFile(file, []byte(valid+strings.Repeat("a", configfile.MaxSize+1-len(valid))), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := loadConfig(file); err == nil || !strings.Contains(err.Error(), "16 MiB") {
@@ -178,5 +180,14 @@ func TestValidateAliasedConfiguration(t *testing.T) {
 		if _, err := loadConfig(file); (err != nil) != (data == "[null]") {
 			t.Fatalf("aliased list %s, error %v", data, err)
 		}
+	}
+}
+
+func TestConfigurationYAMLErrorsOmitValues(t *testing.T) {
+	file := writeTempFile(t, "integrations:\n  - name: example\n    in_rate_limit: private\n")
+	defer os.Remove(file)
+	_, err := loadConfig(file)
+	if err == nil || !strings.Contains(err.Error(), "line 3") || strings.Contains(err.Error(), "private") {
+		t.Fatalf("expected line number without the scalar value, got %v", err)
 	}
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -25,8 +24,6 @@ import (
 	"syscall"
 	"time"
 
-	yaml "go.yaml.in/yaml/v3"
-
 	"github.com/fsnotify/fsnotify"
 
 	http3 "github.com/quic-go/quic-go/http3"
@@ -37,6 +34,7 @@ import (
 	_ "github.com/winhowes/AuthTranslator/app/metrics/plugins"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
+	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
 // version is the application version. It can be overridden at build time using
@@ -62,10 +60,6 @@ type Config struct {
 	Integrations []Integration `json:"integrations" yaml:"integrations"`
 }
 
-// A truncated document, an extra YAML document, or a partial read must not
-// silently replace a live policy. An empty list is expressed explicitly as [].
-const maxConfigSize = 16 << 20
-
 func decodeDocument(filename string, dest any) error {
 	f, err := openSource(filename)
 	if err != nil {
@@ -73,60 +67,7 @@ func decodeDocument(filename string, dest any) error {
 	}
 	defer f.Close()
 
-	data, err := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
-	if err != nil {
-		return err
-	}
-	if len(data) > maxConfigSize {
-		return errors.New("configuration document exceeds 16 MiB")
-	}
-
-	// YAML silently discards null elements when decoding into slices of
-	// structs. Inspect the structure before decoding into the strict schema.
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	var doc yaml.Node
-	if err := dec.Decode(&doc); err != nil {
-		return errors.New("missing or malformed YAML document")
-	}
-	if err := dec.Decode(&yaml.Node{}); err != io.EOF {
-		return errors.New("expected exactly one YAML document")
-	}
-	if err := validateStructure(&doc, make(map[*yaml.Node]bool)); err != nil {
-		return err
-	}
-
-	dec = yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	return dec.Decode(dest)
-}
-
-// Plugin parameters and body constraints are application data. They can
-// deliberately contain nulls. Configuration structure must be explicit.
-func validateStructure(node *yaml.Node, checked map[*yaml.Node]bool) error {
-	for i, child := range node.Content {
-		if node.Kind == yaml.MappingNode && i%2 == 1 {
-			switch node.Content[i-1].Value {
-			case "params", "body":
-				continue
-			}
-		}
-		if child.ShortTag() == "!!null" {
-			return fmt.Errorf("unexpected null at line %d, use an explicit list or object", child.Line)
-		}
-		// An anchor may come from opaque plugin data. Validate its content
-		// once when referenced from a structural field, even for cycles.
-		if child.Alias != nil {
-			child = child.Alias
-			if checked[child] {
-				continue
-			}
-			checked[child] = true
-		}
-		if err := validateStructure(child, checked); err != nil {
-			return err
-		}
-	}
-	return nil
+	return configfile.Decode(f, dest)
 }
 
 func loadEntries[T any](filename string) ([]T, error) {

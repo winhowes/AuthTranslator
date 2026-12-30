@@ -42,7 +42,7 @@ func validateAllowlistEntry(name string, callers []CallerConfig) error {
 			return fmt.Errorf("duplicate caller id %q", id)
 		}
 		seenIDs[id] = struct{}{}
-		if len(c.Rules) == 0 && len(c.Capabilities) == 0 {
+		if c.Rules == nil && len(c.Capabilities) == 0 {
 			return fmt.Errorf("caller %q has no rules or capabilities", id)
 		}
 		ruleSeen := make(map[string]map[string][]RequestConstraint)

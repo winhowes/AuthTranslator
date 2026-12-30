@@ -279,7 +279,7 @@ func TestRemoveEntryDeletesCaller(t *testing.T) {
 	if err := yaml.Unmarshal(out, &entries); err != nil {
 		t.Fatalf("failed to unmarshal: %v", err)
 	}
-	want := []plugins.AllowlistEntry{}
+	want := []plugins.AllowlistEntry{{Integration: "foo", Callers: []plugins.CallerConfig{}}}
 	if !reflect.DeepEqual(entries, want) {
 		t.Fatalf("entries mismatch:\n%v\nwant\n%v", entries, want)
 	}
@@ -669,7 +669,7 @@ func TestRemoveEntrySkipsOtherCallers(t *testing.T) {
 	}
 }
 
-func TestRemoveEntryFormatsParamsNull(t *testing.T) {
+func TestRemoveEntryMissingLeavesFileUntouched(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "allow.yaml")
 
@@ -694,9 +694,8 @@ func TestRemoveEntryFormatsParamsNull(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed reading file: %v", err)
 	}
-	dataStr := string(out)
-	if !strings.Contains(dataStr, "params: null") {
-		t.Fatalf("expected params to be null, got: %s", dataStr)
+	if !bytes.Equal(data, out) {
+		t.Fatal("a missing capability must leave the document untouched")
 	}
 }
 
@@ -833,8 +832,8 @@ func TestMainAddRemoveCommands(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	var entries []plugins.AllowlistEntry
 	yaml.Unmarshal(data, &entries)
-	if len(entries) != 0 {
-		t.Fatalf("expected no entries, got %v", entries)
+	if len(entries) != 1 || entries[0].Integration != "foo" || entries[0].Callers == nil || len(entries[0].Callers) != 0 {
+		t.Fatalf("expected explicit empty callers, got %v", entries)
 	}
 }
 
@@ -993,5 +992,101 @@ func TestMainNoArgs(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "Usage: allowlist") {
 		t.Fatalf("unexpected output: %s", out)
+	}
+}
+
+func TestRemoveEntryPreservesRulesAndWildcardBoundaries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "allowlist.yaml")
+	old := *file
+	*file = path
+	t.Cleanup(func() { *file = old })
+	input := `- integration: test
+  callers:
+  - id: user
+    capabilities: [{name: old}]
+  - id: editor
+    capabilities: [{name: old}]
+    rules:
+    - path: /keep
+      methods:
+        GET:
+          query:
+            q: ["params: {}"]
+  - id: reader
+    rules: [{path: /direct, methods: {GET: {}}}]
+  - capabilities: [{name: wildcard}]
+`
+	if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, caller := range []string{"user", "editor", "reader"} {
+		removeEntry([]string{"-integration", "test", "-caller", caller, "-capability", "old"})
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []plugins.AllowlistEntry
+	if err := yaml.Unmarshal(data, &entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || len(entries[0].Callers) != 4 {
+		t.Fatalf("lost a caller: %s", data)
+	}
+	callers := entries[0].Callers
+	if callers[0].Rules == nil || len(callers[0].Rules) != 0 || len(callers[0].Capabilities) != 0 {
+		t.Fatal("a named caller would have inherited wildcard access")
+	}
+	if len(callers[1].Capabilities) != 0 || callers[1].Rules[0].Methods["GET"].Query["q"][0] != "params: {}" || callers[2].Rules[0].Path != "/direct" {
+		t.Fatal("a direct rule was lost or rewritten")
+	}
+	if len(callers[3].Capabilities) != 1 {
+		t.Fatal("lost wildcard")
+	}
+	addEntry([]string{"-integration", "test", "-caller", "*", "-capability", fullAccessCapability})
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(data, &entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries[0].Callers) != 4 || len(entries[0].Callers[3].Capabilities) != 2 {
+		t.Fatalf("implicit wildcard was duplicated: %s", data)
+	}
+}
+
+func TestCommandsPreserveInvalidOrAmbiguousDocuments(t *testing.T) {
+	old := *file
+	t.Cleanup(func() { *file = old })
+	*file = filepath.Join(t.TempDir(), "allow.yaml")
+	for _, doc := range []string{"", "null", "-", "[]\n---\n[]", "[{integration: test, unknown: value}]"} {
+		if err := os.WriteFile(*file, []byte(doc), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, command := range []func([]string) bool{addEntry, removeEntry} {
+			out := captureStderr(func() {
+				command([]string{"-integration", "test", "-caller", "user", "-capability", fullAccessCapability})
+			})
+			if data, err := os.ReadFile(*file); err != nil || string(data) != doc || out == "" {
+				t.Fatalf("expected %q to be preserved with an error, got %q (%v, %q)", doc, data, err, out)
+			}
+		}
+	}
+}
+
+func TestMainEditFailuresReturnNonzero(t *testing.T) {
+	for _, op := range []string{"add", "remove"} {
+		file := filepath.Join(t.TempDir(), "allowlist.yaml")
+		if op == "add" {
+			if err := os.WriteFile(file, []byte("[]\n---\n[]"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=TestAllowlistMainHelper", "--", "-file", file, op, "-integration", "test", "-caller", "one", "-capability", fullAccessCapability)
+		cmd.Env = append(os.Environ(), "GO_WANT_ALLOWLIST_HELPER=1")
+		if out, err := cmd.CombinedOutput(); err == nil || len(out) == 0 || cmd.ProcessState.ExitCode() != 1 {
+			t.Fatalf("%s returned %v with output %s", op, err, out)
+		}
 	}
 }

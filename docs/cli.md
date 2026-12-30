@@ -62,6 +62,10 @@ go run ./cmd/integrations delete slack -file config.yaml
 allowlist <command> [flags]
 ```
 
+The allowlist CLI rejects unreadable or malformed inputs and exits with a nonzero status without rewriting the file. Use `[]` for an intentionally empty policy.
+
+Removing a capability preserves direct rules and unrelated callers. When the last caller is removed the CLI writes `callers: []`, which denies everyone for that integration. When a named caller would inherit wildcard permissions, the CLI writes `rules: []` for that caller to keep access revoked.
+
 ### Common commands
 
 | Command  | Purpose                                              |

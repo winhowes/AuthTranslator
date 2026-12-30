@@ -1,16 +1,18 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
-	yaml "go.yaml.in/yaml/v3"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
+	yaml "go.yaml.in/yaml/v3"
+
 	"github.com/winhowes/AuthTranslator/cmd/allowlist/plugins"
+	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
 var (
@@ -37,9 +39,13 @@ func main() {
 	case "list":
 		listCaps()
 	case "add":
-		addEntry(flag.Args()[1:])
+		if !addEntry(flag.Args()[1:]) {
+			os.Exit(1)
+		}
 	case "remove":
-		removeEntry(flag.Args()[1:])
+		if !removeEntry(flag.Args()[1:]) {
+			os.Exit(1)
+		}
 	default:
 		usage()
 		os.Exit(1)
@@ -68,7 +74,7 @@ func listCaps() {
 	}
 }
 
-func addEntry(args []string) {
+func addEntry(args []string) bool {
 	fs := flag.NewFlagSet("add", flag.ExitOnError)
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "Usage: allowlist add [flags]\n\n")
@@ -82,32 +88,24 @@ func addEntry(args []string) {
 	if *integ == "" || *caller == "" || *capName == "" {
 		fmt.Println("-integration, -caller and -capability required")
 		fs.Usage()
-		return
+		return false
 	}
 	params, err := parseParams(*paramList)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return
+		return false
 	}
 
 	wantName := strings.ToLower(*integ)
 	if err := plugins.ValidateCapability(wantName, plugins.CapabilityConfig{Name: *capName, Params: params}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return
+		return false
 	}
 
-	// load file
-	data, err := os.ReadFile(*file)
-	if err != nil && !os.IsNotExist(err) {
+	entries, err := readEntries(true)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return
-	}
-	var entries []plugins.AllowlistEntry
-	if len(data) > 0 {
-		if err := yaml.Unmarshal(data, &entries); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return
-		}
+		return false
 	}
 	// find integration
 	var entry *plugins.AllowlistEntry
@@ -126,7 +124,7 @@ func addEntry(args []string) {
 	// find caller
 	var callerCfg *plugins.CallerConfig
 	for i := range entry.Callers {
-		if entry.Callers[i].ID == *caller {
+		if callerID(entry.Callers[i]) == *caller {
 			callerCfg = &entry.Callers[i]
 			break
 		}
@@ -147,14 +145,40 @@ func addEntry(args []string) {
 		callerCfg.Capabilities = append(callerCfg.Capabilities, plugins.CapabilityConfig{Name: *capName, Params: params})
 	}
 
+	saveEntries(entries)
+	return true
+}
+
+func callerID(c plugins.CallerConfig) string {
+	if c.ID == "" {
+		return "*"
+	}
+	return c.ID
+}
+
+func readEntries(create bool) ([]plugins.AllowlistEntry, error) {
+	f, err := os.Open(*file)
+	if err != nil {
+		if create && os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+	var entries []plugins.AllowlistEntry
+	if err := configfile.Decode(f, &entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func saveEntries(entries []plugins.AllowlistEntry) {
 	out, err := yamlMarshal(entries)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		exitFunc(1)
 	}
-	out = bytes.ReplaceAll(out, []byte("params: {}"), []byte("params: null"))
-
-	if err := writeFile(*file, out, 0644); err != nil {
+	if err := writeFile(*file, out, 0600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		exitFunc(1)
 	}
@@ -258,7 +282,7 @@ func parseParamValue(raw string) (interface{}, error) {
 	}
 }
 
-func removeEntry(args []string) {
+func removeEntry(args []string) bool {
 	fs := flag.NewFlagSet("remove", flag.ExitOnError)
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "Usage: allowlist remove [flags]\n\n")
@@ -272,64 +296,48 @@ func removeEntry(args []string) {
 	if *integ == "" || *caller == "" || *capName == "" {
 		fmt.Println("-integration, -caller and -capability required")
 		fs.Usage()
-		return
+		return false
 	}
 
-	data, err := os.ReadFile(*file)
+	entries, err := readEntries(false)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return
-	}
-	var entries []plugins.AllowlistEntry
-	if err := yaml.Unmarshal(data, &entries); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return
+		return false
 	}
 
-	wantName := strings.ToLower(*integ)
 	for ei := range entries {
-		if strings.ToLower(entries[ei].Integration) != wantName {
+		entry := &entries[ei]
+		if !strings.EqualFold(entry.Integration, *integ) {
 			continue
 		}
-		entries[ei].Integration = wantName
-		for ci := range entries[ei].Callers {
-			if entries[ei].Callers[ci].ID != *caller {
+		for ci := range entry.Callers {
+			c := &entry.Callers[ci]
+			if callerID(*c) != *caller {
 				continue
 			}
-			caps := entries[ei].Callers[ci].Capabilities
-			for i := 0; i < len(caps); i++ {
-				if caps[i].Name == *capName {
-					caps = append(caps[:i], caps[i+1:]...)
-					i--
-					continue
+			prev := len(c.Capabilities)
+			c.Capabilities = slices.DeleteFunc(c.Capabilities, func(cap plugins.CapabilityConfig) bool {
+				return cap.Name == *capName
+			})
+			if len(c.Capabilities) == prev {
+				return true
+			}
+			if len(c.Capabilities) == 0 && c.Rules == nil {
+				wildcard := slices.ContainsFunc(entry.Callers, func(other plugins.CallerConfig) bool {
+					return callerID(other) == "*"
+				})
+				if *caller != "*" && wildcard {
+					// Removing the caller would grant the wildcard's permissions.
+					c.Rules = plugins.Rules{}
+				} else {
+					// An explicit empty caller list still protects this integration.
+					entry.Callers = slices.Delete(entry.Callers, ci, ci+1)
 				}
 			}
-			if len(caps) == 0 {
-				entries[ei].Callers = append(entries[ei].Callers[:ci], entries[ei].Callers[ci+1:]...)
-			} else {
-				for i := range caps {
-					if len(caps[i].Params) == 0 {
-						caps[i].Params = nil
-					}
-				}
-				entries[ei].Callers[ci].Capabilities = caps
-			}
-			break
+			entry.Integration = strings.ToLower(*integ)
+			saveEntries(entries)
+			return true
 		}
-		if len(entries[ei].Callers) == 0 {
-			entries = append(entries[:ei], entries[ei+1:]...)
-		}
-		break
 	}
-
-	out, err := yamlMarshal(entries)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		exitFunc(1)
-	}
-	out = bytes.ReplaceAll(out, []byte("params: {}"), []byte("params: null"))
-	if err := writeFile(*file, out, 0644); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		exitFunc(1)
-	}
+	return true
 }
