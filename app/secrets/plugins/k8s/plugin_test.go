@@ -3,12 +3,16 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -244,5 +248,72 @@ func TestK8sDoError(t *testing.T) {
 	p := k8sPlugin{}
 	if _, err := p.Load(context.Background(), "ns/sec#foo"); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestClusterTransportAndRotation(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		want := "Bearer first"
+		if calls.Add(1) > 1 {
+			want = "Bearer second"
+		}
+		if r.Header.Get("Authorization") != want {
+			t.Error("did not reread the service account token")
+		}
+		fmt.Fprint(w, `{"data":{"foo":"YmFy"}}`)
+	}))
+	defer srv.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	restore := writeFiles(t, "first\n", string(ca))
+	defer restore()
+	host, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBERNETES_SERVICE_HOST", host)
+	t.Setenv("KUBERNETES_SERVICE_PORT", port)
+	p := k8sPlugin{}
+	load := func() {
+		t.Helper()
+		if result, err := p.Load(t.Context(), "ns/sec#foo"); err != nil || result != "bar" {
+			t.Fatalf("got %q %v", result, err)
+		}
+	}
+	load()
+	first := cluster.transport
+	if err := os.WriteFile(tokenPath, []byte("second"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	load()
+	if first != cluster.transport {
+		t.Fatal("discarded a reusable transport")
+	}
+	if err := os.WriteFile(caPath, append(ca, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	load()
+	if first == cluster.transport {
+		t.Fatal("did not replace transport for updated CA")
+	}
+	if err := os.WriteFile(caPath, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Load(t.Context(), "ns/sec#foo"); err == nil {
+		t.Fatal("used stale CA")
+	}
+	if err := os.WriteFile(tokenPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Load(t.Context(), "ns/sec#foo"); err == nil || !strings.Contains(err.Error(), "service account") {
+		t.Fatal("accepted an empty token")
+	}
+}
+
+func TestClusterReferenceValidation(t *testing.T) {
+	for _, id := range []string{"a/../private#key", "ns/secret/other#key", "ns/secret?private#key", "ns/secret#invalid/private"} {
+		if _, err := (k8sPlugin{}).Load(t.Context(), id); err == nil || !strings.Contains(err.Error(), "reference") || strings.Contains(err.Error(), "private") {
+			t.Fatalf("expected a generic reference error, got %v", err)
+		}
 	}
 }

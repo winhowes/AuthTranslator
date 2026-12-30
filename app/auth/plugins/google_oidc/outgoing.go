@@ -83,7 +83,7 @@ func fetchToken(ctx context.Context, aud string) (string, time.Time, error) {
 		return "", time.Time{}, fmt.Errorf("invalid metadata endpoint")
 	}
 	req.Header.Set("Metadata-Flavor", "Google")
-	body, _, err := credentials.Request(HTTPClient, req)
+	body, _, err := credentials.MetadataRequest(HTTPClient, req)
 	if err != nil {
 		return "", time.Time{}, err
 	}

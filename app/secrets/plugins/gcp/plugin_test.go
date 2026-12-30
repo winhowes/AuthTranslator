@@ -38,7 +38,7 @@ func (t *tokenThenError) RoundTrip(r *http.Request) (*http.Response, error) {
 		t.done = true
 		rec := httptest.NewRecorder()
 		rec.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(rec).Encode(map[string]string{"access_token": "tok"})
+		json.NewEncoder(rec).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
 		return rec.Result(), nil
 	}
 	return nil, fmt.Errorf("net err")
@@ -65,7 +65,7 @@ func TestGCPKMSLoad(t *testing.T) {
 			if r.Header.Get("Metadata-Flavor") != "Google" {
 				t.Errorf("missing metadata header")
 			}
-			json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
+			json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
 		case strings.HasSuffix(r.URL.Path, ":decrypt"):
 			if r.Header.Get("Authorization") != "Bearer tok" {
 				t.Errorf("missing auth header")
@@ -127,7 +127,7 @@ func TestGCPKMSTokenDecodeError(t *testing.T) {
 	defer restore()
 
 	p := gcpKMSPlugin{}
-	if _, err := p.Load(context.Background(), "projects/p/k:cipher"); err == nil {
+	if _, err := p.Load(context.Background(), "projects/p/locations/l/keyRings/r/cryptoKeys/k:cipher"); err == nil {
 		t.Fatal("expected decode error")
 	}
 }
@@ -136,7 +136,7 @@ func TestGCPKMSDecryptDecodeError(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/token"):
-			json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
+			json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
 		case strings.HasSuffix(r.URL.Path, ":decrypt"):
 			w.Write([]byte("badjson"))
 		default:
@@ -157,7 +157,7 @@ func TestGCPKMSInvalidPlaintext(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/token"):
-			json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
+			json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
 		case strings.HasSuffix(r.URL.Path, ":decrypt"):
 			json.NewEncoder(w).Encode(map[string]string{"plaintext": "!bad"})
 		default:
@@ -178,7 +178,7 @@ func TestGCPKMSDecryptFail(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/token"):
-			json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
+			json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
 		case strings.HasSuffix(r.URL.Path, ":decrypt"):
 			http.Error(w, "fail", http.StatusInternalServerError)
 		default:
@@ -212,31 +212,24 @@ func TestGCPKMSTokenRequestError(t *testing.T) {
 	}
 }
 
-func TestGCPKMSMetadataRequestCreateError(t *testing.T) {
-	old := httpNewRequest
-	httpNewRequest = func(method, url string, body io.Reader) (*http.Request, error) { return nil, fmt.Errorf("bad req") }
-	defer func() { httpNewRequest = old }()
-
+func TestGCPKMSCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 	p := gcpKMSPlugin{}
-	if _, err := p.Load(context.Background(), "projects/p/locations/l/keyRings/r/cryptoKeys/k:cipher"); err == nil {
-		t.Fatal("expected error")
+	if _, err := p.Load(ctx, "projects/p/locations/l/keyRings/r/cryptoKeys/k:cipher"); err != context.Canceled {
+		t.Fatalf("metadata call ignored cancellation: %v", err)
 	}
 }
 
 func TestGCPKMSDecryptRequestCreateError(t *testing.T) {
-	count := 0
 	oldReq := httpNewRequest
 	httpNewRequest = func(method, url string, body io.Reader) (*http.Request, error) {
-		count++
-		if count == 1 {
-			return oldReq(method, url, body)
-		}
 		return nil, fmt.Errorf("bad req")
 	}
 	defer func() { httpNewRequest = oldReq }()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
+		json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
 	}))
 	defer ts.Close()
 	restore := setGCPTestClient(ts)
@@ -250,7 +243,7 @@ func TestGCPKMSDecryptRequestCreateError(t *testing.T) {
 
 func TestGCPKMSDecryptNetworkError(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
+		json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
 	}))
 	defer ts.Close()
 	u, _ := url.Parse(ts.URL)
@@ -274,7 +267,7 @@ func TestGCPKMSMarshalError(t *testing.T) {
 	defer func() { jsonMarshal = oldM }()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
+		json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
 	}))
 	defer ts.Close()
 	restore := setGCPTestClient(ts)
@@ -283,5 +276,50 @@ func TestGCPKMSMarshalError(t *testing.T) {
 	p := gcpKMSPlugin{}
 	if _, err := p.Load(context.Background(), "projects/p/locations/l/keyRings/r/cryptoKeys/k:cipher"); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+type contextTransport func(*http.Request) (*http.Response, error)
+
+func (f contextTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGCPKMSRequestBoundaries(t *testing.T) {
+	type key struct{}
+	ctx := context.WithValue(t.Context(), key{}, "marker")
+	old := HTTPClient
+	t.Cleanup(func() { HTTPClient = old })
+	calls := 0
+	HTTPClient = &http.Client{Transport: contextTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Context().Value(key{}) != "marker" {
+			t.Fatal("lost context")
+		}
+		resp := httptest.NewRecorder()
+		switch calls {
+		case 1:
+			if r.URL.Host != "metadata.google.internal" || r.Header.Get("Authorization") != "" {
+				t.Fatal("metadata request was misdirected")
+			}
+			fmt.Fprint(resp, `{"access_token":"private","expires_in":60}`)
+		case 2:
+			if r.URL.Host != "cloudkms.googleapis.com" || r.Header.Get("Authorization") != "Bearer private" {
+				t.Fatal("wrong KMS endpoint or credential")
+			}
+			resp.Header().Set("Location", "https://other.example/private")
+			resp.WriteHeader(307)
+			fmt.Fprint(resp, "private")
+		default:
+			t.Fatal("unexpected request")
+		}
+		return resp.Result(), nil
+	})}
+	p := gcpKMSPlugin{}
+	for _, id := range []string{"invalid:private", "projects/p/locations/l/keyRings/r/cryptoKeys/k?private:x", "projects/p/locations/l/keyRings/r/cryptoKeys/k:private"} {
+		if _, err := p.Load(ctx, id); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatalf("expected a redacted error, got %v", err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("got %d requests", calls)
 	}
 }

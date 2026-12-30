@@ -1,18 +1,23 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
+	"net"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
@@ -24,6 +29,8 @@ import (
 type k8sPlugin struct{}
 
 var (
+	dnsName    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
+	secretKey  = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 	httpClient = &http.Client{Timeout: 5 * time.Second}
 	tokenPath  = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	caPath     = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
@@ -32,24 +39,45 @@ var (
 	newRequest = http.NewRequestWithContext
 )
 
+// Reuse the pool for successive reads but reload the CA and service-account
+// token on every lookup. Retire idle connections when the CA changes.
+var cluster struct {
+	sync.Mutex
+	ca        []byte
+	transport *http.Transport
+}
+
+func clusterTransport(ca []byte) (*http.Transport, error) {
+	cluster.Lock()
+	defer cluster.Unlock()
+	if cluster.transport != nil && bytes.Equal(cluster.ca, ca) {
+		return cluster.transport, nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		return nil, fmt.Errorf("invalid cluster CA")
+	}
+	if cluster.transport != nil {
+		cluster.transport.CloseIdleConnections()
+	}
+	cluster.ca = bytes.Clone(ca)
+	cluster.transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}, IdleConnTimeout: 90 * time.Second}
+	return cluster.transport, nil
+}
+
 func (k8sPlugin) Prefix() string { return "k8s" }
 
 func (k8sPlugin) Load(ctx context.Context, id string) (string, error) {
-	parts := strings.SplitN(id, "#", 2)
-	if len(parts) != 2 {
-		return "", fmt.Errorf("invalid k8s id: %s", id)
+	ref, key, _ := strings.Cut(id, "#")
+	namespace, name, _ := strings.Cut(ref, "/")
+	if !dnsName.MatchString(namespace) || strings.Contains(namespace, ".") || !dnsName.MatchString(name) || !secretKey.MatchString(key) {
+		return "", fmt.Errorf("invalid k8s reference")
 	}
-	secretRef, key := parts[0], parts[1]
-	nsName := strings.SplitN(secretRef, "/", 2)
-	if len(nsName) != 2 || nsName[0] == "" || nsName[1] == "" || key == "" {
-		return "", fmt.Errorf("invalid k8s id: %s", id)
-	}
-	namespace, name := nsName[0], nsName[1]
-
 	host := os.Getenv("KUBERNETES_SERVICE_HOST")
 	port := os.Getenv("KUBERNETES_SERVICE_PORT")
-	if host == "" || port == "" {
-		return "", fmt.Errorf("not running in a cluster")
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 || net.ParseIP(host) == nil && !dnsName.MatchString(host) {
+		return "", fmt.Errorf("invalid cluster address")
 	}
 
 	token, err := readFile(tokenPath)
@@ -61,43 +89,43 @@ func (k8sPlugin) Load(ctx context.Context, id string) (string, error) {
 		return "", err
 	}
 
-	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(caData)
+	bearer := strings.TrimSpace(string(token))
+	if !credentials.ValidToken(bearer) {
+		return "", fmt.Errorf("invalid service account token")
+	}
+	apiURL := fmt.Sprintf("https://%s/api/v1/namespaces/%s/secrets/%s", net.JoinHostPort(host, port), namespace, name)
+	req, err := newRequest(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("invalid Kubernetes endpoint")
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
 
-	client := httpClient
+	client := *httpClient
 	if client.Transport == nil {
-		client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}, Timeout: client.Timeout}
+		client.Transport, err = clusterTransport(caData)
+		if err != nil {
+			return "", err
+		}
 	}
 
-	apiURL := fmt.Sprintf("https://%s:%s/api/v1/namespaces/%s/secrets/%s", host, port, namespace, name)
-	req, err := newRequest(ctx, "GET", apiURL, nil)
+	// A 1 MiB Secret expands when represented as base64 in JSON.
+	data, _, err := credentials.RequestLimit(&client, req, 2<<20)
 	if err != nil {
 		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("k8s request failed: %s: %s", resp.Status, body)
 	}
 	var out struct {
 		Data map[string]string `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
+	if json.Unmarshal(data, &out) != nil {
+		return "", fmt.Errorf("invalid Kubernetes response")
 	}
 	valB64, ok := out.Data[key]
 	if !ok {
-		return "", fmt.Errorf("key %s not found in secret %s/%s", key, namespace, name)
+		return "", fmt.Errorf("key not found in Kubernetes Secret")
 	}
 	val, err := base64.StdEncoding.DecodeString(valB64)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("invalid Kubernetes secret data")
 	}
 	return string(val), nil
 }

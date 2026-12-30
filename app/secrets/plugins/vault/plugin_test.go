@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -97,7 +98,7 @@ func TestVaultLoadDecodeError(t *testing.T) {
 	restore := setVaultTestClient(ts)
 	defer restore()
 
-	t.Setenv("VAULT_ADDR", "http://vault")
+	t.Setenv("VAULT_ADDR", "https://vault")
 	t.Setenv("VAULT_TOKEN", "tok")
 
 	p := vaultPlugin{}
@@ -114,7 +115,7 @@ func TestVaultLoadValueMissing(t *testing.T) {
 	restore := setVaultTestClient(ts)
 	defer restore()
 
-	t.Setenv("VAULT_ADDR", "http://vault")
+	t.Setenv("VAULT_ADDR", "https://vault")
 	t.Setenv("VAULT_TOKEN", "tok")
 
 	p := vaultPlugin{}
@@ -138,7 +139,7 @@ func TestVaultLoadNetworkError(t *testing.T) {
 	HTTPClient = &http.Client{Transport: errorRoundTripper{}}
 	defer func() { HTTPClient = old }()
 
-	t.Setenv("VAULT_ADDR", "http://vault")
+	t.Setenv("VAULT_ADDR", "https://vault")
 	t.Setenv("VAULT_TOKEN", "tok")
 
 	p := vaultPlugin{}
@@ -152,7 +153,7 @@ func TestVaultLoadRequestError(t *testing.T) {
 	newRequest = func(string, string, io.Reader) (*http.Request, error) { return nil, fmt.Errorf("bad") }
 	defer func() { newRequest = oldReq }()
 
-	t.Setenv("VAULT_ADDR", "http://vault")
+	t.Setenv("VAULT_ADDR", "https://vault")
 	t.Setenv("VAULT_TOKEN", "tok")
 
 	p := vaultPlugin{}
@@ -169,7 +170,7 @@ func TestVaultLoadValueField(t *testing.T) {
 	restore := setVaultTestClient(ts)
 	defer restore()
 
-	t.Setenv("VAULT_ADDR", "http://vault")
+	t.Setenv("VAULT_ADDR", "https://vault")
 	t.Setenv("VAULT_TOKEN", "tok")
 
 	p := vaultPlugin{}
@@ -179,5 +180,27 @@ func TestVaultLoadValueField(t *testing.T) {
 	}
 	if got != "secret" {
 		t.Fatalf("expected secret, got %s", got)
+	}
+}
+
+func TestVaultRejectsInvalidPathsAndRedirects(t *testing.T) {
+	t.Setenv("VAULT_TOKEN", "private")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/base/v1/secret/foo" {
+			t.Errorf("unexpected redirect or path %s", r.URL.Path)
+		}
+		http.Redirect(w, r, "/target", 307)
+	}))
+	defer srv.Close()
+	t.Setenv("VAULT_ADDR", srv.URL+"/base")
+	for _, id := range []string{"secret/../private", "/secret//private", "secret/private?other", "secret/foo"} {
+		_, err := (vaultPlugin{}).Load(t.Context(), id)
+		if err == nil || strings.Contains(err.Error(), "private") || id == "secret/foo" && !strings.Contains(err.Error(), "307") {
+			t.Fatalf("expected redacted failure, got %v", err)
+		}
+	}
+	t.Setenv("VAULT_ADDR", "http://vault.example.org")
+	if _, err := (vaultPlugin{}).Load(t.Context(), "secret/foo"); err == nil || !strings.Contains(err.Error(), "VAULT_ADDR") {
+		t.Fatalf("expected rejection before sending a token, got %v", err)
 	}
 }
