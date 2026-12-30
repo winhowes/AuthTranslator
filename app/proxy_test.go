@@ -11,9 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	jose "github.com/golang-jwt/jwt/v5"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	_ "github.com/winhowes/AuthTranslator/app/auth/plugins/token"
 	"github.com/winhowes/AuthTranslator/app/metrics"
@@ -1463,5 +1465,138 @@ func TestProxyHeaderCleanupAndStableIntegrationLimit(t *testing.T) {
 		if w.Code != tc.want {
 			t.Fatalf("route %s got %d want %d", tc.route, w.Code, tc.want)
 		}
+	}
+}
+
+func TestDelegatedOAuthExample(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	t.Setenv("ORDERS_SIGNING_KEY", key)
+	t.Setenv("INTROSPECTION_SECRET", "resource")
+	t.Setenv("EXCHANGE_SECRET", "exchange")
+	var introspections, exchanges atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, password, ok := r.BasicAuth()
+		if !ok || id != "orders-proxy" || r.Method != "POST" || r.ParseForm() != nil {
+			t.Error("malformed provider request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/introspect":
+			introspections.Add(1)
+			if password != "resource" {
+				t.Error("wrong introspection credential")
+			}
+			who := r.PostForm.Get("token")
+			if who == "revoked" {
+				fmt.Fprint(w, `{"active":false}`)
+				return
+			}
+			fmt.Fprintf(w, `{"active":true,"sub":%q,"iss":"https://identity.example.com","aud":"orders-proxy","scope":"orders.read"}`, who)
+		case "/token":
+			exchanges.Add(1)
+			if password != "exchange" || r.PostForm.Get("audience") != "orders-api" || r.PostForm.Get("scope") != "orders.read" || r.PostForm.Get("grant_type") != "urn:ietf:params:oauth:grant-type:token-exchange" {
+				t.Error("wrong exchange parameters")
+			}
+			fmt.Fprintf(w, `{"access_token":"exchanged-%s","expires_in":3600}`, r.PostForm.Get("subject_token"))
+		default:
+			t.Errorf("unexpected provider URL %s", r.URL.Path)
+		}
+	}))
+	defer issuer.Close()
+
+	config, err := loadConfig("../examples/delegated.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := &config.Integrations[0]
+	i.IncomingAuth[0].Params["introspection_url"] = issuer.URL + "/introspect"
+	i.OutgoingAuth[0].Params["token_url"] = issuer.URL + "/token"
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	var callers []CallerConfig
+	for _, id := range []string{"alice", "bob"} {
+		callers = append(callers, CallerConfig{ID: id, Rules: []CallRule{{Path: "/list", Methods: map[string]RequestConstraint{"GET": {}}}}})
+	}
+	if err := SetAllowlist(i.Name, callers); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[any]bool{}
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if _, ok := authplugins.VerifiedToken(r.Context()); ok {
+			t.Error("inbound credential retained at handoff")
+		}
+		who := metrics.Caller(r.Context())
+		if r.Host != "orders.example.com" || r.Header.Get("Authorization") != "Bearer exchanged-"+who || len(r.Header.Values("Authorization")) != 1 {
+			t.Error("upstream did not receive only the delegated credential")
+		}
+		parsed, err := jose.Parse(r.Header.Get("X-Caller-Assertion"), func(*jose.Token) (any, error) { return []byte(key), nil }, jose.WithValidMethods([]string{"HS256"}), jose.WithIssuer("orders-proxy"), jose.WithAudience("orders-api"), jose.WithSubject(who), jose.WithExpirationRequired())
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims := parsed.Claims.(jose.MapClaims)
+		if claims["role"] != "reader" || claims["jti"] == nil || seen[claims["jti"]] {
+			t.Error("invalid or repeated assertion")
+		}
+		seen[claims["jti"]] = true
+		return &http.Response{Request: r, StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(who))}, nil
+	})
+	for _, tc := range []struct {
+		who  string
+		code int
+	}{{"revoked", 401}, {"eve", 403}, {"alice", 200}, {"bob", 200}, {"alice", 200}} {
+		r := httptest.NewRequest("GET", "http://orders/list", nil)
+		r.Header.Set("Authorization", "Bearer "+tc.who)
+		r.Header.Set("X-Caller-Assertion", "untrusted")
+		rr := httptest.NewRecorder()
+		proxyHandler(rr, r)
+		if rr.Code != tc.code || (tc.code == 200 && rr.Body.String() != tc.who) {
+			t.Fatalf("caller %s: code %d, body %s", tc.who, rr.Code, rr.Body.String())
+		}
+	}
+	if introspections.Load() != 5 || exchanges.Load() != 3 || len(seen) != 3 {
+		t.Fatalf("got %d introspections, %d exchanges and %d unique assertions", introspections.Load(), exchanges.Load(), len(seen))
+	}
+}
+
+func TestOAuthUnauthorizedRefreshesOnNextRequestWithoutReplay(t *testing.T) {
+	t.Setenv("OAUTH_APP_PRIVATE", "oauth-secret")
+	var exchanges atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"access_token":"service-%d","expires_in":3600}`, exchanges.Add(1))
+	}))
+	defer provider.Close()
+	i := &Integration{Name: "oauth-service", Destination: "https://api.example", OutgoingAuth: []AuthPluginConfig{
+		{Type: "oauth2", Params: map[string]any{"token_url": provider.URL, "client_id": "service", "client_secret": "env:OAUTH_APP_PRIVATE", "header": "X-Api-Key", "prefix": ""}},
+	}}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	calls := 0
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		status, want := http.StatusOK, "service-2"
+		if calls == 1 {
+			status, want = http.StatusUnauthorized, "service-1"
+		}
+		if r.Header.Get("X-Api-Key") != want {
+			t.Error("unexpected OAuth token at upstream")
+		}
+		return &http.Response{Request: r, StatusCode: status, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	for n, want := range []int{401, 200, 200} {
+		r := httptest.NewRequest("POST", "https://oauth-service/create", strings.NewReader("order"))
+		w := httptest.NewRecorder()
+		proxyHandler(w, r)
+		if w.Code != want || calls != n+1 {
+			t.Fatalf("status %d after %d requests", w.Code, calls)
+		}
+	}
+	if exchanges.Load() != 2 {
+		t.Fatalf("provider calls %d", exchanges.Load())
 	}
 }

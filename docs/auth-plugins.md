@@ -21,6 +21,7 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 | Inbound   | `google_oidc`      | Validates Google ID tokens. |
 | Inbound   | `hmac_signature`   | Generic HMAC validation using a shared secret. |
 | Inbound   | `jwt`              | Verifies JWTs with provided keys. |
+| Inbound   | [`oauth2`](oauth2.md#verify-incoming-access-tokens) | Introspects bearer tokens and checks issuer, audience, time, scopes and caller identity. |
 | Inbound   | `mtls`             | Requires a trusted client certificate. |
 | Inbound   | `envoy_xfcc`       | Validates caller SPIFFE URI from Envoy `X-Forwarded-Client-Cert`. |
 | Inbound   | `slack_signature`  | Validates Slack request signatures. |
@@ -34,6 +35,7 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 | Outbound  | `azure_managed_identity` | Retrieves an Azure access token from the Instance Metadata Service. |
 | Outbound  | `hmac_signature`   | Computes an HMAC for the request. |
 | Outbound  | `jwt`              | Signs a fresh JWT for each request or WebSocket handshake. |
+| Outbound  | [`oauth2`](oauth2.md#obtain-an-upstream-token) | Obtains and refreshes service tokens or exchanges a verified caller credential. |
 | Outbound  | `mtls`             | Sends a client certificate and exposes the CN via header. |
 | Outbound  | `token`            | Adds a token header on outgoing requests. |
 | Outbound  | `passthrough`      | Does nothing; useful when upstream handles auth. |
@@ -42,6 +44,10 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 ---
 
 ## Detailed examples
+
+### Inbound and outbound `oauth2`
+
+Use [OAuth 2.0](oauth2.md) to verify incoming tokens using introspection, acquire credentials with a client secret or signed assertion, rotate refresh tokens, or delegate a verified caller. Start with [service grants](../examples/oauth-grants.yaml) or the [delegated orders API](../examples/delegated.yaml).
 
 ### Inbound `jwt`
 
@@ -226,6 +232,7 @@ Return a *stable, non‑secret* string – e.g. the JWT `sub` or an mTLS SAN –
 
 | Credential type | Suggested ID | Why                      |
 | --------------- | ------------ | ------------------------ |
+| OAuth 2.0 | `caller_claim`, default `sub` | Required active, verified identity |
 | JWT             | `sub` claim  | Unique per user/service  |
 | mTLS            | SAN (SPIFFE) | Unique per workload      |
 | Basic           | username     | Simple & obvious         |

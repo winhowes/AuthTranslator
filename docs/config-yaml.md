@@ -33,7 +33,7 @@ Need to fan out to many subdomains? Use a `destination` with a wildcard host suc
 
 ## Multiple secrets
 
-Both incoming and outgoing plugin configs accept a list of `secrets:`. Incoming plugins try each secret until one matches, ignoring errors so callers aren’t blocked by a bad entry. Outgoing plugins pick one secret at random for every request, spreading traffic evenly across all configured secrets.
+Plugins such as `token` and `jwt` accept a list of `secrets`. Incoming plugins try the configured keys and can tolerate an unavailable entry. Outgoing static token and JWT plugins pick a secret at random on each request. [OAuth 2.0](oauth2.md) uses separate secret references for client authentication, refresh tokens and delegated grants.
 
 This allows for seamless rotation during credential changes and can help distribute load when upstream services rate-limit by token.
 

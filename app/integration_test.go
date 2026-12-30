@@ -89,6 +89,24 @@ func (s secretFailOutgoingPlugin) AddAuth(ctx context.Context, r *http.Request, 
 func (s secretFailOutgoingPlugin) RequiredParams() []string { return nil }
 func (s secretFailOutgoingPlugin) OptionalParams() []string { return nil }
 
+type providedSecretOutgoingPlugin struct{}
+
+type providedSecretConfig struct {
+	Ref string `json:"ref"`
+}
+
+func (p *providedSecretConfig) SecretRefs() []string { return []string{p.Ref} }
+
+func (p providedSecretOutgoingPlugin) Name() string { return "provided-secret-out" }
+func (p providedSecretOutgoingPlugin) ParseParams(map[string]interface{}) (interface{}, error) {
+	return &providedSecretConfig{Ref: "bogus:VAL"}, nil
+}
+func (p providedSecretOutgoingPlugin) AddAuth(ctx context.Context, r *http.Request, params interface{}) error {
+	return nil
+}
+func (p providedSecretOutgoingPlugin) RequiredParams() []string { return nil }
+func (p providedSecretOutgoingPlugin) OptionalParams() []string { return nil }
+
 func TestAddIntegrationMissingParam(t *testing.T) {
 	i := &Integration{
 		Name:         "test",
@@ -1139,6 +1157,18 @@ func TestPrepareIntegrationOutgoingSecretValidation(t *testing.T) {
 	}
 }
 
+func TestPrepareIntegrationOutgoingProvidedSecretValidation(t *testing.T) {
+	authplugins.RegisterOutgoing(providedSecretOutgoingPlugin{})
+	integ := &Integration{
+		Name:         "provided-secret-out",
+		Destination:  "http://example.com",
+		OutgoingAuth: []AuthPluginConfig{{Type: "provided-secret-out", Params: map[string]interface{}{}}},
+	}
+	if err := prepareIntegration(integ); err == nil || !strings.Contains(err.Error(), "unknown secret source") {
+		t.Fatalf("expected provided secret validation error, got %v", err)
+	}
+}
+
 func TestPrepareIntegrationWildcardPortHook(t *testing.T) {
 	orig := parseURL
 	parseURL = func(string) (*url.URL, error) {
@@ -1182,5 +1212,49 @@ func TestUpdateIntegrationError(t *testing.T) {
 	bad := &Integration{Name: "bad|name", Destination: "http://example.com"}
 	if err := UpdateIntegration(bad); err == nil {
 		t.Fatal("expected validation error")
+	}
+}
+
+func TestOAuthIntegrationValidatesNestedReferences(t *testing.T) {
+	for _, tc := range []struct {
+		incoming bool
+		params   map[string]any
+	}{
+		{true, map[string]any{"introspection_url": "https://oauth.test/check", "client_id": "proxy", "client_secret": "bogus:secret"}},
+		{false, map[string]any{"grant_type": "refresh_token", "refresh_token": "bogus:refresh"}},
+		{false, map[string]any{"grant_type": "token_exchange", "subject_token": "bogus:subject"}},
+		{false, map[string]any{"grant_type": "jwt_bearer", "assertion": map[string]any{"secrets": []string{"bogus:key"}, "issuer": "issuer", "subject": "sub"}}},
+		{false, map[string]any{"client_id": "proxy", "client_auth": "private_key_jwt", "client_assertion": map[string]any{"algorithm": "RS256", "secrets": []string{"bogus:pem"}}}},
+	} {
+		i := &Integration{Name: "invalid-ref", Destination: "https://api.test"}
+		auth := []AuthPluginConfig{{Type: "oauth2", Params: tc.params}}
+		if tc.incoming {
+			i.IncomingAuth = auth
+		} else {
+			tc.params["token_url"] = "https://oauth.test/token"
+			i.OutgoingAuth = auth
+		}
+		if err := prepareIntegration(i); err == nil || !strings.Contains(err.Error(), "unknown secret source") {
+			t.Fatalf("expected secret validation for %v, got %v", tc.params, err)
+		}
+	}
+}
+
+func TestOAuthGrantExamples(t *testing.T) {
+	cfg, err := loadConfig("../examples/oauth-grants.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Integrations) != 4 {
+		t.Fatalf("unexpected examples: %d", len(cfg.Integrations))
+	}
+	for n := range cfg.Integrations {
+		i := &cfg.Integrations[n]
+		if len(i.IncomingAuth) != 1 || len(i.OutgoingAuth) != 1 {
+			t.Fatalf("%s missing authentication", i.Name)
+		}
+		if err := prepareIntegration(i); err != nil {
+			t.Errorf("%s: %v", i.Name, err)
+		}
 	}
 }

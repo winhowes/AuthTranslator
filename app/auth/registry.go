@@ -38,6 +38,13 @@ type OutgoingAuthPlugin interface {
 	OptionalParams() []string
 }
 
+// CredentialInvalidator is an optional outgoing plugin hook. A 401 from
+// the upstream can retire the exact credential sent without replaying the
+// request or invalidating a newer credential from another request.
+type CredentialInvalidator interface {
+	Invalidate(r *http.Request, params any)
+}
+
 var incomingRegistry = map[string]IncomingAuthPlugin{}
 var outgoingRegistry = map[string]OutgoingAuthPlugin{}
 
