@@ -1388,6 +1388,9 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if len(integ.IncomingAuth) != 0 {
+		authplugins.ClearVerifiedToken(r)
+	}
 	if integ.proxy == nil {
 		metrics.IncInternalResponse(integ.Name, http.StatusBadGateway, internalReasonNoProxyConfigured)
 		w.Header().Set("X-AT-Upstream-Error", "false")

@@ -266,11 +266,35 @@ func TestGoogleOIDCIncomingAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keyCache.mu.Lock()
+	oldKeys, oldExpiry := keyCache.keys, keyCache.expiry
+	keyCache.keys = nil
+	keyCache.mu.Unlock()
+	t.Cleanup(func() {
+		keyCache.mu.Lock()
+		keyCache.keys, keyCache.expiry = oldKeys, oldExpiry
+		keyCache.mu.Unlock()
+	})
+	if _, ok := p.Identify(r, cfg); ok {
+		t.Fatal("identity before authentication")
+	}
 	if !p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected authentication to succeed")
 	}
+	// Simulate signing key rotation between authentication and identification.
+	keyCache.mu.Lock()
+	keyCache.keys = map[string]*rsa.PublicKey{}
+	keyCache.mu.Unlock()
 	if id, ok := p.Identify(r, cfg); !ok || id != "user1" {
 		t.Fatalf("unexpected identifier %s", id)
+	}
+	r.Header.Add("Authorization", "Bearer ambiguous")
+	if p.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("accepted ambiguous credentials")
+	}
+	r.Header.Set("Authorization", "Bearer "+tok)
+	if _, ok := p.Identify(r, cfg); ok {
+		t.Fatal("reused stale identity after failed authentication")
 	}
 	p.StripAuth(r, cfg)
 	if h := r.Header.Get("Authorization"); h != "" {

@@ -2,30 +2,28 @@ package jwt
 
 import (
 	"context"
-	"crypto"
-	"crypto/hmac"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/json"
-	"encoding/pem"
-	"fmt"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/winhowes/AuthTranslator/app/auth"
+	jose "github.com/golang-jwt/jwt/v5"
+	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
-// inParams configures JWT validation.
 type inParams struct {
-	Secrets  []string `json:"secrets"`
-	Audience string   `json:"audience"`
-	Issuer   string   `json:"issuer"`
-	Header   string   `json:"header"`
-	Prefix   string   `json:"prefix"`
+	Secrets    []string `json:"secrets"`
+	Algorithm  string   `json:"algorithm"`
+	Audience   string   `json:"audience"`
+	Issuer     string   `json:"issuer"`
+	Header     string   `json:"header"`
+	Prefix     string   `json:"prefix"`
+	RequireExp bool     `json:"require_exp"`
+	Leeway     string   `json:"leeway"`
+
+	parser *jose.Parser
+	keys   keyCache
 }
 
 type JWTAuth struct{}
@@ -33,215 +31,104 @@ type JWTAuth struct{}
 func (j *JWTAuth) Name() string             { return "jwt" }
 func (j *JWTAuth) RequiredParams() []string { return []string{"secrets"} }
 func (j *JWTAuth) OptionalParams() []string {
-	return []string{"audience", "issuer", "header", "prefix"}
+	return []string{"audience", "issuer", "header", "prefix", "algorithm", "require_exp", "leeway"}
 }
 
-func (j *JWTAuth) ParseParams(m map[string]interface{}) (interface{}, error) {
+func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 	p, err := authplugins.ParseParams[inParams](m)
 	if err != nil {
 		return nil, err
 	}
 	if len(p.Secrets) == 0 {
-		return nil, fmt.Errorf("missing secrets")
+		return nil, errors.New("missing secrets")
 	}
-	if p.Header == "" {
-		p.Header = "Authorization"
+	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
+		return nil, err
 	}
-	if p.Prefix == "" {
-		p.Prefix = "Bearer "
+	// Preserve existing HS256 and RS256 integrations. Explicitly pin all
+	// other algorithms. PEM material is never accepted as an HMAC key.
+	methods := []string{"HS256", "RS256"}
+	if p.Algorithm != "" {
+		if !supported(p.Algorithm) {
+			return nil, errors.New("unsupported JWT algorithm")
+		}
+		methods = []string{p.Algorithm}
 	}
+	options := []jose.ParserOption{jose.WithValidMethods(methods), jose.WithStrictDecoding(), jose.WithIssuedAt()}
+	if p.Audience != "" {
+		options = append(options, jose.WithAudience(p.Audience))
+	}
+	if p.Issuer != "" {
+		options = append(options, jose.WithIssuer(p.Issuer))
+	}
+	if p.RequireExp {
+		options = append(options, jose.WithExpirationRequired())
+	}
+	if p.Leeway != "" {
+		d, err := time.ParseDuration(p.Leeway)
+		if err != nil || d < 0 {
+			return nil, errors.New("invalid JWT leeway")
+		}
+		options = append(options, jose.WithLeeway(d))
+	}
+	p.parser = jose.NewParser(options...)
 	return p, nil
 }
 
-func parseHeaderPayload(tok string) (header map[string]interface{}, payload map[string]interface{}, parts []string, ok bool) {
-	parts = strings.Split(tok, ".")
-	if len(parts) != 3 {
-		return nil, nil, nil, false
-	}
-	hBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return nil, nil, nil, false
-	}
-	if err := json.Unmarshal(hBytes, &header); err != nil {
-		return nil, nil, nil, false
-	}
-	pBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, nil, nil, false
-	}
-	if err := json.Unmarshal(pBytes, &payload); err != nil {
-		return nil, nil, nil, false
-	}
-	return header, payload, parts, true
-}
-
-func verifyHS256(parts []string, key []byte) bool {
-	h := hmac.New(sha256.New, key)
-	h.Write([]byte(parts[0] + "." + parts[1]))
-	sig := h.Sum(nil)
-	expected := base64.RawURLEncoding.EncodeToString(sig)
-	return hmac.Equal([]byte(expected), []byte(parts[2]))
-}
-
-func verifyRS256(parts []string, pemData []byte) bool {
-	block, _ := pem.Decode(pemData)
-	if block == nil {
-		return false
-	}
-	var rsaPub *rsa.PublicKey
-	switch block.Type {
-	case "PUBLIC KEY":
-		pub, err := x509.ParsePKIXPublicKey(block.Bytes)
-		if err != nil {
-			return false
-		}
-		var ok bool
-		rsaPub, ok = pub.(*rsa.PublicKey)
-		if !ok {
-			return false
-		}
-	case "RSA PUBLIC KEY":
-		key, err := x509.ParsePKCS1PublicKey(block.Bytes)
-		if err != nil {
-			return false
-		}
-		rsaPub = key
-	default:
-		return false
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return false
-	}
-	hash := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, hash[:], sig) == nil
-}
-
-func isRSAPublicPEM(data []byte) bool {
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return false
-	}
-
-	switch block.Type {
-	case "PUBLIC KEY":
-		pub, err := x509.ParsePKIXPublicKey(block.Bytes)
-		if err != nil {
-			return false
-		}
-		_, ok := pub.(*rsa.PublicKey)
-		return ok
-	case "RSA PUBLIC KEY":
-		_, err := x509.ParsePKCS1PublicKey(block.Bytes)
-		return err == nil
-	default:
-		return false
-	}
-}
-
-func matchAudience(claim interface{}, want string) bool {
-	switch v := claim.(type) {
-	case string:
-		return v == want
-	case []interface{}:
-		for _, elem := range v {
-			if s, ok := elem.(string); ok && s == want {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p interface{}) bool {
+func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool {
+	authplugins.ClearVerifiedToken(r)
 	cfg, ok := p.(*inParams)
+	if !ok || cfg == nil || cfg.parser == nil {
+		return false
+	}
+	raw, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
 	if !ok {
 		return false
 	}
-	headerVal := r.Header.Get(cfg.Header)
-	if !strings.HasPrefix(headerVal, cfg.Prefix) {
-		return false
-	}
-	token := strings.TrimPrefix(headerVal, cfg.Prefix)
-	header, claims, parts, ok := parseHeaderPayload(token)
-	if !ok {
-		return false
-	}
-	alg, _ := header["alg"].(string)
-	verified := false
-	for _, ref := range cfg.Secrets {
-		key, err := secrets.LoadSecret(ctx, ref)
-		if err != nil {
-			continue
+	token, err := cfg.parser.Parse(raw, func(token *jose.Token) (any, error) {
+		if _, critical := token.Header["crit"]; critical {
+			return nil, errors.New("unsupported critical JWT headers")
 		}
-		switch alg {
-		case "HS256":
-			if isRSAPublicPEM([]byte(key)) {
+		keys := jose.VerificationKeySet{Keys: make([]jose.VerificationKey, 0, len(cfg.Secrets))}
+		for _, ref := range cfg.Secrets {
+			material, err := secrets.LoadSecret(ctx, ref)
+			if err != nil {
 				continue
 			}
-			if verifyHS256(parts, []byte(key)) {
-				verified = true
+			key, err := cfg.keys.get(token.Method.Alg(), material, false, len(cfg.Secrets))
+			if err == nil {
+				keys.Keys = append(keys.Keys, key)
 			}
-		case "RS256":
-			if verifyRS256(parts, []byte(key)) {
-				verified = true
-			}
-		default:
-			return false
 		}
-		if verified {
-			break
-		}
-	}
-	if !verified {
+		return keys, nil
+	})
+	if err != nil || !token.Valid || token.Claims.(jose.MapClaims) == nil {
 		return false
 	}
-	if aud := cfg.Audience; aud != "" {
-		if claim, ok := claims["aud"]; !ok || !matchAudience(claim, aud) {
-			return false
-		}
+	subject, err := token.Claims.GetSubject()
+	if err != nil || subject == "*" || strings.ContainsAny(subject, "\r\n") || (subject != "" && strings.TrimSpace(subject) == "") {
+		return false
 	}
-	if iss := cfg.Issuer; iss != "" {
-		if claim, ok := claims["iss"].(string); !ok || claim != iss {
-			return false
-		}
-	}
-	if exp, ok := claims["exp"].(float64); ok {
-		if int64(exp) < time.Now().Unix() {
-			return false
-		}
-	}
+	authplugins.SetVerifiedToken(r, cfg, raw, subject)
 	return true
 }
 
-func (j *JWTAuth) Identify(r *http.Request, p interface{}) (string, bool) {
+func (j *JWTAuth) Identify(r *http.Request, p any) (string, bool) {
 	cfg, ok := p.(*inParams)
+	if !ok || cfg == nil {
+		return "", false
+	}
+	raw, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
 	if !ok {
 		return "", false
 	}
-	headerVal := r.Header.Get(cfg.Header)
-	if !strings.HasPrefix(headerVal, cfg.Prefix) {
-		return "", false
-	}
-	token := strings.TrimPrefix(headerVal, cfg.Prefix)
-	_, claims, _, ok := parseHeaderPayload(token)
-	if !ok {
-		return "", false
-	}
-	sub, ok := claims["sub"].(string)
-	if !ok || sub == "" {
-		return "", false
-	}
-	return sub, true
+	return authplugins.VerifiedSubject(r, cfg, raw)
 }
 
-// StripAuth removes the JWT header from the request.
-func (j *JWTAuth) StripAuth(r *http.Request, p interface{}) {
-	cfg, ok := p.(*inParams)
-	if !ok {
-		return
+func (j *JWTAuth) StripAuth(r *http.Request, p any) {
+	if cfg, ok := p.(*inParams); ok && cfg != nil {
+		r.Header.Del(cfg.Header)
 	}
-	r.Header.Del(cfg.Header)
 }
 
 func init() { authplugins.RegisterIncoming(&JWTAuth{}) }

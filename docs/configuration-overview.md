@@ -70,10 +70,13 @@ When the configured destination host contains a `*`, each request **must** inclu
 #### `PluginSpec`
 
 ```yaml
- type: jwt
- params:
-   issuer: https://auth.example.com
-   audience: slack-proxy
+type: jwt
+params:
+  algorithm: RS256
+  secrets: [file:/run/secrets/public.pem]
+  issuer: https://auth.example.com
+  audience: slack-proxy
+  require_exp: true
 ```
 
 | Field    | Type            | Notes                                |

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	jose "github.com/golang-jwt/jwt/v5"
 	"github.com/winhowes/AuthTranslator/app/auth"
 )
 
@@ -215,49 +216,39 @@ func parseAndVerify(tok string) (map[string]interface{}, bool) {
 	return claims, true
 }
 
+var dateValidator = jose.NewValidator(jose.WithIssuedAt())
+
 func (g *GoogleOIDCAuth) Authenticate(ctx context.Context, r *http.Request, params interface{}) bool {
+	authplugins.ClearVerifiedToken(r)
 	cfg, ok := params.(*inParams)
+	if !ok || cfg == nil {
+		return false
+	}
+	token, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
 	if !ok {
 		return false
 	}
-	header := r.Header.Get(cfg.Header)
-	if !strings.HasPrefix(header, cfg.Prefix) {
-		return false
-	}
-	token := strings.TrimPrefix(header, cfg.Prefix)
 	claims, ok := parseAndVerify(token)
-	if !ok {
+	if !ok || !matchAudience(claims["aud"], cfg.Audience) || dateValidator.Validate(jose.MapClaims(claims)) != nil {
 		return false
 	}
-	if aud, ok := claims["aud"]; !ok || !matchAudience(aud, cfg.Audience) {
-		return false
-	}
-	if exp, ok := claims["exp"].(float64); ok && int64(exp) < time.Now().Unix() {
-		return false
-	}
+	sub, _ := claims["sub"].(string)
+	authplugins.SetVerifiedToken(r, cfg, token, sub)
 	return true
 }
 
-// Identify returns the token's subject claim when present.
+// Identify reuses the verified subject, avoiding a second RSA verification
+// and a potential second fetch when the provider rotates signing keys.
 func (g *GoogleOIDCAuth) Identify(r *http.Request, params interface{}) (string, bool) {
 	cfg, ok := params.(*inParams)
+	if !ok || cfg == nil {
+		return "", false
+	}
+	token, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
 	if !ok {
 		return "", false
 	}
-	header := r.Header.Get(cfg.Header)
-	if !strings.HasPrefix(header, cfg.Prefix) {
-		return "", false
-	}
-	token := strings.TrimPrefix(header, cfg.Prefix)
-	claims, ok := parseAndVerify(token)
-	if !ok {
-		return "", false
-	}
-	sub, ok := claims["sub"].(string)
-	if !ok || sub == "" {
-		return "", false
-	}
-	return sub, true
+	return authplugins.VerifiedSubject(r, cfg, token)
 }
 
 // StripAuth removes the Authorization header from the request.
