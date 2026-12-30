@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
-	"github.com/winhowes/AuthTranslator/app/auth/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
@@ -36,14 +35,7 @@ type clientParams struct {
 
 func validEndpoint(endpoint string) bool {
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-		return false
-	}
-	if u.Scheme == "https" {
-		return true
-	}
-	// Loopback is useful for local providers and tests.
-	return u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())
+	return err == nil && credentials.ValidEndpoint(u)
 }
 
 func (c *clientParams) prepare(endpoint string) error {

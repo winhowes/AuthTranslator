@@ -288,7 +288,7 @@ func TestOpenSourceHTTPStatus(t *testing.T) {
 		rc.Close()
 		t.Fatal("expected error")
 	}
-	want := fmt.Sprintf("remote fetch %s failed: 418 I'm a teapot", srv.URL)
+	want := fmt.Sprintf("remote fetch %s failed: HTTP 418", srv.URL)
 	if err.Error() != want {
 		t.Fatalf("unexpected error %v", err)
 	}
@@ -318,7 +318,7 @@ func TestOpenSourceHTTPRequestError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for invalid URL")
 	}
-	if !strings.Contains(err.Error(), "fetch http://[::1: invalid URL") {
+	if !strings.Contains(err.Error(), "invalid configuration URL") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -335,8 +335,8 @@ func TestOpenSourceHTTPDialErrorRedactsSecrets(t *testing.T) {
 	if strings.Contains(err.Error(), "token=abc") || strings.Contains(err.Error(), "#frag") {
 		t.Fatalf("expected query/fragment to be redacted: %v", err)
 	}
-	if !strings.Contains(err.Error(), "http://REDACTED:REDACTED@") {
-		t.Fatalf("expected redacted URL in error: %v", err)
+	if !strings.Contains(err.Error(), "userinfo") {
+		t.Fatalf("expected userinfo error: %v", err)
 	}
 }
 
@@ -406,22 +406,22 @@ func TestRedactConfigSource(t *testing.T) {
 		{
 			name:  "url userinfo query and fragment are redacted",
 			input: "https://user:pass@example.com/config.yaml?token=signed#frag",
-			want:  "https://REDACTED:REDACTED@example.com/config.yaml?REDACTED#REDACTED",
+			want:  "https://example.com",
 		},
 		{
-			name:  "url without secrets is unchanged",
+			name:  "url path may be sensitive",
 			input: "https://example.com/config.yaml",
-			want:  "https://example.com/config.yaml",
+			want:  "https://example.com",
 		},
 		{
 			name:  "file url with query is redacted",
 			input: "file:///tmp/config.yaml?sig=abc",
-			want:  "file:///tmp/config.yaml?REDACTED",
+			want:  "[redacted source]",
 		},
 		{
-			name:  "invalid remote url is unchanged",
+			name:  "invalid remote url is redacted",
 			input: "http://[::1",
-			want:  "http://[::1",
+			want:  "[redacted source]",
 		},
 	}
 
@@ -435,42 +435,58 @@ func TestRedactConfigSource(t *testing.T) {
 	}
 }
 
-func TestRedactSourceInErrorReplacesRawSource(t *testing.T) {
-	raw := "https://user:pass@example.com/config.yaml?token=abc#frag"
-	redacted := "https://REDACTED:REDACTED@example.com/config.yaml?REDACTED#REDACTED"
-	err := fmt.Errorf("Get %q: dial tcp: i/o timeout", raw)
-
-	got := redactSourceInError(err, raw, redacted)
-	if strings.Contains(got, raw) {
-		t.Fatalf("expected raw source to be replaced: %q", got)
-	}
-	if !strings.Contains(got, redacted) {
-		t.Fatalf("expected redacted source in result: %q", got)
+func TestSourceErrorPreservesCauseWithoutPrintingIt(t *testing.T) {
+	for _, raw := range []string{"https://user:pass@example.com/config.yaml?token=abc#frag", "https://user:***@example.com/config.yaml?token=abc#frag", "invalid % URL"} {
+		cause := fmt.Errorf("Get %q: dial tcp: i/o timeout", raw)
+		err := &sourceError{"configuration unavailable", cause}
+		if err.Error() != "configuration unavailable" || !errors.Is(err, cause) {
+			t.Fatalf("lost the error chain or exposed a source: %v", err)
+		}
 	}
 }
 
-func TestRedactSourceInErrorNoRawSource(t *testing.T) {
-	err := fmt.Errorf("plain error text")
-	got := redactSourceInError(err, "", "ignored")
-	if got != "plain error text" {
-		t.Fatalf("unexpected output: %q", got)
+func TestConfigurationSourcesRejectUnsafeURLs(t *testing.T) {
+	for _, src := range []string{
+		"https://private:private@[::1/private?private", "http://example.org/private",
+		"file://private/path", "file:///path?value=private", "file://user:private@/path",
+		"ftp://example.org/private", "https://:1234/private",
+	} {
+		if _, err := openSource(src); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatalf("expected a safe error for invalid source, got %v", err)
+		}
 	}
 }
 
-func TestRedactSourceInErrorReplacesNormalizedSource(t *testing.T) {
-	raw := "https://user:pass@example.com/config.yaml?token=abc#frag"
-	redacted := "https://REDACTED:REDACTED@example.com/config.yaml?REDACTED#REDACTED"
-	err := fmt.Errorf("Get %q: dial tcp: i/o timeout", "https://user:***@example.com/config.yaml?token=abc#frag")
+func TestConfigurationRejectsRedirects(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/target" {
+			w.Write([]byte("integrations: []"))
+			return
+		}
+		http.Redirect(w, r, "/target", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	_, err := loadConfig(srv.URL + "/private?token=private")
+	if err == nil || !strings.Contains(err.Error(), "307") || strings.Contains(err.Error(), "private") || calls.Load() != 1 {
+		t.Fatalf("unexpected redirect outcome (%d requests): %v", calls.Load(), err)
+	}
+}
 
-	got := redactSourceInError(err, raw, redacted)
-	if strings.Contains(got, "token=abc") || strings.Contains(got, "#frag") {
-		t.Fatalf("expected query/fragment redaction: %q", got)
+func TestConfigurationRedactsTransportFailure(t *testing.T) {
+	addr := freeAddr(t)
+	_, err := openSource("http://" + addr + "/private?sig=private")
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), addr) {
+		t.Fatalf("expected a redacted transport error with origin, got %v", err)
 	}
-	if strings.Contains(got, "user:***@") {
-		t.Fatalf("expected masked userinfo to be replaced: %q", got)
-	}
-	if !strings.Contains(got, redacted) {
-		t.Fatalf("expected redacted source in result: %q", got)
+}
+
+func TestConfigurationTimeoutMustBePositive(t *testing.T) {
+	out, err := runMainCmd("-remote-fetch-timeout=0", "-version").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "must be positive") {
+		t.Fatalf("invalid timeout was not rejected: %v, %s", err, out)
 	}
 }
 

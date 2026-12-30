@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -61,5 +62,19 @@ func TestProviderBoundaries(t *testing.T) {
 				t.Fatal("modified shared HTTP client")
 			}
 		})
+	}
+}
+
+func TestValidEndpoint(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://example.org/path?signature=token": true, "http://127.0.0.1:1234": true,
+		"http://LOCALHOST": true, "http://[::1]": true, "http://example.org": false,
+		"ftp://127.0.0.1": false, "https://user:pass@example.org": false,
+		"https://example.org/#fragment": false, "https://:443": false,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil || ValidEndpoint(u) != want {
+			t.Errorf("validity of %s, want %t (parse error %v)", raw, want, err)
+		}
 	}
 }

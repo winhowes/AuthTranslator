@@ -11,7 +11,7 @@ import (
 	"time"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
-	"github.com/winhowes/AuthTranslator/app/auth/internal/credentials"
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 )
 
 // googleOIDCParams holds configuration for the Google OIDC plugin.

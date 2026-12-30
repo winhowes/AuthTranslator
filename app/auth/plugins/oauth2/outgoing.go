@@ -13,8 +13,8 @@ import (
 	"time"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
-	"github.com/winhowes/AuthTranslator/app/auth/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"golang.org/x/net/http/httpguts"
 )
 

@@ -14,7 +14,7 @@ import (
 
 	jose "github.com/golang-jwt/jwt/v5"
 	"github.com/winhowes/AuthTranslator/app/auth"
-	"github.com/winhowes/AuthTranslator/app/auth/internal/credentials"
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 )
 
 // inParams configures validation of incoming Google OIDC tokens.
