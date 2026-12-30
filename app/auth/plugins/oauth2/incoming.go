@@ -107,7 +107,7 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 		}
 	}
 	id, ok := claims[p.CallerClaim].(string)
-	if !ok || strings.TrimSpace(id) == "" || id == "*" || strings.ContainsAny(id, "\r\n") {
+	if !ok || !authplugins.ValidCallerID(id) {
 		return false
 	}
 	authplugins.SetVerifiedToken(r, p, token, id)

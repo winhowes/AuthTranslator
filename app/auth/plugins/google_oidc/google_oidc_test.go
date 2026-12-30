@@ -208,7 +208,7 @@ func TestGoogleOIDCParseParamsUnknownField(t *testing.T) {
 func makeToken(aud, sub string, exp int64, key *rsa.PrivateKey, kid string) string {
 	headerBytes, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid})
 	header := base64.RawURLEncoding.EncodeToString(headerBytes)
-	payloadBytes, _ := json.Marshal(map[string]interface{}{"aud": aud, "sub": sub, "exp": exp})
+	payloadBytes, _ := json.Marshal(map[string]interface{}{"iss": "https://accounts.google.com", "aud": aud, "sub": sub, "exp": exp})
 	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
 	signingInput := header + "." + payload
 	h := sha256.Sum256([]byte(signingInput))
@@ -219,7 +219,7 @@ func makeToken(aud, sub string, exp int64, key *rsa.PrivateKey, kid string) stri
 func makeTokenOptionalExp(aud, sub string, exp *int64, key *rsa.PrivateKey, kid string) string {
 	headerBytes, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid})
 	header := base64.RawURLEncoding.EncodeToString(headerBytes)
-	claims := map[string]interface{}{"aud": aud, "sub": sub}
+	claims := map[string]interface{}{"iss": "https://accounts.google.com", "aud": aud, "sub": sub}
 	if exp != nil {
 		claims["exp"] = *exp
 	}
@@ -244,7 +244,7 @@ func jwksForKey(pub *rsa.PublicKey, kid string) string {
 }
 
 func TestGoogleOIDCIncomingAuth(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "k1"
 	jwks := jwksForKey(&key.PublicKey, kid)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -303,7 +303,7 @@ func TestGoogleOIDCIncomingAuth(t *testing.T) {
 }
 
 func TestGoogleOIDCIncomingAuthFail(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "k2"
 	jwks := jwksForKey(&key.PublicKey, kid)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -330,32 +330,33 @@ func TestGoogleOIDCIncomingAuthFail(t *testing.T) {
 	}
 }
 func TestVerifyRS256AndParseAndVerify(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "kid1"
 	tok := makeToken("aud", "sub", time.Now().Add(time.Hour).Unix(), key, kid)
 	parts := strings.Split(tok, ".")
-	if !verifyRS256(parts, &key.PublicKey) {
-		t.Fatal("verifyRS256 failed")
-	}
-	bad := []string{parts[0], parts[1], parts[2] + "bad"}
-	if verifyRS256(bad, &key.PublicKey) {
-		t.Fatal("verifyRS256 should fail")
-	}
 	keyCache.mu.Lock()
+	oldKeys, oldExpiry := keyCache.keys, keyCache.expiry
+	t.Cleanup(func() {
+		keyCache.mu.Lock()
+		keyCache.keys, keyCache.expiry = oldKeys, oldExpiry
+		keyCache.mu.Unlock()
+	})
 	keyCache.keys = map[string]*rsa.PublicKey{kid: &key.PublicKey}
 	keyCache.expiry = time.Now().Add(time.Hour)
 	keyCache.mu.Unlock()
-	claims, ok := parseAndVerify(tok)
-	if !ok || claims["sub"] != "sub" {
-		t.Fatalf("unexpected claims %v", claims)
+	if !googleAccepts(t, tok, "aud") {
+		t.Fatal("rejected a correctly signed token")
 	}
-	if _, ok := parseAndVerify(parts[0] + "." + parts[1] + ".bad"); ok {
+	if googleAccepts(t, tok+"bad", "aud") {
+		t.Fatal("accepted a modified signature")
+	}
+	if googleAccepts(t, parts[0]+"."+parts[1]+".bad", "a") {
 		t.Fatal("expected parseAndVerify failure")
 	}
 }
 
 func TestFetchKeysCacheControl(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "kc"
 	jwks := jwksForKey(&key.PublicKey, kid)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -380,7 +381,7 @@ func TestFetchKeysCacheControl(t *testing.T) {
 		keyCache.mu.Unlock()
 	}()
 
-	if err := fetchKeys(); err != nil {
+	if err := fetchKeys(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	keyCache.mu.RLock()
@@ -396,7 +397,7 @@ func TestFetchKeysCacheControl(t *testing.T) {
 }
 
 func TestFetchKeysCacheControlInvalid(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "kbad"
 	jwks := jwksForKey(&key.PublicKey, kid)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -422,7 +423,7 @@ func TestFetchKeysCacheControlInvalid(t *testing.T) {
 	}()
 
 	now := time.Now()
-	if err := fetchKeys(); err != nil {
+	if err := fetchKeys(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	keyCache.mu.RLock()
@@ -441,7 +442,7 @@ func TestParseAndVerifyBadHeaders(t *testing.T) {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","kid":"k"}`))
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"aud":"a"}`))
 	tok := header + "." + payload + ".sig"
-	if _, ok := parseAndVerify(tok); ok {
+	if googleAccepts(t, tok, "a") {
 		t.Fatal("expected failure for bad alg")
 	}
 
@@ -459,13 +460,13 @@ func TestParseAndVerifyBadHeaders(t *testing.T) {
 		keyCache.expiry = oldExp
 		keyCache.mu.Unlock()
 	}()
-	if _, ok := parseAndVerify(tok2); ok {
+	if googleAccepts(t, tok2, "a") {
 		t.Fatal("expected failure for missing kid")
 	}
 
 	header3 := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"missing"}`))
 	tok3 := header3 + "." + payload + ".sig"
-	if _, ok := parseAndVerify(tok3); ok {
+	if googleAccepts(t, tok3, "a") {
 		t.Fatal("expected failure for unknown kid")
 	}
 }
@@ -509,7 +510,7 @@ func TestGoogleOIDCAuthParseParamsCustomAndMissing(t *testing.T) {
 }
 
 func TestFetchKeysExpiresHeader2(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "exp1"
 	jwks := jwksForKey(&key.PublicKey, kid)
 	exp := time.Now().Add(90 * time.Minute).Round(time.Second).UTC()
@@ -539,7 +540,7 @@ func TestFetchKeysExpiresHeader2(t *testing.T) {
 		keyCache.mu.Unlock()
 	}()
 
-	if err := fetchKeys(); err != nil {
+	if err := fetchKeys(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	keyCache.mu.RLock()
@@ -555,7 +556,7 @@ func TestFetchKeysExpiresHeader2(t *testing.T) {
 }
 
 func TestGetKeyTriggersFetch(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "fetch"
 	jwks := jwksForKey(&key.PublicKey, kid)
 	called := false
@@ -585,14 +586,14 @@ func TestGetKeyTriggersFetch(t *testing.T) {
 		keyCache.mu.Unlock()
 	}()
 
-	k, err := getKey(kid)
+	k, err := getKey(t.Context(), kid)
 	if err != nil || !called || k == nil {
 		t.Fatalf("fetch did not occur or error %v", err)
 	}
 }
 
 func TestGoogleOIDCAuthenticateFailures(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "af"
 	jwks := jwksForKey(&key.PublicKey, kid)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -634,7 +635,7 @@ func TestGoogleOIDCAuthenticateFailures(t *testing.T) {
 }
 
 func TestGoogleOIDCIdentifyNoSub(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "nosub"
 	jwks := jwksForKey(&key.PublicKey, kid)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -663,7 +664,7 @@ func TestGoogleOIDCIdentifyNoSub(t *testing.T) {
 
 	headerBytes, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid})
 	header := base64.RawURLEncoding.EncodeToString(headerBytes)
-	payloadBytes, _ := json.Marshal(map[string]interface{}{"aud": "a", "exp": time.Now().Add(time.Hour).Unix()})
+	payloadBytes, _ := json.Marshal(map[string]interface{}{"iss": "https://accounts.google.com", "aud": "a", "exp": time.Now().Add(time.Hour).Unix()})
 	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
 	signInput := header + "." + payload
 	h := sha256.Sum256([]byte(signInput))
@@ -673,7 +674,7 @@ func TestGoogleOIDCIdentifyNoSub(t *testing.T) {
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	auth := GoogleOIDCAuth{}
 	cfg, _ := auth.ParseParams(map[string]interface{}{"audience": "a"})
-	if id, ok := auth.Identify(r, cfg); ok || id != "" {
+	if id, ok := auth.Identify(r, cfg); ok || id != "" || auth.Authenticate(t.Context(), r, cfg) {
 		t.Fatal("expected identify failure")
 	}
 }
@@ -699,6 +700,8 @@ func TestFetchTokenError(t *testing.T) {
 	oldClient := HTTPClient
 	HTTPClient = &http.Client{Transport: &failTransport{}}
 	defer func() { HTTPClient = oldClient }()
+	oldHost := MetadataHost
+	defer func() { MetadataHost = oldHost }()
 	MetadataHost = "http://example.com"
 	if _, _, err := fetchToken("aud"); err == nil {
 		t.Fatal("expected error")
@@ -706,9 +709,7 @@ func TestFetchTokenError(t *testing.T) {
 }
 
 func TestVerifyRS256DecodeError(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
-	parts := []string{"a", "b", "!!"}
-	if verifyRS256(parts, &key.PublicKey) {
+	if googleAccepts(t, "eyJhbGciOiJSUzI1NiJ9.e30.!!", "aud") {
 		t.Fatal("expected failure")
 	}
 }
@@ -735,25 +736,25 @@ func TestGetKeyFetchError(t *testing.T) {
 	keyCache.keys = nil
 	keyCache.expiry = time.Time{}
 	keyCache.mu.Unlock()
-	if _, err := getKey("missing"); err == nil {
+	if _, err := getKey(t.Context(), "missing"); err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestParseTokenBranches(t *testing.T) {
-	if _, _, _, ok := parseToken("a.b"); ok {
+	if googleAccepts(t, "a.b", "a") {
 		t.Fatal("expected parts error")
 	}
 	badH := base64.RawURLEncoding.EncodeToString([]byte("{"))
-	if _, _, _, ok := parseToken(badH + ".b.c"); ok {
+	if googleAccepts(t, badH+".b.c", "a") {
 		t.Fatal("expected header unmarshal fail")
 	}
 	h := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`))
-	if _, _, _, ok := parseToken(h + ".??.sig"); ok {
+	if googleAccepts(t, h+".??.sig", "a") {
 		t.Fatal("expected payload decode fail")
 	}
 	badP := base64.RawURLEncoding.EncodeToString([]byte("{"))
-	if _, _, _, ok := parseToken(h + "." + badP + ".sig"); ok {
+	if googleAccepts(t, h+"."+badP+".sig", "a") {
 		t.Fatal("expected payload unmarshal fail")
 	}
 }
@@ -769,13 +770,13 @@ func TestFetchKeysInvalidJSON(t *testing.T) {
 	oldClient := HTTPClient
 	HTTPClient = ts.Client()
 	defer func() { HTTPClient = oldClient }()
-	if err := fetchKeys(); err == nil {
+	if err := fetchKeys(t.Context()); err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestParseAndVerifyGetKeyError(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	tok := makeToken("a", "u", time.Now().Add(time.Hour).Unix(), key, "kid")
 	keyCache.mu.Lock()
 	keyCache.keys = nil
@@ -791,7 +792,7 @@ func TestParseAndVerifyGetKeyError(t *testing.T) {
 	oldClient := HTTPClient
 	HTTPClient = ts.Client()
 	defer func() { HTTPClient = oldClient }()
-	if _, ok := parseAndVerify(tok); ok {
+	if googleAccepts(t, tok, "a") {
 		t.Fatal("expected failure")
 	}
 }
@@ -838,7 +839,7 @@ func TestParseExpiryValues(t *testing.T) {
 }
 
 func TestParseAndVerifyBadToken(t *testing.T) {
-	if _, ok := parseAndVerify("abc"); ok {
+	if googleAccepts(t, "abc", "a") {
 		t.Fatal("expected failure for malformed token")
 	}
 }
@@ -866,8 +867,8 @@ func TestFetchKeysInvalidKeyData(t *testing.T) {
 	keyCache.keys = nil
 	keyCache.expiry = time.Time{}
 	keyCache.mu.Unlock()
-	if err := fetchKeys(); err != nil {
-		t.Fatal(err)
+	if err := fetchKeys(t.Context()); err == nil {
+		t.Fatal("accepted an unusable key set")
 	}
 	keyCache.mu.RLock()
 	_, ok := keyCache.keys["bad"]
@@ -899,7 +900,7 @@ func TestGoogleOIDCIdentifyParseFail(t *testing.T) {
 }
 
 func TestGoogleOIDCAuthenticateExpired(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "ex"
 	jwks := jwksForKey(&key.PublicKey, kid)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, jwks) }))
@@ -941,6 +942,8 @@ func TestFetchTokenReadError(t *testing.T) {
 	oldClient := HTTPClient
 	HTTPClient = &http.Client{Transport: bodyErrTransport{}}
 	defer func() { HTTPClient = oldClient }()
+	oldHost := MetadataHost
+	defer func() { MetadataHost = oldHost }()
 	MetadataHost = "http://example.com"
 	if _, _, err := fetchToken("aud"); err == nil {
 		t.Fatal("expected read error")
@@ -948,9 +951,9 @@ func TestFetchTokenReadError(t *testing.T) {
 }
 
 func TestFetchKeysBadExponent(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	n := base64.RawURLEncoding.EncodeToString(key.N.Bytes())
-	jwks := fmt.Sprintf(`{"keys":[{"kid":"bad","alg":"RS256","n":"%s","e":"!!"}]}`, n)
+	jwks := fmt.Sprintf(`{"keys":[{"kty":"RSA","kid":"bad","alg":"RS256","n":"%s","e":"!!"}]}`, n)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, jwks) }))
 	defer ts.Close()
 	oldURL := CertsURL
@@ -963,8 +966,8 @@ func TestFetchKeysBadExponent(t *testing.T) {
 	keyCache.keys = nil
 	keyCache.expiry = time.Time{}
 	keyCache.mu.Unlock()
-	if err := fetchKeys(); err != nil {
-		t.Fatal(err)
+	if err := fetchKeys(t.Context()); err == nil {
+		t.Fatal("accepted an unusable key set")
 	}
 	keyCache.mu.RLock()
 	_, ok := keyCache.keys["bad"]
@@ -991,16 +994,20 @@ func TestFetchKeysBodyError(t *testing.T) {
 	keyCache.keys = nil
 	keyCache.expiry = time.Time{}
 	keyCache.mu.Unlock()
-	if err := fetchKeys(); err == nil {
+	if err := fetchKeys(t.Context()); err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestFetchKeysExpiresHeader(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
 	exp := time.Now().Add(2 * time.Hour).UTC().Format(http.TimeFormat)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Expires", exp)
-		fmt.Fprint(w, `{"keys":[]}`)
+		fmt.Fprint(w, jwksForKey(&key.PublicKey, "exp"))
 	}))
 	defer ts.Close()
 	oldURL := CertsURL
@@ -1013,7 +1020,7 @@ func TestFetchKeysExpiresHeader(t *testing.T) {
 	keyCache.keys = nil
 	keyCache.expiry = time.Time{}
 	keyCache.mu.Unlock()
-	if err := fetchKeys(); err != nil {
+	if err := fetchKeys(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	keyCache.mu.RLock()
@@ -1033,7 +1040,7 @@ func TestGoogleOIDCAuthenticateParseFail(t *testing.T) {
 }
 
 func TestGoogleOIDCAuthenticateNoExp(t *testing.T) {
-	key, _ := rsa.GenerateKey(rand.Reader, 1024)
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kid := "noexp"
 	jwks := jwksForKey(&key.PublicKey, kid)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, jwks) }))
@@ -1063,7 +1070,152 @@ func TestGoogleOIDCAuthenticateNoExp(t *testing.T) {
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	g := GoogleOIDCAuth{}
 	cfg, _ := g.ParseParams(map[string]interface{}{"audience": "aud"})
-	if !g.Authenticate(context.Background(), r, cfg) {
-		t.Fatal("expected authentication without exp claim")
+	if g.Authenticate(context.Background(), r, cfg) {
+		t.Fatal("accepted a missing expiry")
+	}
+}
+
+func googleAccepts(t *testing.T, raw, audience string) bool {
+	t.Helper()
+	p := GoogleOIDCAuth{}
+	cfg, err := p.ParseParams(map[string]any{"audience": audience})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &http.Request{Header: http.Header{"Authorization": {"Bearer " + raw}}}
+	return p.Authenticate(t.Context(), r, cfg)
+}
+
+func TestGoogleOIDCClaimsAndHeaders(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyCache.mu.Lock()
+	previous, expires := keyCache.keys, keyCache.expiry
+	keyCache.keys = map[string]*rsa.PublicKey{"claims": &key.PublicKey}
+	keyCache.expiry = time.Now().Add(time.Hour)
+	keyCache.mu.Unlock()
+	t.Cleanup(func() {
+		keyCache.mu.Lock()
+		keyCache.keys, keyCache.expiry = previous, expires
+		keyCache.mu.Unlock()
+	})
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]any
+		valid     bool
+	}{
+		{"valid", nil, true},
+		{"legacy issuer", map[string]any{"iss": "accounts.google.com"}, true},
+		{"other issuer", map[string]any{"iss": "https://wrong.example"}, false},
+		{"no issuer", map[string]any{"iss": nil}, false},
+		{"missing expiry", map[string]any{"exp": nil}, false},
+		{"future", map[string]any{"iat": time.Now().Add(time.Hour).Unix()}, false},
+		{"early", map[string]any{"nbf": time.Now().Add(time.Hour).Unix()}, false},
+		{"no subject", map[string]any{"sub": nil}, false},
+		{"wildcard", map[string]any{"sub": "*"}, false},
+		{"space", map[string]any{"sub": " user "}, false},
+		{"control", map[string]any{"sub": "u\u0000ser"}, false},
+		{"number", map[string]any{"sub": 42}, false},
+		{"audience list", map[string]any{"aud": []string{"x", "a"}}, true},
+		{"other audience", map[string]any{"aud": []string{"x", "y"}}, false},
+		{"invalid audiences", map[string]any{"aud": []any{"a", 42}}, false},
+		{"invalid audience", map[string]any{"aud": 42}, false},
+		{"crit", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := map[string]any{"alg": "RS256", "kid": "claims"}
+			if tc.name == "crit" {
+				header["crit"] = []string{"extension"}
+			}
+			claims := map[string]any{"aud": "a", "iss": "https://accounts.google.com", "sub": "user", "exp": time.Now().Add(time.Hour).Unix()}
+			for k, v := range tc.overrides {
+				if v == nil {
+					delete(claims, k)
+				} else {
+					claims[k] = v
+				}
+			}
+			encode := func(m map[string]any) string {
+				b, err := json.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return base64.RawURLEncoding.EncodeToString(b)
+			}
+			input := encode(header) + "." + encode(claims)
+			digest := sha256.Sum256([]byte(input))
+			signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := input + "." + base64.RawURLEncoding.EncodeToString(signature)
+			if googleAccepts(t, raw, "a") != tc.valid {
+				t.Fatalf("expected valid=%v", tc.valid)
+			}
+		})
+	}
+}
+
+func TestGoogleKeyEndpointBoundaries(t *testing.T) {
+	auth := GoogleOIDCAuth{}
+	if _, err := auth.ParseParams(map[string]any{"audience": "a", "header": "bad name"}); err == nil {
+		t.Fatal("accepted a bad header")
+	}
+	oldURL, oldClient := CertsURL, HTTPClient
+	defer func() { CertsURL, HTTPClient = oldURL, oldClient }()
+	CertsURL = "://"
+	if err := fetchKeys(t.Context()); err == nil {
+		t.Fatal("accepted a malformed key URL")
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks := jwksForKey(&key.PublicKey, "issuer")
+	short, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weak := jwksForKey(&short.PublicKey, "weak")
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, "/valid", http.StatusFound)
+		case "/failure":
+			w.WriteHeader(503)
+			fmt.Fprint(w, jwks)
+		case "/oversized":
+			fmt.Fprint(w, strings.Repeat(" ", 1<<20)+jwks)
+		case "/wrong-alg":
+			fmt.Fprint(w, strings.ReplaceAll(jwks, "RS256", "PS256"))
+		case "/weak":
+			fmt.Fprint(w, weak)
+		case "/valid":
+			fmt.Fprint(w, jwks)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer ts.Close()
+	HTTPClient = ts.Client()
+	for _, path := range []string{"/redirect", "/failure", "/oversized", "/wrong-alg", "/weak"} {
+		CertsURL = ts.URL + path
+		if err := fetchKeys(t.Context()); err == nil {
+			t.Errorf("accepted %s", path)
+		}
+	}
+	keyCache.mu.Lock()
+	keys, expiry := keyCache.keys, keyCache.expiry
+	keyCache.keys = nil
+	keyCache.mu.Unlock()
+	defer func() { keyCache.mu.Lock(); keyCache.keys, keyCache.expiry = keys, expiry; keyCache.mu.Unlock() }()
+	fetchGate <- struct{}{}
+	defer func() { <-fetchGate }()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := getKey(ctx, "waiting"); err != context.Canceled {
+		t.Fatalf("waiter ignored cancellation: %v", err)
 	}
 }

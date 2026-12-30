@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	jose "github.com/golang-jwt/jwt/v5"
@@ -19,7 +18,7 @@ type inParams struct {
 	Issuer     string   `json:"issuer"`
 	Header     string   `json:"header"`
 	Prefix     string   `json:"prefix"`
-	RequireExp bool     `json:"require_exp"`
+	RequireExp *bool    `json:"require_exp"`
 	Leeway     string   `json:"leeway"`
 
 	parser *jose.Parser
@@ -29,9 +28,9 @@ type inParams struct {
 type JWTAuth struct{}
 
 func (j *JWTAuth) Name() string             { return "jwt" }
-func (j *JWTAuth) RequiredParams() []string { return []string{"secrets"} }
+func (j *JWTAuth) RequiredParams() []string { return []string{"secrets", "algorithm"} }
 func (j *JWTAuth) OptionalParams() []string {
-	return []string{"audience", "issuer", "header", "prefix", "algorithm", "require_exp", "leeway"}
+	return []string{"audience", "issuer", "header", "prefix", "require_exp", "leeway"}
 }
 
 func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
@@ -45,23 +44,17 @@ func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
 		return nil, err
 	}
-	// Preserve existing HS256 and RS256 integrations. Explicitly pin all
-	// other algorithms. PEM material is never accepted as an HMAC key.
-	methods := []string{"HS256", "RS256"}
-	if p.Algorithm != "" {
-		if !supported(p.Algorithm) {
-			return nil, errors.New("unsupported JWT algorithm")
-		}
-		methods = []string{p.Algorithm}
+	if !supported(p.Algorithm) {
+		return nil, errors.New("an explicit supported JWT algorithm is required")
 	}
-	options := []jose.ParserOption{jose.WithValidMethods(methods), jose.WithStrictDecoding(), jose.WithIssuedAt()}
+	options := []jose.ParserOption{jose.WithValidMethods([]string{p.Algorithm}), jose.WithStrictDecoding(), jose.WithIssuedAt()}
 	if p.Audience != "" {
 		options = append(options, jose.WithAudience(p.Audience))
 	}
 	if p.Issuer != "" {
 		options = append(options, jose.WithIssuer(p.Issuer))
 	}
-	if p.RequireExp {
+	if p.RequireExp == nil || *p.RequireExp {
 		options = append(options, jose.WithExpirationRequired())
 	}
 	if p.Leeway != "" {
@@ -95,7 +88,7 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 			if err != nil {
 				continue
 			}
-			key, err := cfg.keys.get(token.Method.Alg(), material, false, len(cfg.Secrets))
+			key, err := cfg.keys.get(cfg.Algorithm, material, false, len(cfg.Secrets))
 			if err == nil {
 				keys.Keys = append(keys.Keys, key)
 			}
@@ -106,7 +99,8 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 		return false
 	}
 	subject, err := token.Claims.GetSubject()
-	if err != nil || subject == "*" || strings.ContainsAny(subject, "\r\n") || (subject != "" && strings.TrimSpace(subject) == "") {
+	_, hasSubject := token.Claims.(jose.MapClaims)["sub"]
+	if err != nil || (hasSubject && !authplugins.ValidCallerID(subject)) {
 		return false
 	}
 	authplugins.SetVerifiedToken(r, cfg, raw, subject)

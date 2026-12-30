@@ -35,12 +35,12 @@ func makeHS256Token(aud, sub, key string, exp int64) string {
 }
 
 func TestJWTAuth(t *testing.T) {
-	key := "secret"
+	key := signingSecret
 	tok := makeHS256Token("aud1", "user1", key, time.Now().Add(time.Hour).Unix())
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
 	t.Setenv("KEY", key)
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:KEY"}, "audience": "aud1"})
+	cfg, err := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:KEY"}, "audience": "aud1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,12 +58,12 @@ func TestJWTAuth(t *testing.T) {
 }
 
 func TestJWTAuthFail(t *testing.T) {
-	key := "secret"
+	key := signingSecret
 	tok := makeHS256Token("aud1", "user1", key, time.Now().Add(-time.Hour).Unix())
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
 	t.Setenv("KEY", key)
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:KEY"}, "audience": "aud1"})
+	cfg, err := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:KEY"}, "audience": "aud1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestVerifyHS256(t *testing.T) {
 	secrets.ClearCache()
 	t.Setenv("JWT_VERIFY_HMAC", signingSecret)
 	j := JWTAuth{}
-	cfg, err := j.ParseParams(map[string]any{"secrets": []string{"env:JWT_VERIFY_HMAC"}})
+	cfg, err := j.ParseParams(map[string]any{"algorithm": "HS256", "secrets": []string{"env:JWT_VERIFY_HMAC"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestVerifyHS256(t *testing.T) {
 }
 
 func TestJWTIdentifyNoSub(t *testing.T) {
-	key := "s"
+	key := signingSecret
 	// token without sub claim
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`))
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"aud":"a","exp":` + fmt.Sprint(time.Now().Add(time.Hour).Unix()) + `}`))
@@ -146,7 +146,7 @@ func TestJWTIdentifyNoSub(t *testing.T) {
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
 	t.Setenv("JWT_SUBJECT_KEY", key)
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:JWT_SUBJECT_KEY"}})
+	cfg, err := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:JWT_SUBJECT_KEY"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestJWTIdentifyNoSub(t *testing.T) {
 
 func TestJWTParseParamsDefaultsAndError(t *testing.T) {
 	p := JWTAuth{}
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:X"}})
+	cfg, err := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:X"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func (failPlugin) Load(context.Context, string) (string, error) { return "", fmt
 
 func TestJWTAuthRS256(t *testing.T) {
 	secrets.ClearCache()
-	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestJWTAuthRS256(t *testing.T) {
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubBytes})
 	t.Setenv("PUB", string(pemBytes))
 	p := JWTAuth{}
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:PUB"}, "audience": "aud", "issuer": "iss"})
+	cfg, err := p.ParseParams(map[string]interface{}{"algorithm": "RS256", "secrets": []string{"env:PUB"}, "audience": "aud", "issuer": "iss"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestJWTAuthRS256(t *testing.T) {
 
 func TestJWTAuthRS256PKCS1PublicKey(t *testing.T) {
 	secrets.ClearCache()
-	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestJWTAuthRS256PKCS1PublicKey(t *testing.T) {
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&key.PublicKey)})
 	t.Setenv("PKCS1", string(pemBytes))
 	p := JWTAuth{}
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:PKCS1"}, "audience": "aud", "issuer": "iss"})
+	cfg, err := p.ParseParams(map[string]interface{}{"algorithm": "RS256", "secrets": []string{"env:PKCS1"}, "audience": "aud", "issuer": "iss"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestJWTAuthRejectsHS256WithRSAPublicKeySecret(t *testing.T) {
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
 	t.Setenv("PUB", publicKey)
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:PUB"}, "audience": "aud"})
+	cfg, err := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:PUB"}, "audience": "aud"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestJWTAuthUnsupportedAlgo(t *testing.T) {
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
 	t.Setenv("K", "key")
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:K"}})
+	cfg, err := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:K"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +358,7 @@ func makeHS256ClaimsToken(key string, claims map[string]interface{}) string {
 }
 
 func TestJWTAuthAudienceIssuerMismatch(t *testing.T) {
-	key := "secret"
+	key := signingSecret
 	claims := map[string]interface{}{
 		"aud": "aud1",
 		"iss": "iss1",
@@ -369,15 +369,15 @@ func TestJWTAuthAudienceIssuerMismatch(t *testing.T) {
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
 	t.Setenv("JWT_CLAIMS_KEY", key)
-	cfgGood, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:JWT_CLAIMS_KEY"}, "audience": "aud1", "issuer": "iss1"})
+	cfgGood, _ := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:JWT_CLAIMS_KEY"}, "audience": "aud1", "issuer": "iss1"})
 	if !p.Authenticate(context.Background(), r, cfgGood) {
 		t.Fatal("expected success")
 	}
-	cfgAud, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:JWT_CLAIMS_KEY"}, "audience": "other"})
+	cfgAud, _ := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:JWT_CLAIMS_KEY"}, "audience": "other"})
 	if p.Authenticate(context.Background(), r, cfgAud) {
 		t.Fatal("audience mismatch should fail")
 	}
-	cfgIss, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:JWT_CLAIMS_KEY"}, "issuer": "other"})
+	cfgIss, _ := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:JWT_CLAIMS_KEY"}, "issuer": "other"})
 	if p.Authenticate(context.Background(), r, cfgIss) {
 		t.Fatal("issuer mismatch should fail")
 	}
@@ -389,7 +389,7 @@ func TestJWTAuthSecretLoadFail(t *testing.T) {
 	tok := makeHS256Token("aud", "u", "key", time.Now().Add(time.Hour).Unix())
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
-	cfg, err := p.ParseParams(map[string]any{"secrets": []string{"fail:oops"}})
+	cfg, err := p.ParseParams(map[string]any{"algorithm": "HS256", "secrets": []string{"fail:oops"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestJWTIdentifyBadInput(t *testing.T) {
 
 func TestJWTAuthCustomHeaderPrefix(t *testing.T) {
 	secrets.ClearCache()
-	key := "s"
+	key := signingSecret
 	claims := map[string]interface{}{
 		"aud": "a",
 		"sub": "user",
@@ -424,9 +424,9 @@ func TestJWTAuthCustomHeaderPrefix(t *testing.T) {
 	p := JWTAuth{}
 	t.Setenv("JWT_CUSTOM_HEADER_KEY", key)
 	cfg, err := p.ParseParams(map[string]interface{}{
-		"secrets": []string{"env:JWT_CUSTOM_HEADER_KEY"},
-		"header":  "Authz",
-		"prefix":  "Token ",
+		"algorithm": "HS256", "secrets": []string{"env:JWT_CUSTOM_HEADER_KEY"},
+		"header": "Authz",
+		"prefix": "Token ",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -441,10 +441,10 @@ func TestJWTAuthCustomHeaderPrefix(t *testing.T) {
 
 func TestJWTAuthNoExpOrInvalidExp(t *testing.T) {
 	secrets.ClearCache()
-	key := "sec"
+	key := signingSecret
 	p := JWTAuth{}
 	t.Setenv("JWT_EXP_KEY", key)
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:JWT_EXP_KEY"}})
+	cfg, err := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:JWT_EXP_KEY"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,14 +452,18 @@ func TestJWTAuthNoExpOrInvalidExp(t *testing.T) {
 	claims := map[string]interface{}{"aud": "a", "sub": "u"}
 	tok := makeHS256ClaimsToken(key, claims)
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
-	if !p.Authenticate(context.Background(), r, cfg) {
-		t.Fatal("missing exp should still authenticate")
+	if p.Authenticate(context.Background(), r, cfg) {
+		t.Fatal("accepted a missing exp by default")
+	}
+	noExpiry, err := p.ParseParams(map[string]any{"algorithm": "HS256", "secrets": []string{"env:JWT_EXP_KEY"}, "require_exp": false})
+	if err != nil || !p.Authenticate(t.Context(), r, noExpiry) {
+		t.Fatal("explicit expiry opt-out failed", err)
 	}
 
 	claims["exp"] = "notanumber"
 	tok = makeHS256ClaimsToken(key, claims)
 	r = &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
-	if p.Authenticate(context.Background(), r, cfg) {
+	if p.Authenticate(context.Background(), r, cfg) || p.Authenticate(t.Context(), r, noExpiry) {
 		t.Fatal("non numeric exp should be rejected")
 	}
 }
@@ -493,15 +497,15 @@ func TestJWTOutgoingAddAuthMultipleSecrets(t *testing.T) {
 
 func TestJWTAuthMultipleSecrets(t *testing.T) {
 	secrets.ClearCache()
-	keyGood := "good"
-	keyBad := "bad"
+	keyGood := signingSecret
+	keyBad := signingSecret + "-different"
 	tok := makeHS256Token("aud", "id", keyGood, time.Now().Add(time.Hour).Unix())
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
 	t.Setenv("GOOD", keyGood)
 	t.Setenv("BAD", keyBad)
 	cfg, err := p.ParseParams(map[string]interface{}{
-		"secrets":  []string{"env:BAD", "env:GOOD"},
+		"algorithm": "HS256", "secrets": []string{"env:BAD", "env:GOOD"},
 		"audience": "aud",
 	})
 	if err != nil {
@@ -518,7 +522,7 @@ func TestJWTAuthMultipleSecrets(t *testing.T) {
 func TestJWTParseParamsUnknownField(t *testing.T) {
 	p := JWTAuth{}
 	if _, err := p.ParseParams(map[string]interface{}{
-		"secrets": []string{"env:X"},
+		"algorithm": "HS256", "secrets": []string{"env:X"},
 		"unknown": true,
 	}); err == nil {
 		t.Fatal("expected error for unknown field")
@@ -561,17 +565,48 @@ func TestJWTStripAuthInvalidParams(t *testing.T) {
 }
 
 func TestJWTAuthenticatePrefixMismatchAndParseError(t *testing.T) {
-	key := "k"
+	key := signingSecret
 	tok := makeHS256Token("a", "u", key, time.Now().Add(time.Hour).Unix())
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Token " + tok}}}
 	j := JWTAuth{}
 	t.Setenv("K", key)
-	cfg, _ := j.ParseParams(map[string]interface{}{"secrets": []string{"env:K"}, "prefix": "Bearer ", "header": "Authorization"})
+	cfg, _ := j.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:K"}, "prefix": "Bearer ", "header": "Authorization"})
 	if j.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected prefix mismatch to fail")
 	}
 	r.Header.Set("Authorization", "Bearer badtoken")
 	if j.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected malformed token to fail")
+	}
+}
+
+func TestJWTExplicitVerificationPolicy(t *testing.T) {
+	in := JWTAuth{}
+	refs := []string{"env:VERIFY_POLICY_KEY"}
+	if _, err := in.ParseParams(map[string]any{"secrets": refs}); err == nil {
+		t.Error("accepted a missing verification algorithm")
+	}
+	exp := time.Now().Add(time.Hour).Unix()
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ alg, material, token string }{
+		{"HS256", "short", makeHS256Token("api", "bob", "short", exp)},
+		{"RS256", pemKey("RSA PUBLIC KEY", x509.MarshalPKCS1PublicKey(&key.PublicKey)), makeRS256TokenClaims(t, key, "api", "iss", "bob", exp)},
+		{"PS256", "invalid PEM", makeHS256Token("api", "bob", signingSecret, exp)},
+		{"RS256", "invalid PEM", makeRS256TokenClaims(t, key, "api", "iss", "bob", exp)},
+	}
+	for _, tc := range cases {
+		secrets.ClearCache()
+		t.Setenv("VERIFY_POLICY_KEY", tc.material)
+		cfg, err := in.ParseParams(map[string]any{"algorithm": tc.alg, "secrets": refs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &http.Request{Header: http.Header{"Authorization": {"Bearer " + tc.token}}}
+		if in.Authenticate(t.Context(), r, cfg) {
+			t.Errorf("accepted an insufficient or mismatched %s verification key", tc.alg)
+		}
 	}
 }

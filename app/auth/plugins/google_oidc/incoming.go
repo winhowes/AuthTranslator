@@ -2,9 +2,7 @@ package googleoidc
 
 import (
 	"context"
-	"crypto"
 	"crypto/rsa"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -24,6 +22,7 @@ type inParams struct {
 	Audience string `json:"audience"`
 	Header   string `json:"header"`
 	Prefix   string `json:"prefix"`
+	parser   *jose.Parser
 }
 
 // CertsURL is the endpoint returning Google public signing keys. It can be overridden in tests.
@@ -36,9 +35,8 @@ var keyCache struct {
 	expiry time.Time
 }
 
-// fetchMu serializes fetches of the signing key set to avoid
-// unnecessary concurrent network requests when the cache expires.
-var fetchMu sync.Mutex
+// Serialize key fetches without blocking a canceled waiter.
+var fetchGate = make(chan struct{}, 1)
 
 // GoogleOIDCAuth validates Google issued ID tokens from incoming requests.
 type GoogleOIDCAuth struct{}
@@ -57,66 +55,41 @@ func (g *GoogleOIDCAuth) ParseParams(m map[string]interface{}) (interface{}, err
 	if p.Audience == "" {
 		return nil, fmt.Errorf("missing audience")
 	}
-	if p.Header == "" {
-		p.Header = "Authorization"
+	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
+		return nil, err
 	}
-	if p.Prefix == "" {
-		p.Prefix = "Bearer "
-	}
+	p.parser = jose.NewParser(jose.WithValidMethods([]string{"RS256"}), jose.WithStrictDecoding(),
+		jose.WithAudience(p.Audience), jose.WithExpirationRequired(), jose.WithIssuedAt())
 	return p, nil
 }
 
-func parseToken(tok string) (map[string]interface{}, map[string]interface{}, []string, bool) {
-	parts := strings.Split(tok, ".")
-	if len(parts) != 3 {
-		return nil, nil, nil, false
-	}
-	hBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+func fetchKeys(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, CertsURL, nil)
 	if err != nil {
-		return nil, nil, nil, false
+		return err
 	}
-	var header map[string]interface{}
-	if err := json.Unmarshal(hBytes, &header); err != nil {
-		return nil, nil, nil, false
-	}
-	pBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, nil, nil, false
-	}
-	var claims map[string]interface{}
-	if err := json.Unmarshal(pBytes, &claims); err != nil {
-		return nil, nil, nil, false
-	}
-	return header, claims, parts, true
-}
-
-func matchAudience(claim interface{}, want string) bool {
-	switch v := claim.(type) {
-	case string:
-		return v == want
-	case []interface{}:
-		for _, elem := range v {
-			if s, ok := elem.(string); ok && s == want {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func fetchKeys() error {
-	resp, err := HTTPClient.Get(CertsURL)
+	client := *HTTPClient
+	client.Jar = nil
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Google signing key request failed (HTTP %d)", resp.StatusCode)
+	}
+	const limit = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(body) > limit {
+		return fmt.Errorf("cannot read Google signing keys")
 	}
 	var data struct {
 		Keys []struct {
 			Kid string `json:"kid"`
+			Kty string `json:"kty"`
+			Alg string `json:"alg"`
+			Use string `json:"use"`
 			N   string `json:"n"`
 			E   string `json:"e"`
 		} `json:"keys"`
@@ -126,19 +99,29 @@ func fetchKeys() error {
 	}
 	keys := make(map[string]*rsa.PublicKey)
 	for _, k := range data.Keys {
+		if k.Kid == "" || k.Kty != "RSA" || (k.Alg != "" && k.Alg != "RS256") || (k.Use != "" && k.Use != "sig") {
+			continue
+		}
 		nBytes, err := base64.RawURLEncoding.DecodeString(k.N)
 		if err != nil {
 			continue
 		}
 		eBytes, err := base64.RawURLEncoding.DecodeString(k.E)
-		if err != nil {
+		if err != nil || len(eBytes) > 4 {
 			continue
 		}
 		e := 0
 		for _, b := range eBytes {
 			e = e*256 + int(b)
 		}
-		keys[k.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: e}
+		n := new(big.Int).SetBytes(nBytes)
+		if n.BitLen() < 2048 || n.BitLen() > 8192 || n.Bit(0) == 0 || e < 3 || e > 1<<31-1 || e%2 == 0 {
+			continue
+		}
+		keys[k.Kid] = &rsa.PublicKey{N: n, E: e}
+	}
+	if len(keys) == 0 {
+		return fmt.Errorf("no usable Google signing keys")
 	}
 	exp := time.Now().Add(time.Hour)
 	if cc := resp.Header.Get("Cache-Control"); strings.Contains(cc, "max-age=") {
@@ -160,23 +143,26 @@ func fetchKeys() error {
 	return nil
 }
 
-func getKey(kid string) (*rsa.PublicKey, error) {
+func getKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	keyCache.mu.RLock()
 	needFetch := keyCache.keys == nil || time.Now().After(keyCache.expiry)
 	keyCache.mu.RUnlock()
 	if needFetch {
-		fetchMu.Lock()
+		select {
+		case fetchGate <- struct{}{}:
+			defer func() { <-fetchGate }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		// Check again in case another goroutine refreshed the cache.
 		keyCache.mu.RLock()
 		needFetch = keyCache.keys == nil || time.Now().After(keyCache.expiry)
 		keyCache.mu.RUnlock()
 		if needFetch {
-			if err := fetchKeys(); err != nil {
-				fetchMu.Unlock()
+			if err := fetchKeys(ctx); err != nil {
 				return nil, err
 			}
 		}
-		fetchMu.Unlock()
 	}
 	keyCache.mu.RLock()
 	key, ok := keyCache.keys[kid]
@@ -187,52 +173,34 @@ func getKey(kid string) (*rsa.PublicKey, error) {
 	return key, nil
 }
 
-func verifyRS256(parts []string, key *rsa.PublicKey) bool {
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return false
-	}
-	hash := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	return rsa.VerifyPKCS1v15(key, crypto.SHA256, hash[:], sig) == nil
-}
-
-func parseAndVerify(tok string) (map[string]interface{}, bool) {
-	header, claims, parts, ok := parseToken(tok)
-	if !ok {
-		return nil, false
-	}
-	alg, _ := header["alg"].(string)
-	kid, _ := header["kid"].(string)
-	if alg != "RS256" || kid == "" {
-		return nil, false
-	}
-	key, err := getKey(kid)
-	if err != nil {
-		return nil, false
-	}
-	if !verifyRS256(parts, key) {
-		return nil, false
-	}
-	return claims, true
-}
-
-var dateValidator = jose.NewValidator(jose.WithIssuedAt())
-
 func (g *GoogleOIDCAuth) Authenticate(ctx context.Context, r *http.Request, params interface{}) bool {
 	authplugins.ClearVerifiedToken(r)
 	cfg, ok := params.(*inParams)
-	if !ok || cfg == nil {
+	if !ok || cfg == nil || cfg.parser == nil {
 		return false
 	}
 	token, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
 	if !ok {
 		return false
 	}
-	claims, ok := parseAndVerify(token)
-	if !ok || !matchAudience(claims["aud"], cfg.Audience) || dateValidator.Validate(jose.MapClaims(claims)) != nil {
+	parsed, err := cfg.parser.Parse(token, func(t *jose.Token) (any, error) {
+		kid, _ := t.Header["kid"].(string)
+		if _, critical := t.Header["crit"]; critical || kid == "" {
+			return nil, fmt.Errorf("invalid Google ID token header")
+		}
+		return getKey(ctx, kid)
+	})
+	if err != nil || !parsed.Valid {
 		return false
 	}
-	sub, _ := claims["sub"].(string)
+	issuer, err := parsed.Claims.GetIssuer()
+	if err != nil || (issuer != "https://accounts.google.com" && issuer != "accounts.google.com") {
+		return false
+	}
+	sub, err := parsed.Claims.GetSubject()
+	if err != nil || !authplugins.ValidCallerID(sub) {
+		return false
+	}
 	authplugins.SetVerifiedToken(r, cfg, token, sub)
 	return true
 }
@@ -254,7 +222,7 @@ func (g *GoogleOIDCAuth) Identify(r *http.Request, params interface{}) (string, 
 // StripAuth removes the Authorization header from the request.
 func (g *GoogleOIDCAuth) StripAuth(r *http.Request, params interface{}) {
 	cfg, ok := params.(*inParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return
 	}
 	r.Header.Del(cfg.Header)
