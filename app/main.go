@@ -118,7 +118,7 @@ var tlsKey = flag.String("tls-key", "", "path to TLS key")
 var logLevel = flag.String("log-level", "INFO", "log level: DEBUG, INFO, WARN, ERROR")
 var logFormat = flag.String("log-format", "text", "log output format: text or json")
 var redisAddr = flag.String("redis-addr", "", "redis address for rate limits (host:port or redis:// URL)")
-var redisTimeout = flag.Duration("redis-timeout", 5*time.Second, "dial timeout for redis")
+var redisTimeout = flag.Duration("redis-timeout", 5*time.Second, "timeout for Redis connection setup and commands")
 var redisCA = flag.String("redis-ca", "", "path to CA certificate for Redis TLS")
 var maxBodySizeFlag = flag.Int64("max_body_size", authplugins.MaxBodySize, "maximum bytes buffered from request bodies (0 to disable)")
 var secretRefresh = flag.Duration("secret-refresh", 0, "refresh interval for cached secrets (0 disables)")
@@ -494,46 +494,50 @@ func NewRateLimiter(limit int, duration time.Duration, strategy string) *RateLim
 		rl.conns = make(chan net.Conn, 4)
 	}
 
-	if limit > 0 && strategy == "fixed_window" {
+	if limit > 0 && duration > 0 && (rl.requests != nil || rl.buckets != nil || rl.leaky != nil) {
 		rl.resetTicker = time.NewTicker(duration)
-
 		go func() {
 			for {
 				select {
-				case <-rl.resetTicker.C:
-					rl.mu.Lock()
-					rl.requests = make(map[string]int)
-					rl.resetTime = time.Now()
-					rl.mu.Unlock()
+				case now := <-rl.resetTicker.C:
+					rl.expire(now)
 				case <-rl.done:
 					return
 				}
 			}
 		}()
 	}
-	if limit > 0 && strategy == "token_bucket" && duration > 0 {
-		rl.resetTicker = time.NewTicker(duration)
-
-		go func() {
-			for {
-				select {
-				case <-rl.resetTicker.C:
-					cutoff := time.Now().Add(-duration)
-					rl.mu.Lock()
-					for k, b := range rl.buckets {
-						if b.last.Before(cutoff) {
-							delete(rl.buckets, k)
-						}
-					}
-					rl.mu.Unlock()
-				case <-rl.done:
-					return
-				}
-			}
-		}()
-	}
-
 	return rl
+}
+
+// Advance by whole windows from the original boundary. A delayed ticker
+// must not erase requests already counted by Allow in the new window.
+func (rl *RateLimiter) advanceWindow(now time.Time) {
+	if elapsed := now.Sub(rl.resetTime); rl.window > 0 && elapsed >= rl.window {
+		rl.requests = make(map[string]int)
+		rl.resetTime = rl.resetTime.Add(elapsed.Truncate(rl.window))
+	}
+}
+
+func (rl *RateLimiter) expire(now time.Time) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if rl.requests != nil {
+		rl.advanceWindow(now)
+		return
+	}
+	// After one idle window a bucket is fully refilled or drained.
+	cutoff := now.Add(-rl.window)
+	for key, b := range rl.buckets {
+		if !b.last.After(cutoff) {
+			delete(rl.buckets, key)
+		}
+	}
+	for key, b := range rl.leaky {
+		if !b.last.After(cutoff) {
+			delete(rl.leaky, key)
+		}
+	}
 }
 
 func redisTTLArgs(d time.Duration) (string, string) {
@@ -552,6 +556,8 @@ func redisTTLArgs(d time.Duration) (string, string) {
 
 // Stop stops the rate limiter's reset goroutine and ticker.
 func (rl *RateLimiter) Stop() {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
 	if rl.resetTicker != nil {
 		rl.resetTicker.Stop()
 	}
@@ -590,10 +596,7 @@ func (rl *RateLimiter) Allow(key string) bool {
 
 	switch rl.strategy {
 	case "fixed_window":
-		if rl.window > 0 && time.Since(rl.resetTime) >= rl.window {
-			rl.requests = make(map[string]int)
-			rl.resetTime = time.Now()
-		}
+		rl.advanceWindow(time.Now())
 		if rl.requests[key] >= rl.limit {
 			return false
 		}
@@ -658,51 +661,42 @@ func (rl *RateLimiter) RetryAfter(key string) time.Duration {
 	now := time.Now()
 	switch rl.strategy {
 	case "fixed_window":
-		d := rl.window - time.Since(rl.resetTime)
-		if d < 0 {
+		if rl.requests[key] < rl.limit {
 			return 0
 		}
-		return d
+		return max(0, rl.window-now.Sub(rl.resetTime))
 	case "token_bucket":
 		b := rl.buckets[key]
 		if b == nil {
 			return 0
 		}
-		rate := float64(rl.limit) / rl.window.Seconds()
-		need := 1 - b.tokens
-		if need <= 0 {
-			return 0
-		}
-		secs := need / rate
-		if secs < 0 {
-			return 0
-		}
-		return time.Duration(secs * float64(time.Second))
+		return rl.bucketWait(1-b.tokens, now.Sub(b.last))
 	case "leaky_bucket":
-		l := rl.leaky[key]
-		if l == nil {
+		b := rl.leaky[key]
+		if b == nil {
 			return 0
 		}
-		rate := float64(rl.limit) / rl.window.Seconds()
-		level := l.level - now.Sub(l.last).Seconds()*rate
-		if level < 0 {
-			level = 0
-		}
-		over := level + 1 - float64(rl.limit)
-		if over <= 0 {
-			return 0
-		}
-		secs := over / rate
-		if secs < 0 {
-			return 0
-		}
-		return time.Duration(secs * float64(time.Second))
+		return rl.bucketWait(b.level+1-float64(rl.limit), now.Sub(b.last))
 	default:
 		return rl.window
 	}
 }
 
-func (rl *RateLimiter) allowRedis(key string) (bool, error) {
+func (rl *RateLimiter) bucketWait(needed float64, elapsed time.Duration) time.Duration {
+	if needed <= 0 || rl.window <= 0 {
+		return 0
+	}
+	refill := time.Duration(math.Ceil(needed * float64(rl.window) / float64(rl.limit)))
+	return max(0, refill-elapsed)
+}
+
+// Apply a fresh deadline on every checkout, including pooled connections.
+// The same deadline bounds AUTH and all commands in this operation.
+func (rl *RateLimiter) redisConn() (net.Conn, error) {
+	var deadline time.Time
+	if *redisTimeout > 0 {
+		deadline = time.Now().Add(*redisTimeout)
+	}
 	var conn net.Conn
 	if rl.conns != nil {
 		select {
@@ -718,7 +712,7 @@ func (rl *RateLimiter) allowRedis(key string) (bool, error) {
 		if strings.Contains(addr, "://") {
 			u, err := url.Parse(addr)
 			if err != nil {
-				return false, err
+				return nil, errors.New("invalid Redis address")
 			}
 			if u.Host != "" {
 				addr = u.Host
@@ -728,7 +722,7 @@ func (rl *RateLimiter) allowRedis(key string) (bool, error) {
 				useTLS = true
 			case "", "redis":
 			default:
-				return false, fmt.Errorf("unsupported redis scheme %q", u.Scheme)
+				return nil, fmt.Errorf("unsupported redis scheme %q", u.Scheme)
 			}
 			if u.User != nil {
 				username = u.User.Username()
@@ -741,11 +735,11 @@ func (rl *RateLimiter) allowRedis(key string) (bool, error) {
 			if *redisCA != "" {
 				caData, err := os.ReadFile(*redisCA)
 				if err != nil {
-					return false, err
+					return nil, err
 				}
 				pool := x509.NewCertPool()
 				if !pool.AppendCertsFromPEM(caData) {
-					return false, fmt.Errorf("failed to load CA file")
+					return nil, fmt.Errorf("failed to load CA file")
 				}
 				tlsConf.RootCAs = pool
 			}
@@ -754,66 +748,67 @@ func (rl *RateLimiter) allowRedis(key string) (bool, error) {
 			conn, err = d.Dial("tcp", addr)
 		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		if username != "" || password != "" {
-			args := []string{"AUTH"}
-			if username != "" {
-				args = append(args, username, password)
-			} else {
-				args = append(args, password)
-			}
-			if err := redisCmd(conn, args...); err != nil {
-				conn.Close()
-				return false, err
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if username != "" || password != "" {
+		args := []string{"AUTH"}
+		if username != "" {
+			args = append(args, username)
+		}
+		if err := redisCmd(conn, append(args, password)...); err != nil {
+			conn.Close()
+			return nil, err
+		}
+	}
+	return conn, nil
+}
+
+// Serialize the check and return with Stop so requests in progress during
+// reload cannot leave a live connection in an abandoned pool.
+func (rl *RateLimiter) releaseRedis(conn net.Conn, err error) {
+	if err == nil && rl.conns != nil {
+		rl.mu.Lock()
+		defer rl.mu.Unlock()
+		select {
+		case <-rl.done:
+		default:
+			select {
+			case rl.conns <- conn:
+				return
+			default:
 			}
 		}
 	}
-	bad := false
+	conn.Close()
+}
+
+func (rl *RateLimiter) allowRedis(key string) (bool, error) {
+	conn, err := rl.redisConn()
+	if err != nil {
+		return false, err
+	}
 	var allowed bool
 	switch rl.strategy {
 	case "token_bucket":
 		allowed, err = rl.allowRedisTokenBucket(conn, key)
-		if err != nil {
-			bad = true
-		}
 	case "leaky_bucket":
 		allowed, err = rl.allowRedisLeakyBucket(conn, key)
-		if err != nil {
-			bad = true
-		}
 	default:
 		var n int
 		n, err = redisCmdInt(conn, "INCR", key)
-		if err != nil {
-			bad = true
-		}
-		if n == 1 {
+		if err == nil && n == 1 {
 			cmd, ttl := redisTTLArgs(rl.window)
 			_, err = redisCmdInt(conn, cmd, key, ttl)
-			if err != nil {
-				bad = true
-			}
 		}
 		allowed = n <= rl.limit
 	}
-	if rl.conns != nil {
-		if bad {
-			conn.Close()
-		} else {
-			select {
-			case rl.conns <- conn:
-			default:
-				conn.Close()
-			}
-		}
-	} else {
-		conn.Close()
-	}
-	if err != nil {
-		return false, err
-	}
-	return allowed, nil
+	rl.releaseRedis(conn, err)
+	return err == nil && allowed, err
 }
 
 func (rl *RateLimiter) allowRedisTokenBucket(conn net.Conn, key string) (bool, error) {
@@ -940,126 +935,38 @@ return allowed`
 }
 
 func (rl *RateLimiter) retryAfterRedis(key string) (time.Duration, error) {
-	var conn net.Conn
-	if rl.conns != nil {
-		select {
-		case conn = <-rl.conns:
-		default:
-		}
+	conn, err := rl.redisConn()
+	if err != nil {
+		return 0, err
 	}
-	var err error
-	var username, password string
-	if conn == nil {
-		addr := *redisAddr
-		useTLS := false
-		if strings.Contains(addr, "://") {
-			u, err := url.Parse(addr)
-			if err != nil {
-				return 0, err
-			}
-			if u.Host != "" {
-				addr = u.Host
-			}
-			switch u.Scheme {
-			case "rediss":
-				useTLS = true
-			case "", "redis":
-			default:
-				return 0, fmt.Errorf("unsupported redis scheme %q", u.Scheme)
-			}
-			if u.User != nil {
-				username = u.User.Username()
-				password, _ = u.User.Password()
-			}
-		}
-		d := net.Dialer{Timeout: *redisTimeout}
-		if useTLS {
-			tlsConf := &tls.Config{}
-			if *redisCA != "" {
-				caData, err := os.ReadFile(*redisCA)
-				if err != nil {
-					return 0, err
-				}
-				pool := x509.NewCertPool()
-				if !pool.AppendCertsFromPEM(caData) {
-					return 0, fmt.Errorf("failed to load CA file")
-				}
-				tlsConf.RootCAs = pool
-			}
-			conn, err = tls.DialWithDialer(&d, "tcp", addr, tlsConf)
-		} else {
-			conn, err = d.Dial("tcp", addr)
-		}
-		if err != nil {
+	if rl.strategy == "token_bucket" || rl.strategy == "leaky_bucket" {
+		// PTTL is time to eviction, not time to the next available request.
+		state, err := redisCmdString(conn, "GET", key)
+		rl.releaseRedis(conn, err)
+		if err != nil || state == "" {
 			return 0, err
 		}
-		if username != "" || password != "" {
-			args := []string{"AUTH"}
-			if username != "" {
-				args = append(args, username, password)
-			} else {
-				args = append(args, password)
-			}
-			if err := redisCmd(conn, args...); err != nil {
-				conn.Close()
-				return 0, err
-			}
+		amount, stamp, _ := strings.Cut(state, " ")
+		n, err := strconv.ParseFloat(amount, 64)
+		last, stampErr := strconv.ParseFloat(stamp, 64)
+		if err != nil || stampErr != nil || math.IsNaN(n) || math.IsNaN(last) || n < 0 || n > float64(rl.limit) || last <= 0 || last >= math.MaxInt64 {
+			return 0, errors.New("invalid Redis bucket")
 		}
+		needed := 1 - n
+		if rl.strategy == "leaky_bucket" {
+			needed = n + 1 - float64(rl.limit)
+		}
+		elapsed := max(0, time.Since(time.Unix(0, int64(last))))
+		return rl.bucketWait(needed, elapsed), nil
 	}
-
 	ttlMS, err := redisCmdInt(conn, "PTTL", key)
-	bad := err != nil
-	if rl.conns != nil {
-		if bad {
-			conn.Close()
-		} else {
-			select {
-			case rl.conns <- conn:
-			default:
-				conn.Close()
-			}
-		}
-	} else {
-		conn.Close()
-	}
-	if err != nil {
-		return 0, err
-	}
-	if ttlMS < 0 {
-		return 0, nil
-	}
-	return time.Duration(ttlMS) * time.Millisecond, nil
+	rl.releaseRedis(conn, err)
+	return time.Duration(max(0, ttlMS)) * time.Millisecond, err
 }
 
-func redisCmdInt(conn net.Conn, args ...string) (int, error) {
-	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "*%d\r\n", len(args))
-	for _, a := range args {
-		fmt.Fprintf(&buf, "$%d\r\n%s\r\n", len(a), a)
-	}
-	if _, err := conn.Write(buf.Bytes()); err != nil {
-		return 0, err
-	}
-	br := bufio.NewReader(conn)
-	prefix, err := br.ReadByte()
-	if err != nil {
-		return 0, err
-	}
-	line, err := br.ReadString('\n')
-	if err != nil {
-		return 0, err
-	}
-	switch prefix {
-	case ':', '+':
-		return strconv.Atoi(strings.TrimSpace(line))
-	case '-':
-		return 0, fmt.Errorf("redis error: %s", strings.TrimSpace(line))
-	default:
-		return 0, fmt.Errorf("unexpected reply: %q", prefix)
-	}
-}
-
-func redisCmdString(conn net.Conn, args ...string) (string, error) {
+// Rate-limit replies are small integers, simple strings or a pair of bucket
+// numbers. Bound both the reply line and bulk payload before allocation.
+func redisReply(conn net.Conn, bulk bool, args ...string) (string, error) {
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "*%d\r\n", len(args))
 	for _, a := range args {
@@ -1068,64 +975,56 @@ func redisCmdString(conn net.Conn, args ...string) (string, error) {
 	if _, err := conn.Write(buf.Bytes()); err != nil {
 		return "", err
 	}
-	br := bufio.NewReader(conn)
-	prefix, err := br.ReadByte()
+	br := bufio.NewReaderSize(conn, 512)
+	line, err := br.ReadSlice('\n')
 	if err != nil {
 		return "", err
 	}
-	line, err := br.ReadString('\n')
-	if err != nil {
-		return "", err
+	if len(line) < 3 || line[len(line)-2] != '\r' {
+		return "", errors.New("malformed Redis reply")
 	}
-	switch prefix {
+	value := string(line[1 : len(line)-2])
+	switch line[0] {
 	case '+', ':':
-		return strings.TrimSpace(line), nil
+		return value, nil
 	case '$':
-		n, err := strconv.Atoi(strings.TrimSpace(line))
-		if err != nil {
-			return "", err
+		n, err := strconv.Atoi(value)
+		if !bulk || err != nil || n < -1 || n > 512 {
+			return "", errors.New("invalid Redis bulk length")
 		}
 		if n == -1 {
 			return "", nil
 		}
-		buf := make([]byte, n+2)
-		if _, err := io.ReadFull(br, buf); err != nil {
+		payload := make([]byte, n+2)
+		if _, err := io.ReadFull(br, payload); err != nil {
 			return "", err
 		}
-		return string(buf[:n]), nil
+		if payload[n] != '\r' || payload[n+1] != '\n' {
+			return "", errors.New("malformed Redis bulk reply")
+		}
+		return string(payload[:n]), nil
 	case '-':
-		return "", fmt.Errorf("redis error: %s", strings.TrimSpace(line))
+		return "", errors.New("Redis command failed")
 	default:
-		return "", fmt.Errorf("unexpected reply: %q", prefix)
+		return "", fmt.Errorf("unexpected reply: %q", line[0])
 	}
 }
 
+func redisCmdInt(conn net.Conn, args ...string) (int, error) {
+	value, err := redisReply(conn, false, args...)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(value)
+}
+
+func redisCmdString(conn net.Conn, args ...string) (string, error) {
+	return redisReply(conn, true, args...)
+}
+
 func redisCmd(conn net.Conn, args ...string) error {
-	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "*%d\r\n", len(args))
-	for _, a := range args {
-		fmt.Fprintf(&buf, "$%d\r\n%s\r\n", len(a), a)
-	}
-	if _, err := conn.Write(buf.Bytes()); err != nil {
-		return err
-	}
-	br := bufio.NewReader(conn)
-	prefix, err := br.ReadByte()
-	if err != nil {
-		return err
-	}
-	line, err := br.ReadString('\n')
-	if err != nil {
-		return err
-	}
-	switch prefix {
-	case '+', ':':
-		return nil
-	case '-':
-		return fmt.Errorf("redis error: %s", strings.TrimSpace(line))
-	default:
-		return fmt.Errorf("unexpected reply: %q", prefix)
-	}
+	_, err := redisReply(conn, false, args...)
+	return err
 }
 
 type fileWatcher interface {

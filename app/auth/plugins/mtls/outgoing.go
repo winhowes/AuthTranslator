@@ -13,7 +13,7 @@ import (
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
-// outParams holds outbound mTLS configuration. Currently unused beyond validation.
+// outParams holds the client credentials and transport for one configuration.
 type outParams struct {
 	Cert      string          `json:"cert"`
 	Key       string          `json:"key"`
@@ -54,11 +54,11 @@ func (m *MTLSAuthOut) ParseParams(mp map[string]interface{}) (interface{}, error
 	if p.Cert == "" || p.Key == "" {
 		return nil, fmt.Errorf("missing cert or key")
 	}
-	certPEM, err := secrets.LoadSecret(context.Background(), p.Cert)
+	certPEM, err := secrets.LoadFresh(context.Background(), p.Cert)
 	if err != nil {
 		return nil, fmt.Errorf("load cert: %w", err)
 	}
-	keyPEM, err := secrets.LoadSecret(context.Background(), p.Key)
+	keyPEM, err := secrets.LoadFresh(context.Background(), p.Key)
 	if err != nil {
 		return nil, fmt.Errorf("load key: %w", err)
 	}
@@ -88,9 +88,15 @@ func (m *MTLSAuthOut) AddAuth(ctx context.Context, r *http.Request, p interface{
 	if len(cfg.transport.TLSClientConfig.Certificates) == 0 || len(cfg.transport.TLSClientConfig.Certificates[0].Certificate) == 0 {
 		return fmt.Errorf("missing cert")
 	}
-	cert, err := x509.ParseCertificate(cfg.transport.TLSClientConfig.Certificates[0].Certificate[0])
-	if err != nil {
-		return err
+	pair := &cfg.transport.TLSClientConfig.Certificates[0]
+	cert := pair.Leaf
+	if cert == nil {
+		// Older TLS settings and custom transports may omit the parsed leaf.
+		var err error
+		cert, err = x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			return err
+		}
 	}
 	r.Header.Set("X-TLS-Client-CN", cert.Subject.CommonName)
 	return nil

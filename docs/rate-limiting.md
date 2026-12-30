@@ -1,19 +1,12 @@
 # Rate‑Limiting
 
-AuthTranslator defaults to a **fixed‑window counter with elastic expiry** (aka *sliding window approximation*). Limits apply **per‑caller ID per integration** so noisy neighbours can’t starve other users of the same upstream service. The schema allows choosing between `fixed_window`, `token_bucket`, and `leaky_bucket` strategies for different workloads.
-
----
+AuthTranslator defaults to a fixed window. Each integration has an inbound limit per caller and an outbound limit shared across all callers. Both limits apply to WebSocket handshakes. They do not count individual frames.
 
 ## How it works
 
-1. When a request is authorised, the proxy builds a key: `<callerID>:<integration>`. If none of the inbound auth methods provide a caller ID, the client’s IP address is used instead.
-2. It increments a counter in the chosen backend (**memory** or **Redis**).
-3. If the counter ≤ *N* → continue. If it would exceed *N* → reject with **429**.
-4. The counter’s TTL is extended to `window` seconds every time it’s incremented (elastic expiry).
-
-This approximates a smooth sliding window while touching Redis once per request.
-
----
+1. After authentication, the proxy uses the caller ID or falls back to the client IP. The inbound key is `<integration>:<callerID>`.
+2. A request that passes the inbound limit counts against the integration's outbound limit. The proxy checks both limits before evaluating policy or obtaining upstream credentials.
+3. If either limit is exhausted, the proxy returns 429. A zero or negative limit disables that check.
 
 ## Config fields
 
@@ -28,27 +21,27 @@ integrations:
 | Field               | Type     | Default | Notes |
 | ------------------- | -------- | ------- | ------------------------------------------- |
 | `in_rate_limit`     | int      | `0`     | Max inbound requests per caller within the window. |
-| `out_rate_limit`    | int      | `0`     | Max outbound requests per caller within the window. |
-| `rate_limit_window` | duration | `1m`    | Rolling window length for rate limiting. |
+| `out_rate_limit`    | int      | `0`     | Max requests across the integration within the window. |
+| `rate_limit_window` | duration | `1m`    | Window length or time to refill or drain a full bucket. |
 | `rate_limit_strategy` | string | `fixed_window` | Algorithm to apply (`fixed_window`, `token_bucket`, or `leaky_bucket`). |
 
 ### Strategies
 
-`fixed_window` resets counters every `rate_limit_window`.
-`token_bucket` allows bursts up to the limit and refills steadily over the same window.
-`leaky_bucket` leaks requests at a steady rate so bursts above the limit are smoothed rather than rejected outright.
+- `fixed_window` resets local counters on a common boundary for each limiter. Redis starts each key's window on its first request.
+- `token_bucket` allows a burst up to the limit and refills at a constant rate.
+- `leaky_bucket` adds one unit per accepted request and drains at a constant rate. Requests that would exceed capacity are rejected immediately.
 
----
+Idle buckets are removed after a full window of inactivity during periodic cleanup. For either bucket strategy, `Retry-After` reflects the next available request.
 
 ## Choosing a backend
 
 | Backend  | Pros                            | Cons                                      | When to pick it                 |
 | -------- | ------------------------------- | ----------------------------------------- | ------------------------------- |
-| `memory` | Zero deps, fastest (\~100 ns)   | Not shared across pods, resets on restart | Local dev, single‑pod demo.     |
-| `redis`  | Durable across restarts, shared | +0.2 ms per call; need Redis cluster      | Production / multiple replicas. |
+| `memory` | No network I/O   | Not shared across pods, resets on restart | Local dev, single‑pod demo.     |
+| `redis`  | Shared across replicas | Requires a Redis connection      | Production / multiple replicas. |
 
 **Redis address** is configured via the `-redis-addr` flag. This accepts either
-`host:port` or a `redis://`/`rediss://` URL with optional `user:pass@` credentials.
+`host:port` or a `redis://`/`rediss://` URL with optional `user:pass@` credentials. The `-redis-timeout` flag bounds dialing, authentication and commands, including on reused connections. The default is five seconds. If Redis fails, the proxy falls back to in-memory limits per instance.
 
 ---
 
@@ -60,7 +53,7 @@ requests = ceiling( peak_rps × window_seconds )
 
 Example: If a caller peaks at 12 RPS and you choose a 60 s window → `12 × 60 = 720` → round up to 800.
 
-> Elastic expiry smooths bursts within the window, but if you see 5 × steady‑state spikes (e.g., cron jobs) pick a larger bucket or smaller window.
+For bursty traffic, choose a bucket capacity that accommodates the expected burst.
 
 ---
 

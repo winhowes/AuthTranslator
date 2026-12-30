@@ -9,6 +9,7 @@ import (
 
 	"github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/secrets"
+	"golang.org/x/net/http/httpguts"
 )
 
 // TokenAuth checks that the caller supplied one of the configured tokens.
@@ -31,22 +32,25 @@ func (t *TokenAuth) ParseParams(m map[string]interface{}) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(p.Secrets) == 0 || p.Header == "" {
-		return nil, fmt.Errorf("missing secrets or header")
+	if len(p.Secrets) == 0 || !httpguts.ValidHeaderFieldName(p.Header) || !httpguts.ValidHeaderFieldValue(p.Prefix) {
+		return nil, fmt.Errorf("missing secrets or invalid header or prefix")
 	}
 	return p, nil
 }
 
 func (t *TokenAuth) Authenticate(ctx context.Context, r *http.Request, p interface{}) bool {
 	cfg, ok := p.(*inParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return false
 	}
-	headerValue := r.Header.Get(cfg.Header)
-	if cfg.Prefix != "" && !strings.HasPrefix(headerValue, cfg.Prefix) {
+	values := r.Header.Values(cfg.Header)
+	if len(values) != 1 {
 		return false
 	}
-	tokenValue := strings.TrimPrefix(headerValue, cfg.Prefix)
+	tokenValue, ok := strings.CutPrefix(values[0], cfg.Prefix)
+	if !ok || strings.TrimSpace(tokenValue) == "" {
+		return false
+	}
 	for _, ref := range cfg.Secrets {
 		token, err := secrets.LoadSecret(ctx, ref)
 		if err != nil {
@@ -62,7 +66,7 @@ func (t *TokenAuth) Authenticate(ctx context.Context, r *http.Request, p interfa
 // StripAuth removes the token header from the request.
 func (t *TokenAuth) StripAuth(r *http.Request, p interface{}) {
 	cfg, ok := p.(*inParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return
 	}
 	r.Header.Del(cfg.Header)

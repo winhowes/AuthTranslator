@@ -3,6 +3,7 @@ package secrets
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -23,8 +24,16 @@ var registry = make(map[string]Plugin)
 var CacheTTL time.Duration
 
 type cachedSecret struct {
-	val    string
-	expiry time.Time
+	val     string
+	expiry  time.Time
+	pending *secretLoad
+}
+
+// One load per secret per cache generation. Closing done publishes the result.
+type secretLoad struct {
+	done  chan struct{}
+	value string
+	err   error
 }
 
 var secretCache = struct {
@@ -42,51 +51,121 @@ func ClearCache() {
 // Register adds a secret plugin for a prefix.
 func Register(p Plugin) { registry[p.Prefix()] = p }
 
-// ValidateSecret checks that the reference uses a known prefix.
+// ValidateSecret checks the reference without echoing credentials in errors.
 func ValidateSecret(ref string) error {
-	parts := strings.SplitN(ref, ":", 2)
-	if len(parts) != 2 {
-		return fmt.Errorf("invalid secret reference: %s", ref)
-	}
-	prefix := parts[0]
-	if _, ok := registry[prefix]; !ok {
-		return fmt.Errorf("unknown secret source: %s", prefix)
-	}
-	return nil
+	_, _, err := resolveReference(ref)
+	return err
 }
 
-// LoadSecret resolves a secret reference using the registered plugins.
-func LoadSecret(ctx context.Context, ref string) (string, error) {
-	secretCache.RLock()
-	if c, ok := secretCache.m[ref]; ok {
-		if CacheTTL <= 0 || time.Now().Before(c.expiry) {
-			secretCache.RUnlock()
-			return c.val, nil
-		}
+func resolveReference(ref string) (Plugin, string, error) {
+	prefix, id, ok := strings.Cut(ref, ":")
+	if !ok || (id == "" && prefix != "dangerousLiteral") {
+		return nil, "", errors.New("invalid secret reference")
 	}
-	secretCache.RUnlock()
-
-	parts := strings.SplitN(ref, ":", 2)
-	if len(parts) != 2 {
-		return "", fmt.Errorf("invalid secret reference: %s", ref)
-	}
-	prefix, id := parts[0], parts[1]
 	p, ok := registry[prefix]
 	if !ok {
-		return "", fmt.Errorf("unknown secret source: %s", prefix)
+		return nil, "", errors.New("unknown secret source")
 	}
-	val, err := p.Load(ctx, id)
+	return p, id, nil
+}
+
+// lookup requires the cache lock. An in-flight load is never expired.
+func lookup(ref string) (cachedSecret, bool) {
+	entry, ok := secretCache.m[ref]
+	return entry, ok && (entry.pending != nil || CacheTTL <= 0 || time.Now().Before(entry.expiry))
+}
+
+// startLoad checks again under the write lock in case another request won.
+func startLoad(ref string) (cachedSecret, bool) {
+	secretCache.Lock()
+	defer secretCache.Unlock()
+	entry, found := lookup(ref)
+	if !found {
+		entry = cachedSecret{pending: &secretLoad{done: make(chan struct{})}}
+		secretCache.m[ref] = entry
+	}
+	return entry, !found
+}
+
+// LoadSecret returns a nonempty credential. Empty provider values must never
+// authenticate a blank input or be used as signing keys.
+func LoadSecret(ctx context.Context, ref string) (string, error) {
+	value, err := LoadValue(ctx, ref)
+	if err == nil && value == "" {
+		return "", errors.New("empty secret")
+	}
+	return value, err
+}
+
+// LoadFresh bypasses the live request cache when building a replacement TLS
+// transport. This keeps a failed reload from changing the running config.
+func LoadFresh(ctx context.Context, ref string) (string, error) {
+	p, id, err := resolveReference(ref)
 	if err != nil {
 		return "", err
 	}
-	secretCache.Lock()
-	exp := time.Time{}
-	if CacheTTL > 0 {
-		exp = time.Now().Add(CacheTTL)
+	return p.Load(ctx, id)
+}
+
+// LoadValue allows an intentionally empty string for non-credential uses,
+// such as deleting a placeholder. It shares backend requests without holding
+// the cache lock during I/O. Waiters can cancel independently.
+func LoadValue(ctx context.Context, ref string) (string, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		secretCache.RLock()
+		entry, ok := lookup(ref)
+		secretCache.RUnlock()
+		if !ok {
+			p, id, err := resolveReference(ref)
+			if err != nil {
+				return "", err
+			}
+			var started bool
+			entry, started = startLoad(ref)
+			if started {
+				call := entry.pending
+				call.value, call.err = p.Load(ctx, id)
+				if call.err != nil {
+					call.value = ""
+				}
+				call.finish(ref)
+				return call.value, call.err
+			}
+		}
+		call := entry.pending
+		if call == nil {
+			return entry.val, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-call.done:
+			if !errors.Is(call.err, context.Canceled) && !errors.Is(call.err, context.DeadlineExceeded) {
+				return call.value, call.err
+			}
+		}
 	}
-	secretCache.m[ref] = cachedSecret{val: val, expiry: exp}
+}
+
+func (call *secretLoad) finish(ref string) {
+	secretCache.Lock()
+	// A reload can replace the entire cache while the provider is busy.
+	if secretCache.m[ref].pending == call {
+		if call.err != nil || call.value == "" {
+			delete(secretCache.m, ref)
+		} else {
+			entry := cachedSecret{val: call.value}
+			if CacheTTL > 0 {
+				entry.expiry = time.Now().Add(CacheTTL)
+			}
+			secretCache.m[ref] = entry
+		}
+	}
 	secretCache.Unlock()
-	return val, nil
+	close(call.done)
 }
 
 // LoadRandomSecret selects one of the provided secret references at random and
