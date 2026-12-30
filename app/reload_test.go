@@ -1277,7 +1277,7 @@ func TestReloadRedactsConfigURLSecretsOnFailure(t *testing.T) {
 	if strings.Contains(msg, "token=signed") {
 		t.Fatalf("expected reload error to redact secrets, got %q", msg)
 	}
-	if !strings.Contains(msg, "/cfg?REDACTED") {
+	if !strings.Contains(msg, srv.URL) || strings.Contains(msg, "/cfg") {
 		t.Fatalf("expected reload error to include redacted source context, got %q", msg)
 	}
 	if !strings.Contains(msg, "missing name") {
@@ -1408,5 +1408,17 @@ func TestReloadRemotePolicyFailure(t *testing.T) {
 	*allowlistFile = writeEmptyDenylist(t)
 	if err := reload(); err == nil || !strings.Contains(err.Error(), "503") || strings.Contains(err.Error(), "private") {
 		t.Fatalf("expected redacted remote error even with a valid local fallback: %v", err)
+	}
+}
+
+func TestReloadRequiresURLsForRemoteFlags(t *testing.T) {
+	for _, target := range []*string{configURL, allowlistURL, denylistURL} {
+		old := *target
+		*target = "missing-url?token=private"
+		err := reload()
+		*target = old
+		if err == nil || !strings.Contains(err.Error(), "requires a URL") || strings.Contains(err.Error(), "private") {
+			t.Fatalf("invalid remote flag: %v", err)
+		}
 	}
 }
