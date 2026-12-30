@@ -104,14 +104,14 @@ func decodeDocument(filename string, dest any) error {
 // deliberately contain nulls. Configuration structure must be explicit.
 func validateStructure(node *yaml.Node, checked map[*yaml.Node]bool) error {
 	for i, child := range node.Content {
-		if child.ShortTag() == "!!null" {
-			return fmt.Errorf("unexpected null at line %d, use an explicit list or object", child.Line)
-		}
 		if node.Kind == yaml.MappingNode && i%2 == 1 {
 			switch node.Content[i-1].Value {
 			case "params", "body":
 				continue
 			}
+		}
+		if child.ShortTag() == "!!null" {
+			return fmt.Errorf("unexpected null at line %d, use an explicit list or object", child.Line)
 		}
 		// An anchor may come from opaque plugin data. Validate its content
 		// once when referenced from a structural field, even for cycles.
@@ -1564,6 +1564,12 @@ func main() {
 	logger = slog.New(handler)
 	authplugins.SetLogger(logger)
 
+	// Be ready to handle a reload as soon as the listener becomes healthy.
+	stop := make(chan os.Signal, 1)
+	reloadSig := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(reloadSig, syscall.SIGHUP)
+
 	if err := reload(); err != nil {
 		log.Fatal(err)
 	}
@@ -1593,12 +1599,7 @@ func main() {
 		}()
 	}
 
-	stop := make(chan os.Signal, 1)
-	reloadSig := make(chan os.Signal, 1)
 	watchSig := make(chan struct{}, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	signal.Notify(reloadSig, syscall.SIGHUP)
-
 	var cancelWatch context.CancelFunc
 	if *watch {
 		files := make([]string, 0, 3)

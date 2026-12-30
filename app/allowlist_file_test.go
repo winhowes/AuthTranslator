@@ -146,3 +146,24 @@ func TestLoadDenylistsURL(t *testing.T) {
 		t.Fatalf("unexpected entries %+v", entries)
 	}
 }
+
+func TestLoadParameterlessCapabilityFromCLI(t *testing.T) {
+	file := writeTempFile(t, `- integration: example
+  callers:
+    - id: service
+      capabilities:
+        - name: dangerously_allow_full_access
+          params: null
+`)
+	defer os.Remove(file)
+	entries, err := loadAllowlists(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAllowlistEntries(entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || len(entries[0].Callers) != 1 || len(entries[0].Callers[0].Capabilities) != 1 || entries[0].Callers[0].Capabilities[0].Params != nil {
+		t.Fatal("lost the CLI's parameterless capability")
+	}
+}
