@@ -2,14 +2,13 @@ package githubsignature
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/winhowes/AuthTranslator/app/auth"
-	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
 // githubSigParams configures GitHub webhook signature validation.
@@ -41,41 +40,25 @@ func (g *GitHubSignatureAuth) ParseParams(m map[string]interface{}) (interface{}
 	if p.Prefix == "" {
 		p.Prefix = "sha256="
 	}
+	if !httpguts.ValidHeaderFieldName(p.Header) || !httpguts.ValidHeaderFieldValue(p.Prefix) {
+		return nil, fmt.Errorf("invalid signature header or prefix")
+	}
 	return p, nil
 }
 
 func (g *GitHubSignatureAuth) Authenticate(ctx context.Context, r *http.Request, p interface{}) bool {
 	cfg, ok := p.(*githubSigParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return false
 	}
-	body, err := authplugins.GetBody(r)
-	if err != nil {
-		return false
-	}
-	sig := r.Header.Get(cfg.Header)
-	if sig == "" {
-		return false
-	}
-	for _, ref := range cfg.Secrets {
-		secret, err := secrets.LoadSecret(ctx, ref)
-		if err != nil {
-			continue
-		}
-		mac := hmac.New(sha256.New, []byte(secret))
-		mac.Write(body)
-		expected := cfg.Prefix + hex.EncodeToString(mac.Sum(nil))
-		if hmac.Equal([]byte(expected), []byte(sig)) {
-			return true
-		}
-	}
-	return false
+	verifier := authplugins.BodyHMAC{Header: cfg.Header, Prefix: cfg.Prefix, Secrets: cfg.Secrets, NewHash: sha256.New}
+	return verifier.Verify(ctx, r, "")
 }
 
 // StripAuth removes the GitHub signature header from the request.
 func (g *GitHubSignatureAuth) StripAuth(r *http.Request, p interface{}) {
 	cfg, ok := p.(*githubSigParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return
 	}
 	r.Header.Del(cfg.Header)

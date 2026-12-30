@@ -49,7 +49,7 @@ func TestEnvoyXFCCDisallowedURIFails(t *testing.T) {
 	}
 }
 
-func TestEnvoyXFCCAuthenticateFailureLogsConfiguredHeaderOnly(t *testing.T) {
+func TestEnvoyXFCCAuthenticateFailureLogsOnlyHeaderNameAndCount(t *testing.T) {
 	var buf bytes.Buffer
 	oldLogger := authplugins.SetLogger(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { authplugins.SetLogger(oldLogger) })
@@ -73,15 +73,13 @@ func TestEnvoyXFCCAuthenticateFailureLogsConfiguredHeaderOnly(t *testing.T) {
 		`"msg":"envoy_xfcc authentication failed"`,
 		`"reason":"authentication_failed"`,
 		`"configured_header":"X-Forwarded-Client-Cert"`,
-		"X-Forwarded-Client-Cert",
-		"spiffe://denied",
-		"spiffe://also-denied",
+		`"value_count":2`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected log to contain %q; got %s", want, got)
 		}
 	}
-	for _, notWant := range []string{"X-Debug-Header", "debug-value"} {
+	for _, notWant := range []string{"X-Debug-Header", "debug-value", "spiffe://denied", "spiffe://also-denied"} {
 		if strings.Contains(got, notWant) {
 			t.Fatalf("expected log to omit %q; got %s", notWant, got)
 		}
@@ -513,5 +511,28 @@ func TestEnvoyXFCCCoverageEdges(t *testing.T) {
 	}
 	if p.Authenticate(context.Background(), &http.Request{Header: http.Header{"X-Forwarded-Client-Cert": []string{"URI=spiffe://ok/caller"}}}, cfgNoAllow) {
 		t.Fatal("expected no allow-lists to fail closed")
+	}
+}
+
+func TestEnvoyXFCCInvalidIdentity(t *testing.T) {
+	p := EnvoyXFCCAuth{}
+	for _, m := range []map[string]any{
+		{"header": "Bad Header"}, {"allowed_uri_prefixes": []string{""}}, {"allowed_uri_prefixes": []string{"*"}},
+		{"allowed_uris": []string{"bogus"}}, {"ignored_uris": []string{"spiffe://user@foo"}},
+	} {
+		if _, err := p.ParseParams(m); err == nil {
+			t.Fatalf("accepted %v", m)
+		}
+	}
+	cfg, err := p.ParseParams(map[string]any{"allowed_uri_prefixes": []string{"spiffe://"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"URI=spiffe://user@other", "URI=spiffe://", "URI=spiffe://invalid/%zz", "URI=spiffe://invalid/\xff", `{"URI":"spiffe://example/a\u0000b"}`, `{"URI":"spiffe://example/a?role=admin"}`, `{"URI":"spiffe://example/with spaces"}`} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("X-Forwarded-Client-Cert", value)
+		if p.Authenticate(t.Context(), r, cfg) {
+			t.Fatalf("accepted invalid URI %q", value)
+		}
 	}
 }

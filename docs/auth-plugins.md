@@ -152,6 +152,30 @@ outgoing_auth:
 
 Adds the configured token to the `X-Api-Key` header on each request. Empty or malformed values fail the request. The inbound `token` plugin requires exactly one matching, nonempty header.
 
+### Webhook signatures
+
+Configure a separate secret for each webhook endpoint. All four inbound plugins require exactly one signature header and preserve the original body for the upstream. Use a request size limit and restrict the route and HTTP method separately. A valid signature alone does not establish a unique delivery. Make downstream handlers safe for retries.
+
+| Plugin | Verification |
+| --- | --- |
+| `github_signature` | [GitHub](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) HMAC-SHA256 over the raw body. Defaults to `X-Hub-Signature-256` with prefix `sha256=`. |
+| `hmac_signature` | Inbound and outbound hexadecimal HMAC over the raw body. Defaults to `header: X-Signature`, no prefix and `algo: sha256`. Also supports `sha512` and legacy `sha1`. |
+| `slack_signature` | [Slack](https://docs.slack.dev/authentication/verifying-requests-from-slack/) HMAC-SHA256 over the version, timestamp and raw body. Requires one timestamp. Defaults to `version: v0`, `sig_header: X-Slack-Signature`, `ts_header: X-Slack-Request-Timestamp` and `tolerance: 300` seconds in either direction. |
+| `twilio_signature` | [Twilio](https://www.twilio.com/docs/usage/api-security-reference-guide/webhook) Base64 signature over the external URL with query and sorted form parameters. Defaults to `X-Twilio-Signature` and `algo: sha1` for Auth Tokens. Pin `algo: sha256` for a webhook configured with a SHA-256 shared key. |
+
+```yaml
+incoming_auth:
+  - type: twilio_signature
+    params:
+      secrets: [env:TWILIO_WEBHOOK_KEY]
+      algo: sha256
+      public_origin: https://hooks.example.org
+```
+
+Set `public_origin` when TLS termination or a gateway changes the scheme or host. Use only an HTTPS origin. AuthTranslator appends the request's escaped path and original query, so the gateway must preserve both. Without this setting it uses the listener's TLS state and the Host header. Forwarded headers never determine the signed URL.
+
+Twilio form fields must be URL-encoded with unique names. For JSON or another raw body, send exactly one `bodySHA256` query parameter containing the SHA-256 digest of the original body in hex. The signature must cover the entire query. Malformed forms and unsigned bodies fail authentication.
+
 ### Inbound `envoy_xfcc`
 
 ```yaml
@@ -173,7 +197,7 @@ allowed by either `allowed_uris` or `allowed_uri_prefixes`.
 Supports both Envoy's legacy text XFCC and JSON XFCC header formats.
 
 Use this only when your edge Envoy/Gateway is trusted to sanitize and set the
-XFCC header.
+XFCC header. Use a complete trust domain and a trailing slash when limiting identities by namespace prefix. Failed authentication logs include the configured header name and number of values. Certificate data and rejected identities are omitted.
 
 ### Outbound `find_replace`
 

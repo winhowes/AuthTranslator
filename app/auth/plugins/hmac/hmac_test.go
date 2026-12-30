@@ -128,10 +128,10 @@ func TestHMACParseParamsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg := icfg.(*inParams); cfg.Header != "X-Signature" || cfg.Algo != "sha256" || cfg.Prefix != "" {
+	if cfg := icfg.(*signatureParams); cfg.Header != "X-Signature" || cfg.Algo != "sha256" || cfg.Prefix != "" {
 		t.Fatalf("unexpected defaults: %#v", cfg)
 	}
-	if cfg := ocfg.(*outParams); cfg.Header != "X-Signature" || cfg.Algo != "sha256" || cfg.Prefix != "" {
+	if cfg := ocfg.(*signatureParams); cfg.Header != "X-Signature" || cfg.Algo != "sha256" || cfg.Prefix != "" {
 		t.Fatalf("unexpected defaults: %#v", cfg)
 	}
 }
@@ -148,22 +148,12 @@ func TestHashFuncVariants(t *testing.T) {
 		if n := len(h.Sum(nil)); n != size {
 			t.Fatalf("unexpected size for %s: %d", algo, n)
 		}
-		f2, err := hashFuncOut(algo)
-		if err != nil {
-			t.Fatalf("unexpected error for %s: %v", algo, err)
-		}
-		h2 := f2()
-		h2.Write([]byte("abc"))
-		if n := len(h2.Sum(nil)); n != size {
-			t.Fatalf("unexpected size for %s(out): %d", algo, n)
-		}
+
 	}
 	if _, err := hashFunc("bad"); err == nil {
 		t.Fatal("expected error for bad algo")
 	}
-	if _, err := hashFuncOut("bad"); err == nil {
-		t.Fatal("expected error for bad algo")
-	}
+
 }
 
 func TestHMACOutgoingEdgeCases(t *testing.T) {
@@ -181,7 +171,7 @@ func TestHMACOutgoingEdgeCases(t *testing.T) {
 
 	// missing secrets
 	r = &http.Request{Header: http.Header{}, Body: io.NopCloser(strings.NewReader("body"))}
-	if err := p.AddAuth(context.Background(), r, &outParams{}); err == nil {
+	if err := p.AddAuth(context.Background(), r, &signatureParams{}); err == nil {
 		t.Fatal("expected error")
 	}
 	if h := r.Header.Get("X-Signature"); h != "" {
@@ -190,7 +180,7 @@ func TestHMACOutgoingEdgeCases(t *testing.T) {
 
 	// secret loading error
 	r = &http.Request{Header: http.Header{}, Body: io.NopCloser(strings.NewReader("body"))}
-	cfg := &outParams{Secrets: []string{"fail:oops"}}
+	cfg := &signatureParams{Secrets: []string{"fail:oops"}}
 	if err := p.AddAuth(context.Background(), r, cfg); err == nil {
 		t.Fatal("expected error")
 	}
@@ -200,7 +190,7 @@ func TestHMACOutgoingEdgeCases(t *testing.T) {
 
 	// body read error
 	r = &http.Request{Header: http.Header{}, Body: errReadCloser{}}
-	cfg = &outParams{Secrets: []string{"env:SECRET"}}
+	cfg = &signatureParams{Secrets: []string{"env:SECRET"}}
 	if err := p.AddAuth(context.Background(), r, cfg); err == nil {
 		t.Fatal("expected error")
 	}
@@ -210,7 +200,7 @@ func TestHMACOutgoingEdgeCases(t *testing.T) {
 
 	// unsupported algo
 	r = &http.Request{Header: http.Header{}, Body: io.NopCloser(strings.NewReader("body"))}
-	cfg = &outParams{Secrets: []string{"env:SECRET"}, Algo: "bad"}
+	cfg = &signatureParams{Secrets: []string{"env:SECRET"}, Algo: "bad"}
 	if err := p.AddAuth(context.Background(), r, cfg); err == nil {
 		t.Fatal("expected error")
 	}
@@ -220,7 +210,7 @@ func TestHMACOutgoingEdgeCases(t *testing.T) {
 
 	// successful custom header/prefix
 	r = &http.Request{Header: http.Header{}, Body: io.NopCloser(strings.NewReader("body"))}
-	cfg = &outParams{Secrets: []string{"env:SECRET"}, Header: "Sig", Prefix: "pre:", Algo: "sha512"}
+	cfg = &signatureParams{Secrets: []string{"env:SECRET"}, Header: "Sig", Prefix: "pre:", Algo: "sha512"}
 	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -243,8 +233,8 @@ func TestHMACIncomingEdgeCases(t *testing.T) {
 	}
 
 	// body read error
-	r = &http.Request{Header: http.Header{"X-Signature": []string{"sig"}}, Body: errReadCloser{}}
-	cfg := &inParams{Secrets: []string{"env:SECRET"}}
+	r = &http.Request{Header: http.Header{"X-Signature": []string{strings.Repeat("a", 64)}}, Body: errReadCloser{}}
+	cfg := &signatureParams{Secrets: []string{"env:SECRET"}, Header: "X-Signature"}
 	if p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected false for body read error")
 	}
@@ -257,7 +247,7 @@ func TestHMACIncomingEdgeCases(t *testing.T) {
 
 	// unsupported algo
 	r = &http.Request{Header: http.Header{"X-Signature": []string{"sig"}}, Body: io.NopCloser(strings.NewReader("body"))}
-	cfg = &inParams{Secrets: []string{"env:SECRET"}, Algo: "bad"}
+	cfg = &signatureParams{Secrets: []string{"env:SECRET"}, Algo: "bad"}
 	if p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected false for bad algo")
 	}
@@ -268,7 +258,7 @@ func TestHMACIncomingEdgeCases(t *testing.T) {
 	mac.Write([]byte(body))
 	sig := hex.EncodeToString(mac.Sum(nil))
 	r = &http.Request{Header: http.Header{"X-Signature": []string{sig}}, Body: io.NopCloser(strings.NewReader(body))}
-	cfg = &inParams{Secrets: []string{"fail:oops", "env:SECRET"}, Header: "X-Signature", Algo: "sha256"}
+	cfg = &signatureParams{Secrets: []string{"fail:oops", "env:SECRET"}, Header: "X-Signature", Algo: "sha256"}
 	if !p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected authentication to succeed")
 	}
@@ -328,5 +318,57 @@ func TestHMACOutgoingParseParamsBadAlgo(t *testing.T) {
 	t.Setenv("S", "k")
 	if _, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:S"}, "algo": "bad"}); err == nil {
 		t.Fatal("expected error for unsupported algo")
+	}
+}
+
+func TestSignatureHeaderValidation(t *testing.T) {
+	p := HMACSignatureAuth{}
+	for field, value := range map[string]string{"header": "Bad Header", "prefix": "a\nb"} {
+		if _, err := p.ParseParams(map[string]any{"secrets": []string{"env:HOOK_KEY"}, field: value}); err == nil {
+			t.Fatalf("accepted invalid %s", field)
+		}
+	}
+	t.Setenv("HOOK_KEY", "sample")
+	cfg, err := p.ParseParams(map[string]any{"secrets": []string{"env:HOOK_KEY"}, "header": "X-Custom", "prefix": "mac="})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte("sample"))
+	io.WriteString(mac, "payload")
+	sig := "mac=" + hex.EncodeToString(mac.Sum(nil))
+	r := &http.Request{Header: http.Header{"X-Custom": []string{sig, sig}}, Body: io.NopCloser(strings.NewReader("payload"))}
+	if p.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("accepted duplicate signature")
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil || string(body) != "payload" {
+		t.Fatal("consumed body")
+	}
+}
+
+func TestHMACKnownAlgorithmsRoundTrip(t *testing.T) {
+	t.Setenv("ROTATING_KEY", "test-key")
+	incoming, outgoing := HMACSignatureAuth{}, HMACSignature{}
+	for _, algo := range []string{"sha1", "sha256", "sha512"} {
+		settings := map[string]any{"secrets": []string{"env:ROTATING_KEY"}, "algo": algo, "prefix": algo + "="}
+		ic, err := incoming.ParseParams(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oc, err := outgoing.ParseParams(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &http.Request{Header: make(http.Header), Body: io.NopCloser(strings.NewReader("body"))}
+		if err := outgoing.AddAuth(t.Context(), r, oc); err != nil {
+			t.Fatal(err)
+		}
+		if !incoming.Authenticate(t.Context(), r, ic) {
+			t.Fatalf("could not verify %s", algo)
+		}
+		changed := &http.Request{Header: r.Header, Body: io.NopCloser(strings.NewReader("different"))}
+		if incoming.Authenticate(t.Context(), changed, ic) {
+			t.Fatalf("changed body accepted for %s", algo)
+		}
 	}
 }

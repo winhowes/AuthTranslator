@@ -229,7 +229,7 @@ func TestSlackSignatureBodyReadError(t *testing.T) {
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	r := &http.Request{Header: http.Header{
 		"X-Slack-Request-Timestamp": []string{ts},
-		"X-Slack-Signature":         []string{"v0=sig"},
+		"X-Slack-Signature":         []string{"v0=" + strings.Repeat("a", 64)},
 	}, Body: errReadCloser{}}
 	p := SlackSignatureAuth{}
 	t.Setenv("SEC", "key")
@@ -289,7 +289,7 @@ func TestSlackSignatureSecretError(t *testing.T) {
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	r := &http.Request{Header: http.Header{
 		"X-Slack-Request-Timestamp": []string{ts},
-		"X-Slack-Signature":         []string{"v0=sig"},
+		"X-Slack-Signature":         []string{"v0=" + strings.Repeat("a", 64)},
 	}, Body: io.NopCloser(strings.NewReader(body))}
 	p := SlackSignatureAuth{}
 	cfg := &slackSigParams{Secrets: []string{"fail:oops"}, Version: "v0", SigHeader: "X-Slack-Signature", TimestampHeader: "X-Slack-Request-Timestamp", Tolerance: 300}
@@ -308,5 +308,63 @@ func TestSlackSignatureStripAuthInvalidParams(t *testing.T) {
 	p.StripAuth(r, struct{}{})
 	if r.Header.Get("X-Slack-Signature") == "" || r.Header.Get("X-Slack-Request-Timestamp") == "" {
 		t.Fatal("headers should remain when params wrong type")
+	}
+}
+
+func BenchmarkSlackSignatureLargeBody(b *testing.B) {
+	b.Setenv("SLACK_TEST_SECRET", "sample")
+	plugin := SlackSignatureAuth{}
+	cfg, err := plugin.ParseParams(map[string]any{"secrets": []string{"env:SLACK_TEST_SECRET"}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	body := strings.Repeat("x", 1<<20)
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	mac := hmac.New(sha256.New, []byte("sample"))
+	io.WriteString(mac, "v0:"+ts+":"+body)
+	req := &http.Request{Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+	req.Header.Set("X-Slack-Request-Timestamp", ts)
+	req.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+	if !plugin.Authenticate(b.Context(), req, cfg) {
+		b.Fatal("invalid fixture")
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(body)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if !plugin.Authenticate(b.Context(), req, cfg) {
+			b.Fatal("did not verify")
+		}
+	}
+}
+
+func TestSlackSignatureRejectsAmbiguousInput(t *testing.T) {
+	p := SlackSignatureAuth{}
+	for field, value := range map[string]any{"sig_header": "Bad Header", "ts_header": "x-slack-signature", "version": "v0:", "tolerance": -5} {
+		if _, err := p.ParseParams(map[string]any{"secrets": []string{"env:HOOK_KEY"}, field: value}); err == nil {
+			t.Fatalf("accepted invalid %s", field)
+		}
+	}
+	t.Setenv("HOOK_KEY", "sample")
+	cfg, err := p.ParseParams(map[string]any{"secrets": []string{"env:HOOK_KEY"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := strconv.FormatInt(time.Now().Unix(), 10)
+	for _, ts := range []string{now, "+" + now, "0" + now, "0", "-1", strconv.FormatInt(time.Now().Unix()+900, 10)} {
+		mac := hmac.New(sha256.New, []byte("sample"))
+		io.WriteString(mac, "v0:"+ts+":payload")
+		sig := "v0=" + hex.EncodeToString(mac.Sum(nil))
+		for _, header := range []string{"X-Slack-Signature", "X-Slack-Request-Timestamp"} {
+			r := &http.Request{Header: make(http.Header), Body: io.NopCloser(strings.NewReader("payload"))}
+			r.Header.Set("X-Slack-Signature", sig)
+			r.Header.Set("X-Slack-Request-Timestamp", ts)
+			if ts == now {
+				r.Header.Add(header, r.Header.Get(header))
+			}
+			if p.Authenticate(t.Context(), r, cfg) {
+				t.Fatalf("accepted duplicate or invalid timestamp %q", ts)
+			}
+		}
 	}
 }

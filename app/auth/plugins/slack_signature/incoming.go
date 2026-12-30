@@ -2,17 +2,17 @@ package slacksignature
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/winhowes/AuthTranslator/app/auth"
-	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
 // slackSigParams holds config for Slack signature validation.
@@ -54,50 +54,36 @@ func (s *SlackSignatureAuth) ParseParams(m map[string]interface{}) (interface{},
 	if p.Tolerance == 0 {
 		p.Tolerance = 300
 	}
+	if !httpguts.ValidHeaderFieldName(p.SigHeader) || !httpguts.ValidHeaderFieldName(p.TimestampHeader) || strings.EqualFold(p.SigHeader, p.TimestampHeader) || !httpguts.ValidHeaderFieldName(p.Version) || p.Tolerance < 0 {
+		return nil, fmt.Errorf("invalid Slack signature settings")
+	}
 	return p, nil
 }
 
 func (s *SlackSignatureAuth) Authenticate(ctx context.Context, r *http.Request, p interface{}) bool {
 	cfg, ok := p.(*slackSigParams)
+	if !ok || cfg == nil {
+		return false
+	}
+	tsStr, ok := authplugins.Credential(r, cfg.TimestampHeader, "")
 	if !ok {
 		return false
 	}
-	tsStr := r.Header.Get(cfg.TimestampHeader)
-	ts, err := strconv.ParseInt(tsStr, 10, 64)
-	if err != nil {
+	ts, err := strconv.ParseUint(tsStr, 10, 63)
+	if err != nil || tsStr[0] == '0' {
 		return false
 	}
-	if abs(time.Now().Unix()-ts) > cfg.Tolerance {
+	if abs(time.Now().Unix()-int64(ts)) > cfg.Tolerance {
 		return false
 	}
-	body, err := authplugins.GetBody(r)
-	if err != nil {
-		return false
-	}
-	base := fmt.Sprintf("%s:%s:%s", cfg.Version, tsStr, string(body))
-	sig := r.Header.Get(cfg.SigHeader)
-	if sig == "" {
-		return false
-	}
-	for _, ref := range cfg.Secrets {
-		secret, err := secrets.LoadSecret(ctx, ref)
-		if err != nil {
-			continue
-		}
-		mac := hmac.New(sha256.New, []byte(secret))
-		mac.Write([]byte(base))
-		expected := cfg.Version + "=" + hex.EncodeToString(mac.Sum(nil))
-		if hmac.Equal([]byte(expected), []byte(sig)) {
-			return true
-		}
-	}
-	return false
+	verifier := authplugins.BodyHMAC{Header: cfg.SigHeader, Prefix: cfg.Version + "=", Secrets: cfg.Secrets, NewHash: sha256.New}
+	return verifier.Verify(ctx, r, cfg.Version+":"+tsStr+":")
 }
 
 // StripAuth removes the Slack signature and timestamp headers from the request.
 func (s *SlackSignatureAuth) StripAuth(r *http.Request, p interface{}) {
 	cfg, ok := p.(*slackSigParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return
 	}
 	r.Header.Del(cfg.SigHeader)
