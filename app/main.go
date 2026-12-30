@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -61,46 +62,87 @@ type Config struct {
 	Integrations []Integration `json:"integrations" yaml:"integrations"`
 }
 
-func loadAllowlists(filename string) ([]AllowlistEntry, error) {
+// A truncated document, an extra YAML document, or a partial read must not
+// silently replace a live policy. An empty list is expressed explicitly as [].
+const maxConfigSize = 16 << 20
+
+func decodeDocument(filename string, dest any) error {
 	f, err := openSource(filename)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
 
-	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
-
-	var entries []AllowlistEntry
-	if err := dec.Decode(&entries); err != nil {
-		if errors.Is(err, io.EOF) {
-			return entries, nil
-		}
-		return nil, err
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxConfigSize {
+		return errors.New("configuration document exceeds 16 MiB")
 	}
 
+	// YAML silently discards null elements when decoding into slices of
+	// structs. Inspect the structure before decoding into the strict schema.
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		return errors.New("missing or malformed YAML document")
+	}
+	if err := dec.Decode(&yaml.Node{}); err != io.EOF {
+		return errors.New("expected exactly one YAML document")
+	}
+	if err := validateStructure(&doc, make(map[*yaml.Node]bool)); err != nil {
+		return err
+	}
+
+	dec = yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	return dec.Decode(dest)
+}
+
+// Plugin parameters and body constraints are application data. They can
+// deliberately contain nulls. Configuration structure must be explicit.
+func validateStructure(node *yaml.Node, checked map[*yaml.Node]bool) error {
+	for i, child := range node.Content {
+		if child.ShortTag() == "!!null" {
+			return fmt.Errorf("unexpected null at line %d, use an explicit list or object", child.Line)
+		}
+		if node.Kind == yaml.MappingNode && i%2 == 1 {
+			switch node.Content[i-1].Value {
+			case "params", "body":
+				continue
+			}
+		}
+		// An anchor may come from opaque plugin data. Validate its content
+		// once when referenced from a structural field, even for cycles.
+		if child.Alias != nil {
+			child = child.Alias
+			if checked[child] {
+				continue
+			}
+			checked[child] = true
+		}
+		if err := validateStructure(child, checked); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func loadEntries[T any](filename string) ([]T, error) {
+	var entries []T
+	if err := decodeDocument(filename, &entries); err != nil {
+		return nil, err
+	}
 	return entries, nil
 }
 
+func loadAllowlists(filename string) ([]AllowlistEntry, error) {
+	return loadEntries[AllowlistEntry](filename)
+}
+
 func loadDenylists(filename string) ([]DenylistEntry, error) {
-	f, err := openSource(filename)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
-
-	var entries []DenylistEntry
-	if err := dec.Decode(&entries); err != nil {
-		if errors.Is(err, io.EOF) {
-			return entries, nil
-		}
-		return nil, err
-	}
-
-	return entries, nil
+	return loadEntries[DenylistEntry](filename)
 }
 
 var disableXATInt = flag.Bool("disable_x_at_int", false, "ignore X-AT-Int header for routing")
@@ -276,23 +318,13 @@ func (e *redactedWrappedError) Unwrap() error {
 }
 
 func loadConfig(filename string) (*Config, error) {
-	f, err := openSource(filename)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
-
 	var config Config
-	if err := dec.Decode(&config); err != nil {
-		if errors.Is(err, io.EOF) {
-			return &Config{}, nil
-		}
+	if err := decodeDocument(filename, &config); err != nil {
 		return nil, err
 	}
-
+	if config.Integrations == nil {
+		return nil, errors.New("missing integrations, use integrations: [] to clear routes")
+	}
 	if err := validateConfig(&config); err != nil {
 		return nil, err
 	}
@@ -315,16 +347,91 @@ func parseLevel(s string) slog.Level {
 	}
 }
 
-// reload reparses the configuration and allowlist files, replacing all
-// registered integrations and allowlists. Existing rate limiters are stopped
-// after the new runtime state is ready.
+// Serialize reloads independently of requests using the active configuration.
+var reloadState struct {
+	sync.Mutex
+	allowLoaded, denyLoaded bool
+}
+
+// Only an implicit default file that has never been loaded is optional.
+// Once observed, its disappearance (including during a rename) aborts reload.
+func loadPolicy[T any](name, file, remote string, loaded bool, load func(string) ([]T, error)) ([]T, error) {
+	if remote != "" {
+		return load(remote)
+	}
+	if file == "" {
+		return nil, nil
+	}
+	entries, err := load(file)
+	if !loaded && os.IsNotExist(err) && file == flag.Lookup(name).DefValue {
+		explicit := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == name {
+				explicit = true
+			}
+		})
+		// A dangling symlink is configured but unreadable.
+		if _, statErr := os.Lstat(file); !explicit && os.IsNotExist(statErr) {
+			return nil, nil
+		}
+	}
+	return entries, err
+}
+
+// reload stages the full configuration and publishes it as one snapshot.
 func reload() error {
+	reloadState.Lock()
+	defer reloadState.Unlock()
+
 	logger.Info("reloading configuration")
 
 	src := configSource()
 	cfg, err := loadConfig(src)
 	if err != nil {
 		return fmt.Errorf("reload failed for %s: %w", redactConfigSource(src), err)
+	}
+
+	names := make(map[string]bool, len(cfg.Integrations))
+	for _, integration := range cfg.Integrations {
+		names[strings.ToLower(integration.Name)] = true
+	}
+
+	entries, err := loadPolicy("allowlist", *allowlistFile, *allowlistURL, reloadState.allowLoaded, loadAllowlists)
+	if err != nil {
+		return fmt.Errorf("failed to load allowlist: %w", err)
+	}
+	if err := validateAllowlistEntries(entries); err != nil {
+		return fmt.Errorf("invalid allowlist: %w", err)
+	}
+	newAllowlists := make(map[string]map[string]CallerConfig, len(entries))
+	for _, al := range entries {
+		if !names[strings.ToLower(al.Integration)] {
+			return fmt.Errorf("allowlist refers to unknown integration %q", al.Integration)
+		}
+		callers, err := buildAllowlistForReload(al.Integration, al.Callers)
+		if err != nil {
+			return fmt.Errorf("failed to load allowlist for %s: %w", al.Integration, err)
+		}
+		newAllowlists[strings.ToLower(al.Integration)] = callers
+	}
+
+	drules, err := loadPolicy("denylist", *denylistFile, *denylistURL, reloadState.denyLoaded, loadDenylists)
+	if err != nil {
+		return fmt.Errorf("failed to load denylist: %w", err)
+	}
+	if err := validateDenylistEntries(drules); err != nil {
+		return fmt.Errorf("invalid denylist: %w", err)
+	}
+	newDenylists := make(map[string]map[string][]CallRule, len(drules))
+	for _, dl := range drules {
+		if !names[strings.ToLower(dl.Integration)] {
+			return fmt.Errorf("denylist refers to unknown integration %q", dl.Integration)
+		}
+		callers, err := buildDenylistForReload(dl.Integration, dl.Callers)
+		if err != nil {
+			return fmt.Errorf("failed to load denylist for %s: %w", dl.Integration, err)
+		}
+		newDenylists[strings.ToLower(dl.Integration)] = callers
 	}
 
 	// Build new integration set without mutating the existing one so we can
@@ -350,80 +457,18 @@ func reload() error {
 		newMap[integ.Name] = integ
 	}
 
-	alSrc := *allowlistFile
-	if *allowlistURL != "" {
-		alSrc = *allowlistURL
-	}
-	entries, err := loadAllowlists(alSrc)
-	var newAllowlists map[string]map[string]CallerConfig
-	if err != nil {
-		if os.IsNotExist(err) {
-			logger.Warn("allowlist file missing; keeping existing entries", "file", alSrc)
-		} else {
-			logger.Error("failed to load allowlist; keeping existing entries", "error", err)
-		}
-	} else {
-		if err := validateAllowlistEntries(entries); err != nil {
-			stopNewIntegrations()
-			return fmt.Errorf("invalid allowlist: %w", err)
-		}
-
-		newAllowlists = make(map[string]map[string]CallerConfig)
-		for _, al := range entries {
-			callers, err := buildAllowlistForReload(al.Integration, al.Callers)
-			if err != nil {
-				stopNewIntegrations()
-				return fmt.Errorf("failed to load allowlist for %s: %w", al.Integration, err)
-			}
-			newAllowlists[strings.ToLower(al.Integration)] = callers
-		}
-	}
-
-	dlSrc := *denylistFile
-	if *denylistURL != "" {
-		dlSrc = *denylistURL
-	}
-	drules, err := loadDenylists(dlSrc)
-	var newDenylists map[string]map[string][]CallRule
-	if err != nil {
-		if os.IsNotExist(err) {
-			logger.Warn("denylist file missing; keeping existing entries", "file", dlSrc)
-		} else {
-			logger.Error("failed to load denylist; keeping existing entries", "error", err)
-		}
-	} else {
-		if err := validateDenylistEntries(drules); err != nil {
-			stopNewIntegrations()
-			return fmt.Errorf("invalid denylist: %w", err)
-		}
-
-		newDenylists = make(map[string]map[string][]CallRule)
-		for _, dl := range drules {
-			callers, err := buildDenylistForReload(dl.Integration, dl.Callers)
-			if err != nil {
-				stopNewIntegrations()
-				return fmt.Errorf("failed to load denylist for %s: %w", dl.Integration, err)
-			}
-			newDenylists[strings.ToLower(dl.Integration)] = callers
-		}
-	}
-
-	// Replace integrations and any successfully rebuilt policy maps only after
-	// all fatal reload steps have succeeded.
 	integrations.Lock()
 	oldIntegrations := integrations.m
 	integrations.m = newMap
 
-	if newAllowlists != nil {
-		allowlists.Lock()
-		allowlists.m = newAllowlists
-		allowlists.Unlock()
-	}
-	if newDenylists != nil {
-		denylists.Lock()
-		denylists.m = newDenylists
-		denylists.Unlock()
-	}
+	allowlists.Lock()
+	allowlists.m = newAllowlists
+	allowlists.Unlock()
+	denylists.Lock()
+	denylists.m = newDenylists
+	denylists.Unlock()
+	reloadState.allowLoaded = entries != nil
+	reloadState.denyLoaded = drules != nil
 
 	// Publish new routing and policy maps together to configForRequest.
 	secrets.ClearCache()
@@ -1335,7 +1380,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(cfg.allow) > 0 {
+	// A present, empty caller map grants no access. Only absence disables the check.
+	if cfg.allow != nil {
 		_, ok, reason := check.allowed(integ.Name, cfg.allow, callerID, r.URL.Path, r.Method)
 		if !ok {
 			if reason == "" {
@@ -1559,10 +1605,10 @@ func main() {
 		if *configURL == "" && !isRemote(*configFile) {
 			files = append(files, *configFile)
 		}
-		if *allowlistURL == "" && !isRemote(*allowlistFile) {
+		if *allowlistURL == "" && *allowlistFile != "" && !isRemote(*allowlistFile) {
 			files = append(files, *allowlistFile)
 		}
-		if *denylistURL == "" && !isRemote(*denylistFile) {
+		if *denylistURL == "" && *denylistFile != "" && !isRemote(*denylistFile) {
 			files = append(files, *denylistFile)
 		}
 		if len(files) > 0 {

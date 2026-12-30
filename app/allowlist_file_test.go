@@ -99,12 +99,8 @@ func TestLoadAllowlistsEmptyFile(t *testing.T) {
 	defer os.Remove(tmp.Name())
 	tmp.Close()
 
-	entries, err := loadAllowlists(tmp.Name())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("expected zero entries, got %d", len(entries))
+	if _, err := loadAllowlists(tmp.Name()); err == nil {
+		t.Fatal("an empty file must not clear live state")
 	}
 }
 
@@ -116,12 +112,8 @@ func TestLoadDenylistsEmptyFile(t *testing.T) {
 	defer os.Remove(tmp.Name())
 	tmp.Close()
 
-	entries, err := loadDenylists(tmp.Name())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("expected zero entries, got %d", len(entries))
+	if _, err := loadDenylists(tmp.Name()); err == nil {
+		t.Fatal("an empty file must not clear live state")
 	}
 }
 

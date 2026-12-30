@@ -11,7 +11,7 @@ import (
 )
 
 func TestValidateAllowlistEntriesDuplicateIntegration(t *testing.T) {
-	entries := []AllowlistEntry{{Integration: "a"}, {Integration: "a"}}
+	entries := []AllowlistEntry{{Integration: "a", Callers: []CallerConfig{}}, {Integration: "a", Callers: []CallerConfig{}}}
 	if err := validateAllowlistEntries(entries); err == nil {
 		t.Fatal("expected error for duplicate integration")
 	}
@@ -368,5 +368,22 @@ func TestCopyAllowlistCallersSkipsEmptyMethod(t *testing.T) {
 
 	if len(copyCallers[0].Capabilities) != 1 || copyCallers[0].Capabilities[0].Name != "cap" {
 		t.Fatalf("expected capabilities to be copied: %#v", copyCallers[0].Capabilities)
+	}
+}
+
+func TestValidateAllowlistRejectsAmbiguousEntries(t *testing.T) {
+	for _, e := range []AllowlistEntry{
+		{Integration: "test"},
+		{Integration: "test ", Callers: []CallerConfig{}},
+		{Integration: "test", Callers: []CallerConfig{{Rules: []CallRule{{
+			Path: "/", Methods: map[string]RequestConstraint{
+				"get":   {},
+				" GET ": {Query: map[string][]string{"q": {"value"}}},
+			},
+		}}}}},
+	} {
+		if err := validateAllowlistEntries([]AllowlistEntry{e}); err == nil {
+			t.Fatalf("accepted ambiguous policy %+v", e)
+		}
 	}
 }

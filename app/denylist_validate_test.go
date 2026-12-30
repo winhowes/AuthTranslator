@@ -3,7 +3,7 @@ package main
 import "testing"
 
 func TestValidateDenylistEntriesDuplicateIntegration(t *testing.T) {
-	entries := []DenylistEntry{{Integration: "a"}, {Integration: "a"}}
+	entries := []DenylistEntry{{Integration: "a", Callers: []DenylistCaller{}}, {Integration: "a", Callers: []DenylistCaller{}}}
 	if err := validateDenylistEntries(entries); err == nil {
 		t.Fatal("expected duplicate integration error")
 	}
