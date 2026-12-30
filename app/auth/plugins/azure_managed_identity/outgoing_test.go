@@ -2,6 +2,7 @@ package azuremanagedidentity
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -258,18 +259,38 @@ func TestFetchTokenEmptyAccessToken(t *testing.T) {
 	}
 }
 
-func TestParseExpiryDefault(t *testing.T) {
-	now := time.Now()
-	exp := parseExpiry("", "")
-	if until := time.Until(exp); until < 50*time.Second || until > 70*time.Second {
-		t.Fatalf("unexpected default expiry window: %s (now=%s exp=%s)", until, now, exp)
+func TestParseExpiryLifetime(t *testing.T) {
+	start := time.Unix(100, 0)
+	for _, tc := range []struct {
+		absolute string
+		relative json.Number
+		want     int64
+	}{
+		{"", "", 0},
+		{"150", "120", 150},
+		{"300", "30", 130},
+		{"300", "0", 0},
+		{"", "60", 160},
+	} {
+		exp := parseExpiry(start, tc.absolute, tc.relative)
+		if tc.want == 0 && !exp.IsZero() || tc.want != 0 && exp.Unix() != tc.want {
+			t.Fatalf("expiry of %+v was %s", tc, exp)
+		}
+	}
+}
+
+func TestManagedIdentityRequiresTrustedEndpoint(t *testing.T) {
+	t.Setenv("IDENTITY_ENDPOINT", "http://metadata.example.org/token")
+	t.Setenv("IDENTITY_HEADER", "private")
+	if _, _, err := fetchToken(t.Context(), "https://resource.example", ""); err == nil || !strings.Contains(err.Error(), "untrusted") {
+		t.Fatalf("expected rejection before sending a credential: %v", err)
 	}
 }
 
 func TestParseExpiryDateString(t *testing.T) {
 	// App Service managed identity responses return expires_on as a date string
 	// (MM/DD/YYYY HH:MM:SS +/-HH:MM) per Microsoft docs.
-	exp := parseExpiry("04/24/2020 17:20:42 +00:00", "")
+	exp := parseExpiry(time.Now(), "04/24/2020 17:20:42 +00:00", "")
 	if exp.Year() != 2020 || exp.Month() != time.April || exp.Day() != 24 {
 		t.Fatalf("unexpected parsed expiry: %s", exp)
 	}
@@ -485,6 +506,7 @@ func TestManagedIdentityProviderFailures(t *testing.T) {
 	}{
 		{http.StatusTemporaryRedirect, "never-log-me"},
 		{http.StatusForbidden, "never-log-me"},
+		{http.StatusOK, `{"access_token":"secret"}`},
 		{http.StatusOK, `{"access_token":"secret","expires_in":0}`},
 		{http.StatusOK, `{"access_token":"secret","expires_in":9223372036854775807}`},
 		{http.StatusOK, `{"access_token":"secret","expires_on":"unknown"}`},

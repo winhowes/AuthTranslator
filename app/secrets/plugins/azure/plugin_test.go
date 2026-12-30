@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -82,7 +83,7 @@ func TestAzureKMSLoad(t *testing.T) {
 	t.Setenv("AZURE_CLIENT_SECRET", "sec")
 
 	p := azureKMSPlugin{}
-	got, err := p.Load(context.Background(), "https://vault.example.com/secrets/foo")
+	got, err := p.Load(context.Background(), "https://sample.vault.azure.net/secrets/foo")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -104,7 +105,7 @@ func TestAzureKMSLoadError(t *testing.T) {
 	t.Setenv("AZURE_CLIENT_SECRET", "sec")
 
 	p := azureKMSPlugin{}
-	if _, err := p.Load(context.Background(), "https://vault.example.com/secrets/foo"); err == nil {
+	if _, err := p.Load(context.Background(), "https://sample.vault.azure.net/secrets/foo"); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -127,14 +128,14 @@ func TestAzureKMSSecretStatusError(t *testing.T) {
 	t.Setenv("AZURE_CLIENT_SECRET", "sec")
 
 	p := azureKMSPlugin{}
-	if _, err := p.Load(context.Background(), "https://vault.example.com/secrets/foo"); err == nil {
+	if _, err := p.Load(context.Background(), "https://sample.vault.azure.net/secrets/foo"); err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestAzureKMSMissingCreds(t *testing.T) {
 	p := azureKMSPlugin{}
-	if _, err := p.Load(context.Background(), "https://vault.example.com/secrets/foo"); err == nil {
+	if _, err := p.Load(context.Background(), "https://sample.vault.azure.net/secrets/foo"); err == nil {
 		t.Fatal("expected error for missing credentials")
 	}
 }
@@ -156,7 +157,7 @@ func TestAzureKMSTokenDecodeError(t *testing.T) {
 	t.Setenv("AZURE_CLIENT_SECRET", "sec")
 
 	p := azureKMSPlugin{}
-	if _, err := p.Load(context.Background(), "https://vault.example.com/secrets/foo"); err == nil {
+	if _, err := p.Load(context.Background(), "https://sample.vault.azure.net/secrets/foo"); err == nil {
 		t.Fatal("expected decode error")
 	}
 }
@@ -182,7 +183,7 @@ func TestAzureKMSSecretDecodeError(t *testing.T) {
 	t.Setenv("AZURE_CLIENT_SECRET", "sec")
 
 	p := azureKMSPlugin{}
-	if _, err := p.Load(context.Background(), "https://vault.example.com/secrets/foo"); err == nil {
+	if _, err := p.Load(context.Background(), "https://sample.vault.azure.net/secrets/foo"); err == nil {
 		t.Fatal("expected decode error")
 	}
 }
@@ -200,7 +201,7 @@ func TestAzureKMSTokenRequestFailure(t *testing.T) {
 	t.Setenv("AZURE_CLIENT_SECRET", "sec")
 
 	p := azureKMSPlugin{}
-	if _, err := p.Load(context.Background(), "https://vault.example.com/secrets/foo"); err == nil {
+	if _, err := p.Load(context.Background(), "https://sample.vault.azure.net/secrets/foo"); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -232,7 +233,7 @@ func TestAzureKMSTokenRequestNetworkError(t *testing.T) {
 	t.Setenv("AZURE_CLIENT_SECRET", "sec")
 
 	p := azureKMSPlugin{}
-	if _, err := p.Load(context.Background(), "https://vault.example.com/secrets/foo"); err == nil {
+	if _, err := p.Load(context.Background(), "https://sample.vault.azure.net/secrets/foo"); err == nil {
 		t.Fatal("expected network error")
 	}
 }
@@ -249,7 +250,7 @@ func TestAzureKMSSecretNetworkError(t *testing.T) {
 	t.Setenv("AZURE_CLIENT_SECRET", "sec")
 
 	p := azureKMSPlugin{}
-	if _, err := p.Load(context.Background(), "https://vault.example.com/secrets/foo"); err == nil {
+	if _, err := p.Load(context.Background(), "https://sample.vault.azure.net/secrets/foo"); err == nil {
 		t.Fatal("expected network error")
 	}
 }
@@ -264,7 +265,47 @@ func TestAzureKMSTokenRequestBadNewRequest(t *testing.T) {
 	t.Setenv("AZURE_CLIENT_SECRET", "sec")
 
 	p := azureKMSPlugin{}
-	if _, err := p.Load(context.Background(), "https://vault.example.com/secrets/foo"); err == nil {
+	if _, err := p.Load(context.Background(), "https://sample.vault.azure.net/secrets/foo"); err == nil {
 		t.Fatal("expected request error")
+	}
+}
+
+func TestAzureValidatesDestinationBeforeAuthentication(t *testing.T) {
+	t.Setenv("AZURE_TENANT_ID", "tenant")
+	t.Setenv("AZURE_CLIENT_ID", "id")
+	t.Setenv("AZURE_CLIENT_SECRET", "private")
+	old := newRequest
+	t.Cleanup(func() { newRequest = old })
+	newRequest = func(string, string, io.Reader) (*http.Request, error) {
+		t.Fatal("invalid vault destination triggered authentication")
+		return nil, nil
+	}
+	for _, url := range []string{
+		"http://sample.vault.azure.net/secrets/private", "https://private.example.org/secrets/foo",
+		"https://sample.vault.azure.net.example.org/secrets/private", "https://sample.vault.azure.net/secrets/foo?private",
+		"https://private@sample.vault.azure.net/secrets/foo", "https://sample.vault.azure.net/keys/private",
+	} {
+		if _, err := (azureKMSPlugin{}).Load(t.Context(), url); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatalf("unexpected destination error %v", err)
+		}
+	}
+}
+
+func TestAzureSecretRequestConstruction(t *testing.T) {
+	t.Setenv("AZURE_TENANT_ID", "tenant")
+	t.Setenv("AZURE_CLIENT_ID", "id")
+	t.Setenv("AZURE_CLIENT_SECRET", "private")
+	old, oldClient := newRequest, HTTPClient
+	t.Cleanup(func() { newRequest = old; HTTPClient = oldClient })
+	HTTPClient = &http.Client{Transport: &tokenThenError{}}
+	newRequest = func(method, url string, body io.Reader) (*http.Request, error) {
+		if method == http.MethodGet {
+			return nil, fmt.Errorf("private")
+		}
+		return old(method, url, body)
+	}
+	_, err := (azureKMSPlugin{}).Load(t.Context(), "https://sample.vault.azure.net/secrets/foo/version")
+	if err == nil || !strings.Contains(err.Error(), "Key Vault request") || strings.Contains(err.Error(), "private") {
+		t.Fatalf("unexpected request error: %v", err)
 	}
 }

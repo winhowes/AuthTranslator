@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -28,7 +31,6 @@ func TestGCPTokenAddAuth(t *testing.T) {
 	defer func() {
 		MetadataHost = oldHost
 		HTTPClient = oldClient
-		setCachedToken("", time.Time{})
 	}()
 
 	p := GCPToken{}
@@ -42,48 +44,6 @@ func TestGCPTokenAddAuth(t *testing.T) {
 	}
 	if got := r.Header.Get("Authorization"); got != "Bearer tok" {
 		t.Fatalf("expected token header, got %s", got)
-	}
-}
-
-func TestGCPTokenCache(t *testing.T) {
-	setCachedToken("c", time.Now().Add(time.Hour))
-	p := GCPToken{}
-	cfg, _ := p.ParseParams(map[string]any{})
-	r := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if got := r.Header.Get("Authorization"); got != "Bearer c" {
-		t.Fatalf("expected cached token, got %s", got)
-	}
-	setCachedToken("", time.Time{})
-}
-
-func TestGCPTokenRefreshEarly(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"access_token": "new", "expires_in": 10})
-	}))
-	defer ts.Close()
-
-	oldHost := MetadataHost
-	oldClient := HTTPClient
-	MetadataHost = ts.URL
-	HTTPClient = ts.Client()
-	defer func() {
-		MetadataHost = oldHost
-		HTTPClient = oldClient
-		setCachedToken("", time.Time{})
-	}()
-
-	setCachedToken("old", time.Now().Add(30*time.Second))
-	p := GCPToken{}
-	cfg, _ := p.ParseParams(map[string]any{})
-	r := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if got := r.Header.Get("Authorization"); got != "Bearer new" {
-		t.Fatalf("expected refreshed token, got %s", got)
 	}
 }
 
@@ -146,7 +106,6 @@ func TestGCPTokenStatusError(t *testing.T) {
 	defer func() {
 		MetadataHost = oldHost
 		HTTPClient = oldClient
-		setCachedToken("", time.Time{})
 	}()
 
 	p := GCPToken{}
@@ -173,7 +132,6 @@ func TestGCPTokenDecodeError(t *testing.T) {
 	defer func() {
 		MetadataHost = oldHost
 		HTTPClient = oldClient
-		setCachedToken("", time.Time{})
 	}()
 
 	p := GCPToken{}
@@ -209,7 +167,9 @@ func TestFetchTokenRequestError(t *testing.T) {
 	oldHost := MetadataHost
 	MetadataHost = ":"
 	defer func() { MetadataHost = oldHost }()
-	if _, _, err := fetchToken(context.Background()); err == nil {
+	p := GCPToken{}
+	cfg, _ := p.ParseParams(nil)
+	if err := p.AddAuth(t.Context(), &http.Request{Header: http.Header{}}, cfg); err == nil {
 		t.Fatal("expected error from bad url")
 	}
 }
@@ -230,9 +190,6 @@ func TestGCPTokenAddAuthPassesContext(t *testing.T) {
 		return resp, nil
 	})}
 
-	setCachedToken("", time.Time{})
-	defer setCachedToken("", time.Time{})
-
 	ctx := context.WithValue(context.Background(), key, "v")
 	p := GCPToken{}
 	cfg, err := p.ParseParams(map[string]any{})
@@ -249,4 +206,81 @@ func TestGCPTokenAddAuthPassesContext(t *testing.T) {
 	if got := r.Header.Get("Authorization"); got != "Bearer tok" {
 		t.Fatalf("expected header to be set, got %s", got)
 	}
+}
+
+func TestGCPTokenConcurrentCacheAndInvalidation(t *testing.T) {
+	var calls atomic.Int32
+	previous := HTTPClient
+	t.Cleanup(func() { HTTPClient = previous })
+	HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/computeMetadata/v1/instance/service-accounts/default/token" || r.Header.Get("Metadata-Flavor") != "Google" {
+			t.Error("unexpected metadata request")
+		}
+		body := fmt.Sprintf(`{"access_token":"token%d","expires_in":20,"token_type":"Bearer"}`, calls.Add(1))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	p := GCPToken{}
+	params := map[string]any{"header": "X-Google", "prefix": ""}
+	cfg, err := p.ParseParams(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(cfg any, want string) *http.Request {
+		r := &http.Request{Header: make(http.Header)}
+		if err := p.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("X-Google") != want {
+			t.Errorf("credential mismatch: %v %v", r.Header, err)
+		}
+		return r
+	}
+	var wg sync.WaitGroup
+	for range 64 {
+		wg.Go(func() { get(cfg, "token1") })
+	}
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("got %d metadata calls", calls.Load())
+	}
+	first := get(cfg, "token1")
+	p.Invalidate(first, cfg)
+	get(cfg, "token2")
+	p.Invalidate(first, cfg)
+	get(cfg, "token2")
+	next, err := p.ParseParams(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get(next, "token3")
+	if calls.Load() != 3 {
+		t.Fatal("configuration reused another token cache")
+	}
+	if _, err := p.ParseParams(map[string]any{"header": "bad header"}); err == nil {
+		t.Fatal("accepted invalid header")
+	}
+}
+
+func TestGCPTokenRefreshEarly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := HTTPClient
+		defer func() { HTTPClient = old }()
+		calls := 0
+		HTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"access_token":"t%d","expires_in":10}`, calls)))}, nil
+		})}
+		p := GCPToken{}
+		cfg, err := p.ParseParams(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, step := range []struct {
+			wait time.Duration
+			want string
+		}{{0, "Bearer t1"}, {8 * time.Second, "Bearer t1"}, {time.Second, "Bearer t2"}} {
+			time.Sleep(step.wait)
+			r := &http.Request{Header: make(http.Header)}
+			if err := p.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("Authorization") != step.want {
+				t.Fatalf("unexpected refresh after %s: %v %v", step.wait, r.Header, err)
+			}
+		}
+	})
 }

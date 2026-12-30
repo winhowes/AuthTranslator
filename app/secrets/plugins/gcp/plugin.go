@@ -6,11 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
@@ -21,6 +22,8 @@ import (
 // which means it only works when running on GCP with a service account
 // attached.
 type gcpKMSPlugin struct{}
+
+var keyPath = regexp.MustCompile(`^projects/[a-zA-Z0-9_-]+/locations/[a-zA-Z0-9_-]+/keyRings/[a-zA-Z0-9_-]+/cryptoKeys/[a-zA-Z0-9_-]+$`)
 
 var HTTPClient = &http.Client{Timeout: 5 * time.Second}
 
@@ -33,31 +36,13 @@ var (
 func (gcpKMSPlugin) Prefix() string { return "gcp" }
 
 func (gcpKMSPlugin) Load(ctx context.Context, id string) (string, error) {
-	parts := strings.SplitN(id, ":", 2)
-	if len(parts) != 2 {
-		return "", fmt.Errorf("invalid gcp kms id: %s", id)
+	keyName, ciphertext, ok := strings.Cut(id, ":")
+	if !ok || ciphertext == "" || !keyPath.MatchString(keyName) {
+		return "", fmt.Errorf("invalid gcp kms reference")
 	}
-	keyName, ciphertext := parts[0], parts[1]
 
-	// Obtain an access token from the metadata server.
-	req, err := httpNewRequest("GET", "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", nil)
+	token, _, err := credentials.GoogleAccessToken(ctx, HTTPClient, credentials.GoogleMetadataHost)
 	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Metadata-Flavor", "Google")
-	resp, err := HTTPClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("metadata token request failed: %s: %s", resp.Status, body)
-	}
-	var tr struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
 		return "", err
 	}
 
@@ -70,29 +55,24 @@ func (gcpKMSPlugin) Load(ctx context.Context, id string) (string, error) {
 
 	postReq, err := httpNewRequest("POST", decryptURL, bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("invalid KMS endpoint")
 	}
-	postReq.Header.Set("Authorization", "Bearer "+tr.AccessToken)
+	postReq.Header.Set("Authorization", "Bearer "+token)
 	postReq.Header.Set("Content-Type", "application/json")
 
-	resp2, err := HTTPClient.Do(postReq)
+	data, _, err := credentials.Request(HTTPClient, postReq.WithContext(ctx))
 	if err != nil {
 		return "", err
 	}
-	defer resp2.Body.Close()
-	if resp2.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp2.Body)
-		return "", fmt.Errorf("kms decrypt failed: %s: %s", resp2.Status, body)
+	var result struct {
+		Plaintext *string `json:"plaintext"`
 	}
-	var dr struct {
-		Plaintext string `json:"plaintext"`
+	if json.Unmarshal(data, &result) != nil || result.Plaintext == nil {
+		return "", fmt.Errorf("invalid KMS response")
 	}
-	if err := json.NewDecoder(resp2.Body).Decode(&dr); err != nil {
-		return "", err
-	}
-	plaintext, err := base64.StdEncoding.DecodeString(dr.Plaintext)
+	plaintext, err := base64.StdEncoding.DecodeString(*result.Plaintext)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("invalid KMS plaintext")
 	}
 	return string(plaintext), nil
 }

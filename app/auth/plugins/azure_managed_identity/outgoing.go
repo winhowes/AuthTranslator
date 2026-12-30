@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -85,15 +86,21 @@ func fetchToken(ctx context.Context, resource, clientID string) (string, time.Ti
 		return "", time.Time{}, err
 	}
 
+	started := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("invalid metadata endpoint")
+	}
+	u := req.URL
+	linkLocal := u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLinkLocalUnicast()
+	if u.User != nil || u.Fragment != "" || (!linkLocal && !credentials.ValidEndpoint(u)) {
+		return "", time.Time{}, fmt.Errorf("untrusted metadata endpoint")
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 
-	body, _, err := credentials.Request(HTTPClient, req)
+	body, _, err := credentials.MetadataRequest(HTTPClient, req)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -115,7 +122,7 @@ func fetchToken(ctx context.Context, resource, clientID string) (string, time.Ti
 	if len(tr.ExpiresOn) > 0 && json.Unmarshal(tr.ExpiresOn, &expiresOn) != nil {
 		expiresOn = string(tr.ExpiresOn)
 	}
-	exp := parseExpiry(expiresOn, tr.ExpiresIn)
+	exp := parseExpiry(started, expiresOn, tr.ExpiresIn)
 	return tr.AccessToken, exp, nil
 }
 
@@ -148,23 +155,32 @@ func metadataRequest(resource, clientID string) (string, map[string]string, erro
 	return fmt.Sprintf("%s/metadata/identity/oauth2/token?%s", MetadataHost, q.Encode()), map[string]string{"Metadata": "true"}, nil
 }
 
-func parseExpiry(expiresOn string, expiresIn json.Number) time.Time {
+// Use the earlier bound when the service returns both absolute and
+// relative expiry. Network time already counts against the lifetime.
+func parseExpiry(started time.Time, expiresOn string, expiresIn json.Number) time.Time {
+	var expiry time.Time
 	if expiresOn != "" {
 		if ts, err := strconv.ParseInt(expiresOn, 10, 64); err == nil && ts > 0 {
-			return time.Unix(ts, 0)
+			expiry = time.Unix(ts, 0)
+		} else {
+			date, err := time.Parse("01/02/2006 15:04:05 -07:00", expiresOn)
+			if err != nil {
+				return time.Time{}
+			}
+			expiry = date
 		}
-		if ts, err := time.Parse("01/02/2006 15:04:05 -07:00", expiresOn); err == nil {
-			return ts
-		}
-		return time.Time{}
 	}
 	if expiresIn != "" {
-		if secs, err := expiresIn.Int64(); err == nil && secs > 0 && secs <= math.MaxInt64/int64(time.Second) {
-			return time.Now().Add(time.Duration(secs) * time.Second)
+		secs, err := expiresIn.Int64()
+		if err != nil || secs <= 0 || secs > math.MaxInt64/int64(time.Second) {
+			return time.Time{}
 		}
-		return time.Time{}
+		relative := started.Add(time.Duration(secs) * time.Second)
+		if expiry.IsZero() || relative.Before(expiry) {
+			return relative
+		}
 	}
-	return time.Now().Add(time.Minute)
+	return expiry
 }
 
 func init() { authplugins.RegisterOutgoing(&AzureManagedIdentity{}) }

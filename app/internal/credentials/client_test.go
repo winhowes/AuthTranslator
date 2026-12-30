@@ -5,9 +5,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -76,5 +79,73 @@ func TestValidEndpoint(t *testing.T) {
 		if err != nil || ValidEndpoint(u) != want {
 			t.Errorf("validity of %s, want %t (parse error %v)", raw, want, err)
 		}
+	}
+}
+
+func TestGoogleAccessToken(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"access_token":"opaque","expires_in":5,"token_type":"Bearer"}`, true},
+		{`{"access_token":"secret","expires_in":0}`, false},
+		{`{"access_token":"secret","expires_in":-3}`, false},
+		{`{"access_token":"secret","expires_in":9223372036854775807}`, false},
+		{`{"access_token":"secret","expires_in":52,"token_type":"Basic"}`, false},
+		{`{"access_token":"secret","expires_in":22}{}`, false},
+		{`{"access_token":"secret,other","expires_in":42}`, false},
+	} {
+		client := &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})}
+		token, expiry, err := GoogleAccessToken(t.Context(), client, GoogleMetadataHost)
+		if tc.ok {
+			if err != nil || token != "opaque" || !expiry.After(time.Now()) {
+				t.Fatalf("bad token result %q %v", token, err)
+			}
+		} else if err == nil || token != "" || !expiry.IsZero() || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("invalid response: %v", err)
+		}
+	}
+	if _, _, err := GoogleAccessToken(t.Context(), http.DefaultClient, ":"); err == nil {
+		t.Fatal("accepted invalid metadata URL")
+	}
+	if _, _, err := GoogleAccessToken(t.Context(), &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("private")
+	})}, GoogleMetadataHost); err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatalf("expected generic transport error, got %v", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		client := &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			time.Sleep(2 * time.Second)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"old","expires_in":1}`))}, nil
+		})}
+		if _, _, err := GoogleAccessToken(t.Context(), client, GoogleMetadataHost); err == nil {
+			t.Fatal("accepted a token past its lifetime")
+		}
+	})
+}
+
+func TestMetadataTransport(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) }))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	c := &http.Client{Timeout: time.Second}
+	data, _, err := MetadataRequest(c, req)
+	if string(data) != "ok" || err != nil || c.Transport != nil || metadataTransport.Proxy != nil {
+		t.Fatalf("expected a direct request without mutating the client: %v", err)
+	}
+}
+
+func TestCancellationDuringBodyRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://provider.example", nil)
+	client := &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		cancel()
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("private"))}, nil
+	})}
+	if data, h, err := Request(client, req); data != nil || h != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation lost: %v", err)
 	}
 }

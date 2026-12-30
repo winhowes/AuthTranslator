@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
@@ -31,45 +31,47 @@ func (vaultPlugin) Prefix() string { return "vault" }
 func (vaultPlugin) Load(ctx context.Context, id string) (string, error) {
 	addr := os.Getenv("VAULT_ADDR")
 	token := os.Getenv("VAULT_TOKEN")
-	if addr == "" || token == "" {
+	if addr == "" || !credentials.ValidToken(token) {
 		return "", errors.New("missing vault configuration")
 	}
 
 	base, err := url.Parse(addr)
-	if err != nil {
-		return "", fmt.Errorf("invalid VAULT_ADDR: %w", err)
+	if err != nil || !credentials.ValidEndpoint(base) || base.RawQuery != "" || base.ForceQuery {
+		return "", errors.New("invalid VAULT_ADDR")
 	}
 	path := strings.TrimLeft(id, "/")
-	base.Path = "/v1/" + path
-	req, err := newRequest("GET", base.String(), nil)
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "" || segment == "." || segment == ".." || strings.ContainsAny(segment, "\\?#") {
+			return "", errors.New("invalid Vault secret path")
+		}
+	}
+	base.Path = strings.TrimRight(base.Path, "/") + "/v1/" + path
+	base.RawPath = ""
+	req, err := newRequest(http.MethodGet, base.String(), nil)
 	if err != nil {
-		return "", err
+		return "", errors.New("invalid Vault endpoint")
 	}
 	req.Header.Set("X-Vault-Token", token)
-	resp, err := HTTPClient.Do(req)
+	data, _, err := credentials.Request(HTTPClient, req.WithContext(ctx))
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("vault request failed: %s", resp.Status)
-	}
-
 	var out struct {
 		Data struct {
-			Value string            `json:"value"`
-			Data  map[string]string `json:"data"`
+			Value *string `json:"value"`
+			Data  struct {
+				Value *string `json:"value"`
+			} `json:"data"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
+	if json.Unmarshal(data, &out) != nil {
+		return "", errors.New("invalid Vault response")
 	}
-
-	if out.Data.Value != "" {
-		return out.Data.Value, nil
+	if out.Data.Value != nil {
+		return *out.Data.Value, nil
 	}
-	if val, ok := out.Data.Data["value"]; ok {
-		return val, nil
+	if out.Data.Data.Value != nil {
+		return *out.Data.Data.Value, nil
 	}
 	return "", errors.New("secret value missing")
 }

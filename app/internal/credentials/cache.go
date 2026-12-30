@@ -4,11 +4,8 @@ package credentials
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/net/http/httpguts"
 )
 
 const refreshSkew = time.Minute
@@ -77,7 +74,7 @@ func (c *Cache) Get(ctx context.Context, fetch func() (string, time.Time, error)
 		value, expiry, err := fetch()
 		c.mu.Lock()
 		received := time.Now()
-		if err == nil && (value == "" || !received.Before(expiry) || !httpguts.ValidHeaderFieldValue(value) || strings.ContainsAny(value, " \t")) {
+		if err == nil && (!received.Before(expiry) || !ValidToken(value)) {
 			err = errors.New("invalid or expired provider token")
 		}
 		if err == nil {
