@@ -10,7 +10,7 @@ Welcome to **AuthTranslator**! In a couple of minutes you’ll have a running pr
 | ------------------------------------------ | ------------------------------------------------------------------------- |
 | **Docker ≥ 24**                            | Easiest way to run the proxy without installing Go.                       |
 | **Slack app token** (`SLACK_TOKEN`)        | Long‑lived token with `chat:write` scope.                                 |
-| *(Optional)* **Go 1.24+**                  | Only needed if you’d like to run from source.                             |
+| *(Optional)* **Go 1.26.12+**                  | Only needed if you’d like to run from source.                             |
 
 > **Tip** A personal workspace app is fine for testing.
 
