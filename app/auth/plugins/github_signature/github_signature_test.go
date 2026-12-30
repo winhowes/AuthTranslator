@@ -153,7 +153,7 @@ func TestGitHubSignatureCustomParamsAndSecretFallback(t *testing.T) {
 }
 
 func TestGitHubSignatureBodyError(t *testing.T) {
-	r := &http.Request{Header: http.Header{"X-Hub-Signature-256": []string{"sig"}}, Body: errReadCloser{}}
+	r := &http.Request{Header: http.Header{"X-Hub-Signature-256": []string{"sha256=" + strings.Repeat("a", 64)}}, Body: errReadCloser{}}
 	p := GitHubSignatureAuth{}
 	t.Setenv("SEC", "key")
 	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:SEC"}})
@@ -188,5 +188,30 @@ func TestGitHubSignatureStripAuthInvalidParams(t *testing.T) {
 	g.StripAuth(r, struct{}{})
 	if r.Header.Get("X-Hub-Signature-256") == "" {
 		t.Fatal("header should remain when params wrong type")
+	}
+}
+
+func TestSignatureHeaderValidation(t *testing.T) {
+	p := GitHubSignatureAuth{}
+	for field, value := range map[string]string{"header": "Bad Header", "prefix": "a\nb"} {
+		if _, err := p.ParseParams(map[string]any{"secrets": []string{"env:HOOK_KEY"}, field: value}); err == nil {
+			t.Fatalf("accepted invalid %s", field)
+		}
+	}
+	t.Setenv("HOOK_KEY", "sample")
+	cfg, err := p.ParseParams(map[string]any{"secrets": []string{"env:HOOK_KEY"}, "header": "X-Custom", "prefix": "mac="})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte("sample"))
+	io.WriteString(mac, "payload")
+	sig := "mac=" + hex.EncodeToString(mac.Sum(nil))
+	r := &http.Request{Header: http.Header{"X-Custom": []string{sig, sig}}, Body: io.NopCloser(strings.NewReader("payload"))}
+	if p.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("accepted duplicate signature")
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil || string(body) != "payload" {
+		t.Fatal("consumed body")
 	}
 }

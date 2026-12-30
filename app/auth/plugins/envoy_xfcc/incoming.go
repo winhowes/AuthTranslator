@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
 )
@@ -16,6 +21,8 @@ type inParams struct {
 	AllowedURIPrefix []string `json:"allowed_uri_prefixes"`
 	Header           string   `json:"header"`
 	IgnoredURIs      []string `json:"ignored_uris"`
+	ignored          map[string]bool
+	allowed          map[string]bool
 }
 
 type EnvoyXFCCAuth struct{}
@@ -36,12 +43,34 @@ func (e *EnvoyXFCCAuth) ParseParams(m map[string]interface{}) (interface{}, erro
 	if cfg.Header == "" {
 		cfg.Header = "X-Forwarded-Client-Cert"
 	}
+	if !httpguts.ValidHeaderFieldName(cfg.Header) {
+		return nil, errors.New("invalid XFCC header")
+	}
+	for _, prefix := range cfg.AllowedURIPrefix {
+		if !authplugins.ValidCallerID(prefix) {
+			return nil, errors.New("invalid XFCC URI prefix")
+		}
+	}
+	cfg.ignored = make(map[string]bool, len(cfg.IgnoredURIs))
+	for _, uri := range cfg.IgnoredURIs {
+		if !validURI(uri) {
+			return nil, errors.New("invalid ignored XFCC URI")
+		}
+		cfg.ignored[uri] = true
+	}
+	cfg.allowed = make(map[string]bool, len(cfg.AllowedURIs))
+	for _, uri := range cfg.AllowedURIs {
+		if !validURI(uri) {
+			return nil, errors.New("invalid allowed XFCC URI")
+		}
+		cfg.allowed[uri] = true
+	}
 	return cfg, nil
 }
 
 func (e *EnvoyXFCCAuth) Authenticate(ctx context.Context, r *http.Request, p interface{}) bool {
 	cfg, ok := p.(*inParams)
-	if !ok {
+	if !ok || cfg == nil {
 		logAuthFailure(ctx, r, "", "invalid_params")
 		return false
 	}
@@ -54,7 +83,7 @@ func (e *EnvoyXFCCAuth) Authenticate(ctx context.Context, r *http.Request, p int
 
 func (e *EnvoyXFCCAuth) Identify(r *http.Request, p interface{}) (string, bool) {
 	cfg, ok := p.(*inParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return "", false
 	}
 	identity, ok := extractCallerIdentityFromValues(r.Header.Values(cfg.Header), cfg)
@@ -66,7 +95,7 @@ func (e *EnvoyXFCCAuth) Identify(r *http.Request, p interface{}) (string, bool) 
 
 func (e *EnvoyXFCCAuth) StripAuth(r *http.Request, p interface{}) {
 	cfg, ok := p.(*inParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return
 	}
 	r.Header.Del(cfg.Header)
@@ -77,13 +106,12 @@ func logAuthFailure(ctx context.Context, r *http.Request, header, reason string)
 		"reason", reason,
 	}
 	if header != "" {
-		headers := http.Header{}
+		// Never log client-supplied certificate material or identifiers.
+		count := 0
 		if r != nil {
-			if values := r.Header.Values(header); len(values) > 0 {
-				headers[http.CanonicalHeaderKey(header)] = append([]string(nil), values...)
-			}
+			count = len(r.Header.Values(header))
 		}
-		attrs = append(attrs, "configured_header", header, "headers", headers)
+		attrs = append(attrs, "configured_header", header, "value_count", count)
 	}
 	authplugins.Logger().WarnContext(ctx, "envoy_xfcc authentication failed", attrs...)
 }
@@ -94,10 +122,9 @@ func extractCallerIdentityFromValues(values []string, cfg *inParams) (string, bo
 	}
 	format := headerFormatUnknown
 	jsonURIs := []string{}
-	textValues := []string{}
 	for _, raw := range values {
 		valueFormat := detectHeaderFormat(raw)
-		if valueFormat == headerFormatUnknown {
+		if valueFormat == headerFormatUnknown || !utf8.ValidString(raw) {
 			return "", false
 		}
 		if format == headerFormatUnknown {
@@ -106,10 +133,7 @@ func extractCallerIdentityFromValues(values []string, cfg *inParams) (string, bo
 		if format != valueFormat {
 			return "", false
 		}
-		switch valueFormat {
-		case headerFormatText:
-			textValues = append(textValues, raw)
-		case headerFormatJSON:
+		if valueFormat == headerFormatJSON {
 			uris, ok := extractJSONURIs(raw)
 			if !ok {
 				return "", false
@@ -119,7 +143,7 @@ func extractCallerIdentityFromValues(values []string, cfg *inParams) (string, bo
 	}
 
 	if format == headerFormatText {
-		return extractCallerIdentity(joinHeaderValues(textValues), cfg)
+		return extractCallerIdentity(joinHeaderValues(values), cfg)
 	}
 	return selectIdentity(jsonURIs, cfg)
 }
@@ -166,13 +190,9 @@ func extractCallerIdentity(raw string, cfg *inParams) (string, bool) {
 }
 
 func selectIdentity(candidates []string, cfg *inParams) (string, bool) {
-	ignored := map[string]struct{}{}
-	for _, uri := range cfg.IgnoredURIs {
-		ignored[uri] = struct{}{}
-	}
 	selected := ""
 	for _, candidate := range candidates {
-		if _, isIgnored := ignored[candidate]; isIgnored {
+		if cfg.ignored[candidate] {
 			continue
 		}
 		if selected != "" {
@@ -180,7 +200,7 @@ func selectIdentity(candidates []string, cfg *inParams) (string, bool) {
 		}
 		selected = candidate
 	}
-	if selected == "" {
+	if !validURI(selected) {
 		return "", false
 	}
 	if !isAllowedIdentity(selected, cfg) {
@@ -373,11 +393,17 @@ func decodeFieldValue(v string) (string, bool) {
 	return b.String(), true
 }
 
+func validURI(id string) bool {
+	if !authplugins.ValidCallerID(id) || strings.ContainsAny(id, " ?#") {
+		return false
+	}
+	u, err := url.Parse(id)
+	return err == nil && u.IsAbs() && u.Hostname() != "" && u.User == nil
+}
+
 func isAllowedIdentity(uri string, cfg *inParams) bool {
-	for _, allowed := range cfg.AllowedURIs {
-		if uri == allowed {
-			return true
-		}
+	if cfg.allowed[uri] {
+		return true
 	}
 	for _, prefix := range cfg.AllowedURIPrefix {
 		if strings.HasPrefix(uri, prefix) {
