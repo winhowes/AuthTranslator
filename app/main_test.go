@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go/http3"
+	"golang.org/x/net/websocket"
 )
 
 func TestAddrFlagDefault(t *testing.T) {
@@ -165,7 +167,7 @@ func (s *plainServer) ListenAndServeTLS(cert, key string) error { s.tls = true; 
 
 func TestServeUsesTLS(t *testing.T) {
 	srv := &stubServer{}
-	if err := serve(srv, "c", "k"); err != nil {
+	if err := serve(srv, true); err != nil {
 		t.Fatal(err)
 	}
 	if !srv.tls {
@@ -182,19 +184,15 @@ func TestServeMissingTLSArgs(t *testing.T) {
 		{cert: "", key: "k"},
 	}
 	for i, tc := range cases {
-		srv := &stubServer{}
-		if err := serve(srv, tc.cert, tc.key); err == nil {
+		if _, err := listenerTLS(tc.cert, tc.key, ""); err == nil {
 			t.Fatalf("case %d: expected error", i)
-		}
-		if srv.tls {
-			t.Fatalf("case %d: unexpected TLS start", i)
 		}
 	}
 }
 
 func TestServeNoTLS(t *testing.T) {
 	srv := &plainServer{}
-	if err := serve(srv, "", ""); err != nil {
+	if err := serve(srv, false); err != nil {
 		t.Fatal(err)
 	}
 	if !srv.plain {
@@ -503,10 +501,10 @@ func (e *errServer) ListenAndServeTLS(cert, key string) error { return fmt.Error
 
 func TestServeError(t *testing.T) {
 	srv := &errServer{}
-	if err := serve(srv, "c", "k"); err == nil || err.Error() != "tls err" {
+	if err := serve(srv, true); err == nil || err.Error() != "tls err" {
 		t.Fatalf("expected tls error, got %v", err)
 	}
-	if err := serve(srv, "", ""); err == nil || err.Error() != "plain err" {
+	if err := serve(srv, false); err == nil || err.Error() != "plain err" {
 		t.Fatalf("expected plain error, got %v", err)
 	}
 }
@@ -2161,5 +2159,227 @@ func TestMainHTTP3NoTLS(t *testing.T) {
 	client := &http.Client{Transport: rt}
 	if _, err := client.Get("https://" + addr + "/_at_internal/healthz"); err == nil {
 		t.Fatal("expected http3 request to fail without TLS")
+	}
+}
+
+func TestListenerTLSConfiguration(t *testing.T) {
+	cert, key := generateTLSFiles(t)
+	invalid := writeTempFile(t, "not a certificate")
+	defer os.Remove(invalid)
+	for _, args := range [][3]string{{"", "", cert}, {invalid, key, ""}, {cert, key, cert + ".missing"}, {cert, key, invalid}} {
+		if _, err := listenerTLS(args[0], args[1], args[2]); err == nil {
+			t.Fatalf("accepted invalid listener inputs %v", args)
+		}
+	}
+	tlsConfig, err := listenerTLS(cert, key, "")
+	if err != nil || tlsConfig.ClientAuth != tls.NoClientCert || len(tlsConfig.Certificates) != 1 {
+		t.Fatalf("unexpected listener configuration: %v", err)
+	}
+}
+
+func TestMainMTLS(t *testing.T) {
+	serverCert, serverKey := generateTLSFiles(t)
+	pemBytes, err := os.ReadFile(serverCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		t.Fatal("unreadable server certificate")
+	}
+	caPub, caKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Local test authority"},
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, ca, ca, caPub, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := writeTempFile(t, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	defer os.Remove(bundle)
+	clientCert := func(id string, serial int64) tls.Certificate {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &x509.Certificate{
+			SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: id},
+			NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, KeyUsage: x509.KeyUsageDigitalSignature,
+		}
+		signed, err := x509.CreateCertificate(rand.Reader, client, ca, pub, caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tls.Certificate{Certificate: [][]byte{signed}, PrivateKey: priv}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			websocket.Handler(func(c *websocket.Conn) {
+				defer c.Close()
+				if err := websocket.Message.Send(c, "authorized"); err != nil {
+					t.Error(err)
+				}
+			}).ServeHTTP(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	cfg := writeTempFile(t, fmt.Sprintf(`integrations:
+- name: protected
+  destination: %s
+  incoming_auth:
+    - type: mtls
+      params:
+        subjects: [alice, bob]
+- name: public
+  destination: %s
+`, upstream.URL, upstream.URL))
+	defer os.Remove(cfg)
+	al := writeTempFile(t, `- integration: protected
+  callers:
+    - id: alice
+      rules: [{path: /ok, methods: {GET: {}}}]
+`)
+	defer os.Remove(al)
+	addr := freeAddr(t)
+	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", addr, "-tls-cert", serverCert, "-tls-key", serverKey, "-client-ca", bundle, "-enable-http3")
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Signal(os.Interrupt)
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("server exit: %v, %s", err, output.String())
+			}
+		case <-time.After(8 * time.Second):
+			cmd.Process.Kill()
+			<-done
+			t.Error("timed out stopping server")
+		}
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", addr, &tls.Config{RootCAs: roots})
+		if err == nil {
+			conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server readiness: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cases := []struct {
+		name  string
+		certs []tls.Certificate
+		want  int
+	}{
+		{"no certificate", nil, http.StatusUnauthorized},
+		{"authorized", []tls.Certificate{clientCert("alice", 2)}, http.StatusNoContent},
+		{"not on allowlist", []tls.Certificate{clientCert("bob", 3)}, http.StatusForbidden},
+		{"unrecognized subject", []tls.Certificate{clientCert("other", 4)}, http.StatusUnauthorized},
+	}
+	for _, major := range []int{1, 2, 3} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("HTTP%d/%s", major, tc.name), func(t *testing.T) {
+				clientTLS := &tls.Config{ServerName: "127.0.0.1", RootCAs: roots, Certificates: tc.certs}
+				client := &http.Client{Timeout: 5 * time.Second}
+				if major == 3 {
+					tr := &http3.Transport{TLSClientConfig: clientTLS}
+					defer tr.Close()
+					client.Transport = tr
+				} else {
+					tr := &http.Transport{TLSClientConfig: clientTLS, ForceAttemptHTTP2: major == 2}
+					defer tr.CloseIdleConnections()
+					client.Transport = tr
+				}
+				for route, want := range map[string]int{"protected": tc.want, "public": http.StatusNoContent} {
+					req, err := http.NewRequest(http.MethodGet, "https://"+addr+"/ok", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("X-AT-Int", route)
+					resp, err := client.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					resp.Body.Close()
+					if resp.ProtoMajor != major || resp.StatusCode != want {
+						t.Fatalf("%s got %s status %d, want HTTP/%d status %d", route, resp.Proto, resp.StatusCode, major, want)
+					}
+				}
+			})
+		}
+	}
+
+	t.Run("untrusted client", func(t *testing.T) {
+		rogue, err := tls.LoadX509KeyPair(serverCert, serverKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs:              roots,
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &rogue, nil },
+		}}
+		defer tr.CloseIdleConnections()
+		client := &http.Client{Timeout: 3 * time.Second, Transport: tr}
+		if resp, err := client.Get("https://" + addr + "/_at_internal/healthz"); err == nil {
+			resp.Body.Close()
+			t.Fatal("untrusted client certificate passed the TLS handshake")
+		}
+	})
+
+	t.Run("secure WebSocket", func(t *testing.T) {
+		ws, err := websocket.NewConfig("wss://"+addr+"/ok", "https://client.example")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws.Header.Set("X-AT-Int", "protected")
+		ws.TlsConfig = &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if c, err := ws.DialContext(ctx); err == nil {
+			c.Close()
+			t.Fatal("accepted a WebSocket without a certificate")
+		}
+		ws.TlsConfig = ws.TlsConfig.Clone()
+		ws.TlsConfig.Certificates = cases[1].certs
+		conn, err := ws.DialContext(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(3 * time.Second))
+		var message string
+		if err := websocket.Message.Receive(conn, &message); err != nil || message != "authorized" {
+			t.Fatalf("message %q: %v", message, err)
+		}
+	})
+}
+
+func TestMainTCPListenError(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg := writeTempFile(t, "integrations: []")
+	defer os.Remove(cfg)
+	cmd := runMainCmd("-config", cfg, "-addr", listener.Addr().String())
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "listen:") {
+		t.Fatalf("expected TCP listener failure: %v, %s", err, out)
 	}
 }

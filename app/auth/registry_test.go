@@ -141,7 +141,7 @@ func TestValidCallerID(t *testing.T) {
 			t.Errorf("valid caller %q rejected", id)
 		}
 	}
-	for _, id := range []string{"", "*", " * ", "reader ", "\u00a0user", "user\x00name", "name\nsuffix", "user\tname", "\x7f"} {
+	for _, id := range []string{"", "*", " * ", "\xff", "reader ", "\u00a0user", "user\x00name", "name\nsuffix", "user\tname", "\x7f"} {
 		if ValidCallerID(id) {
 			t.Errorf("ambiguous caller %q accepted", id)
 		}

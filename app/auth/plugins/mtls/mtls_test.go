@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -309,7 +310,7 @@ func TestMTLSOutgoingTransportFallsBackWhenDefaultWrapped(t *testing.T) {
 
 func TestMTLSAuthNoSubjects(t *testing.T) {
 	cert := &x509.Certificate{Subject: pkix.Name{CommonName: "any"}}
-	r := &http.Request{TLS: &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}}}
+	r := &http.Request{TLS: &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}, PeerCertificates: []*x509.Certificate{cert}}}
 	p := MTLSAuth{}
 	cfg, err := p.ParseParams(map[string]interface{}{})
 	if err != nil {
@@ -318,7 +319,7 @@ func TestMTLSAuthNoSubjects(t *testing.T) {
 	if !p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected authentication to succeed without subject filter")
 	}
-	if id, ok := p.Identify(r, cfg); ok || id != "" {
+	if id, ok := p.Identify(r, cfg); !ok || id != "any" {
 		t.Fatalf("unexpected identifier %q", id)
 	}
 }
@@ -432,8 +433,8 @@ func TestMTLSIdentifyPeerOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, ok := p.Identify(r, cfg)
-	if !ok || id != "cn" {
-		t.Fatalf("expected id 'cn', got %s", id)
+	if ok || id != "" {
+		t.Fatalf("unverified certificate produced identity %s", id)
 	}
 }
 
@@ -451,7 +452,7 @@ func TestMTLSParamMethods(t *testing.T) {
 	if rp := in.RequiredParams(); len(rp) != 0 {
 		t.Fatalf("unexpected required params: %v", rp)
 	}
-	if op := in.OptionalParams(); len(op) != 1 || op[0] != "subjects" {
+	if op := in.OptionalParams(); len(op) != 2 || op[0] != "subjects" || op[1] != "identity" {
 		t.Fatalf("unexpected optional params: %v", op)
 	}
 	if rp := out.RequiredParams(); len(rp) != 2 || rp[0] != "cert" || rp[1] != "key" {
@@ -544,5 +545,66 @@ func TestMTLSReloadUsesFreshPair(t *testing.T) {
 		if err := plugin.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("X-TLS-Client-CN") != want {
 			t.Fatalf("wanted %q certificate after reload: %v", want, err)
 		}
+	}
+}
+
+func TestMTLSRequiresConsistentVerifiedIdentity(t *testing.T) {
+	p := MTLSAuth{}
+	cert := &x509.Certificate{Subject: pkix.Name{CommonName: "user"}}
+	other := &x509.Certificate{Subject: pkix.Name{CommonName: "other"}}
+	peer := []*x509.Certificate{cert}
+	for _, state := range []*tls.ConnectionState{
+		{PeerCertificates: peer, VerifiedChains: [][]*x509.Certificate{nil}},
+		{PeerCertificates: peer, VerifiedChains: [][]*x509.Certificate{{nil}}},
+		{PeerCertificates: peer, VerifiedChains: [][]*x509.Certificate{{other, cert}}},
+		{PeerCertificates: []*x509.Certificate{nil}, VerifiedChains: [][]*x509.Certificate{{cert}}},
+		{VerifiedChains: [][]*x509.Certificate{{cert}}},
+	} {
+		req := &http.Request{TLS: state}
+		if id, ok := p.Identify(req, &mtlsParams{}); ok || id != "" || p.Authenticate(t.Context(), req, &mtlsParams{}) {
+			t.Fatal("inconsistent certificate identity accepted")
+		}
+	}
+	for _, invalid := range []string{"", "*", " user", "a\nb"} {
+		if _, err := p.ParseParams(map[string]any{"subjects": []string{invalid}}); err == nil {
+			t.Fatal("invalid subject accepted")
+		}
+		cert.Subject.CommonName = invalid
+		req := &http.Request{TLS: &tls.ConnectionState{PeerCertificates: peer, VerifiedChains: [][]*x509.Certificate{{cert}}}}
+		if p.Authenticate(t.Context(), req, &mtlsParams{}) {
+			t.Fatal("invalid common name accepted")
+		}
+	}
+}
+
+func TestMTLSChecksCertificateExpiryOnReusedConnection(t *testing.T) {
+	cert := &x509.Certificate{Subject: pkix.Name{CommonName: "client"}, NotAfter: time.Now().Add(-time.Second)}
+	req := &http.Request{TLS: &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}, PeerCertificates: []*x509.Certificate{cert}}}
+	if (&MTLSAuth{}).Authenticate(t.Context(), req, &mtlsParams{}) {
+		t.Fatal("expired identity accepted")
+	}
+}
+
+func TestMTLSVerifiedURI(t *testing.T) {
+	p := MTLSAuth{}
+	const id = "spiffe://example.org/workload"
+	uri, _ := url.Parse(id)
+	cert := &x509.Certificate{URIs: []*url.URL{uri}}
+	req := &http.Request{TLS: &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}, PeerCertificates: []*x509.Certificate{cert}}}
+	cfg, err := p.ParseParams(map[string]any{"subjects": []string{id}, "identity": "uri"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := p.Identify(req, cfg); !ok || got != id {
+		t.Fatal("verified URI not identified")
+	}
+	for _, uris := range [][]*url.URL{nil, {nil}, {uri, uri}, {{Path: "/relative"}}, {{Scheme: "https", Host: "example.org", User: url.User("name")}}} {
+		cert.URIs = uris
+		if p.Authenticate(t.Context(), req, cfg) {
+			t.Fatal("accepted missing or ambiguous URI")
+		}
+	}
+	if _, err := p.ParseParams(map[string]any{"identity": "unknown"}); err == nil {
+		t.Fatal("unknown identity mode")
 	}
 }

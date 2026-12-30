@@ -1422,3 +1422,15 @@ func TestReloadRequiresURLsForRemoteFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestReloadRequiresClientCAForIncomingMTLS(t *testing.T) {
+	preserveReloadPaths(t)
+	old := *clientCA
+	t.Cleanup(func() { *clientCA = old })
+	*clientCA = ""
+	*configFile = writeTempFile(t, `{"integrations":[{"name":"private","destination":"https://example.org","incoming_auth":[{"type":"mtls"}]}]}`)
+	defer os.Remove(*configFile)
+	if err := reload(); err == nil || !strings.Contains(err.Error(), "-client-ca") {
+		t.Fatalf("expected a client CA error, got %v", err)
+	}
+}

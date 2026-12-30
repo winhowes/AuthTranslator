@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/http/httpguts"
 )
@@ -27,14 +28,14 @@ func BearerHeader(header, prefix *string, params map[string]any) error {
 }
 
 // Credential rejects ambiguous credentials instead of silently using the
-// first field. Standard bearer schemes are case-insensitive.
+// first field. Standard Basic and Bearer schemes are case-insensitive.
 func Credential(r *http.Request, header, prefix string) (string, bool) {
 	values := r.Header.Values(header)
 	if len(values) != 1 {
 		return "", false
 	}
 	v := values[0]
-	if prefix == "Bearer " && len(v) >= len(prefix) && strings.EqualFold(v[:len(prefix)], prefix) {
+	if (prefix == "Bearer " || prefix == "Basic ") && len(v) >= len(prefix) && strings.EqualFold(v[:len(prefix)], prefix) {
 		v = strings.TrimLeft(v[len(prefix):], " ")
 	} else {
 		var ok bool
@@ -48,7 +49,7 @@ func Credential(r *http.Request, header, prefix string) (string, bool) {
 // ValidCallerID excludes the wildcard used for an unidentified caller and
 // values that would be ambiguous in policy files, metrics or logs.
 func ValidCallerID(id string) bool {
-	return id != "" && id != "*" && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
+	return id != "" && id != "*" && utf8.ValidString(id) && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
 }
 
 type verifiedTokenKey struct{}

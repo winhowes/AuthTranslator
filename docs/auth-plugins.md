@@ -49,6 +49,24 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 
 Use [OAuth 2.0](oauth2.md) to verify incoming tokens using introspection, acquire credentials with a client secret or signed assertion, rotate refresh tokens, or delegate a verified caller. Start with [service grants](../examples/oauth-grants.yaml) or the [delegated orders API](../examples/delegated.yaml).
 
+### Inbound `mtls`
+
+Start the server with `-tls-cert`, `-tls-key` and `-client-ca`. The [TLS listener](runtime.md#tls-listeners) verifies certificates, and the plugin selects a caller from the verified leaf. The default `identity: common_name` uses the subject common name. Set `identity: uri` to require exactly one absolute URI subject alternative name with a host, no credentials, no query and no fragment.
+
+```yaml
+incoming_auth:
+  - type: mtls
+    params:
+      identity: uri
+      subjects: ["spiffe://example.org/services/reporting"]
+```
+
+Use `subjects` to restrict which identities can authenticate. If omitted, any verified client with a valid identity of the selected kind can authenticate. A missing or ambiguous identity fails authentication. Use the selected value as the allowlist caller ID. For outbound `mtls`, configure one client certificate and key and use an HTTPS or WSS destination with server verification enabled.
+
+### Inbound and outbound `basic`
+
+Store each credential as `username:password` in a secret. The inbound plugin accepts one credential field, matches the standard Basic scheme case-insensitively and returns the verified username as the caller ID. Colons in the password are preserved. A custom `header` and `prefix` can be configured. Basic credentials cannot be used as OAuth exchange tokens. Use TLS to protect the credential in transit.
+
 ### Metadata credentials
 
 Outbound `gcp_token`, `google_oidc` and `azure_managed_identity` integrations fetch credentials directly from platform metadata services. Use `gcp_token` for a [Google access token](https://cloud.google.com/compute/docs/access/authenticate-workloads) using the default service account. Set `audience` for a Google ID token, or a `resource` and optional `client_id` for Azure. All three default to the `Authorization` header and `Bearer ` prefix. A custom `header` with `prefix: ""` sends just the token.
@@ -246,7 +264,7 @@ Return a *stable, non‑secret* string – e.g. the JWT `sub` or an mTLS SAN –
 | --------------- | ------------ | ------------------------ |
 | OAuth 2.0 | `caller_claim`, default `sub` | Required active, verified identity |
 | JWT             | `sub` claim  | Unique per user/service  |
-| mTLS            | SAN (SPIFFE) | Unique per workload      |
+| mTLS            | Common name or URI SAN | Verified client identity |
 | Basic           | username     | Simple & obvious         |
 | Webhook         | delivery ID  | Matches upstream retries |
 

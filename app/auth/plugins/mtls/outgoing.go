@@ -82,7 +82,7 @@ func (m *MTLSAuthOut) ParseParams(mp map[string]interface{}) (interface{}, error
 // identify the client certificate used for the mTLS connection.
 func (m *MTLSAuthOut) AddAuth(ctx context.Context, r *http.Request, p interface{}) error {
 	cfg, ok := p.(*outParams)
-	if !ok || cfg.transport == nil || cfg.transport.TLSClientConfig == nil {
+	if !ok || cfg == nil || cfg.transport == nil || cfg.transport.TLSClientConfig == nil {
 		return fmt.Errorf("invalid config")
 	}
 	if len(cfg.transport.TLSClientConfig.Certificates) == 0 || len(cfg.transport.TLSClientConfig.Certificates[0].Certificate) == 0 {
@@ -105,7 +105,7 @@ func (m *MTLSAuthOut) AddAuth(ctx context.Context, r *http.Request, p interface{
 // Transport exposes the configured mTLS transport for integration usage.
 func (m *MTLSAuthOut) Transport(p interface{}) *http.Transport {
 	cfg, ok := p.(*outParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return nil
 	}
 	return cfg.transport

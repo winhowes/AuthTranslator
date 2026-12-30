@@ -26,6 +26,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
+	"github.com/quic-go/quic-go"
 	http3 "github.com/quic-go/quic-go/http3"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	_ "github.com/winhowes/AuthTranslator/app/auth/plugins"
@@ -97,6 +98,7 @@ var denylistFile = flag.String("denylist", "denylist.yaml", "path to denylist co
 var denylistURL = flag.String("denylist-url", "", "URL to remote denylist file")
 var configURL = flag.String("config-url", "", "URL to remote configuration file")
 var tlsCert = flag.String("tls-cert", "", "path to TLS certificate")
+var clientCA = flag.String("client-ca", "", "PEM client CA bundle for incoming mtls authentication")
 var tlsKey = flag.String("tls-key", "", "path to TLS key")
 var logLevel = flag.String("log-level", "INFO", "log level: DEBUG, INFO, WARN, ERROR")
 var logFormat = flag.String("log-format", "text", "log output format: text or json")
@@ -282,6 +284,11 @@ func reload() error {
 
 	names := make(map[string]bool, len(cfg.Integrations))
 	for _, integration := range cfg.Integrations {
+		for _, incoming := range integration.IncomingAuth {
+			if incoming.Type == "mtls" && *clientCA == "" {
+				return fmt.Errorf("integration %s requires -client-ca for incoming mtls", integration.Name)
+			}
+		}
 		names[strings.ToLower(integration.Name)] = true
 	}
 
@@ -1395,15 +1402,41 @@ type closer interface {
 	Close() error
 }
 
-func serve(s server, cert, key string) error {
-	switch {
-	case cert != "" && key != "":
-		return s.ListenAndServeTLS(cert, key)
-	case cert == "" && key == "":
-		return s.ListenAndServe()
-	default:
-		return fmt.Errorf("both cert and key must be provided")
+// Load the key pair once. Both listeners use this same set of trust roots.
+func listenerTLS(cert, key, ca string) (*tls.Config, error) {
+	if cert == "" && key == "" && ca == "" {
+		return nil, nil
 	}
+	if cert == "" || key == "" {
+		return nil, errors.New("both -tls-cert and -tls-key must be provided to enable TLS")
+	}
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		return nil, fmt.Errorf("load server TLS key pair: %w", err)
+	}
+	cfg := &tls.Config{Certificates: []tls.Certificate{pair}}
+	if ca != "" {
+		pem, err := os.ReadFile(ca)
+		if err != nil {
+			return nil, fmt.Errorf("load client CA: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, errors.New("no certificates in client CA bundle")
+		}
+		// Integrations can share a listener. The mtls plugin requires a
+		// verified certificate on protected routes, including upgrades.
+		cfg.ClientCAs = pool
+		cfg.ClientAuth = tls.VerifyClientCertIfGiven
+	}
+	return cfg, nil
+}
+
+func serve(s server, withTLS bool) error {
+	if withTLS {
+		return s.ListenAndServeTLS("", "")
+	}
+	return s.ListenAndServe()
 }
 
 func shutdownHTTPServer(ctx context.Context, srv shutdowner) {
@@ -1456,6 +1489,11 @@ func main() {
 	logger = slog.New(handler)
 	authplugins.SetLogger(logger)
 
+	tlsConfig, err := listenerTLS(*tlsCert, *tlsKey, *clientCA)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	// Be ready to handle a reload as soon as the listener becomes healthy.
 	stop := make(chan os.Signal, 1)
 	reloadSig := make(chan os.Signal, 1)
@@ -1474,18 +1512,22 @@ func main() {
 	http.HandleFunc("/", proxyHandler)
 
 	srv := newHTTPServer(*addr)
+	srv.TLSConfig = tlsConfig.Clone()
 	var h3srv *http3.Server
 
 	go func() {
-		if err := serve(srv, *tlsCert, *tlsKey); err != nil && err != http.ErrServerClosed {
+		if err := serve(srv, tlsConfig != nil); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("listen: %v", err)
 		}
 	}()
 
-	if *enableHTTP3 && *tlsCert != "" && *tlsKey != "" {
-		h3srv = &http3.Server{Addr: *addr, Handler: http.DefaultServeMux}
+	if *enableHTTP3 && tlsConfig != nil {
+		// ListenAndServeTLS constructs its own configuration, discarding
+		// client verification. Serve the preloaded config and reject early data.
+		h3srv = &http3.Server{Addr: *addr, Handler: http.DefaultServeMux, TLSConfig: tlsConfig,
+			QUICConfig: &quic.Config{Allow0RTT: false}}
 		go func() {
-			if err := h3srv.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil && err != http.ErrServerClosed {
+			if err := h3srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Fatalf("listen http3: %v", err)
 			}
 		}()

@@ -869,7 +869,7 @@ func TestIntegrationPluginTransport(t *testing.T) {
 
 	i := &Integration{
 		Name:              "plug",
-		Destination:       "http://example.com",
+		Destination:       "https://example.com",
 		InRateLimit:       1,
 		OutRateLimit:      1,
 		IdleConnTimeout:   "1s",
@@ -878,6 +878,16 @@ func TestIntegrationPluginTransport(t *testing.T) {
 			Type:   "mtls",
 			Params: map[string]interface{}{"cert": "env:CERT", "key": "env:KEY"},
 		}},
+	}
+	for _, dest := range []string{"http://example.com", "ws://example.com", "https://example.com"} {
+		candidate := &Integration{Name: i.Name, Destination: dest, OutgoingAuth: i.OutgoingAuth, TLSInsecureSkipVerify: strings.HasPrefix(dest, "https:")}
+		if err := prepareIntegration(candidate); err == nil || !strings.Contains(err.Error(), "server verification") {
+			t.Fatalf("accepted unverified mTLS destination %s: %v", dest, err)
+		}
+	}
+	double := &Integration{Name: i.Name, Destination: "wss://example.com", OutgoingAuth: []AuthPluginConfig{i.OutgoingAuth[0], i.OutgoingAuth[0]}}
+	if err := prepareIntegration(double); err == nil || !strings.Contains(err.Error(), "multiple outgoing transports") {
+		t.Fatalf("accepted ambiguous client credentials: %v", err)
 	}
 	if err := AddIntegration(i); err != nil {
 		t.Fatalf("add: %v", err)
