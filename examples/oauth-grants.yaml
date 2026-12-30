@@ -1,0 +1,71 @@
+# Template integrations share an inbound token. Restrict callers and routes
+# for your environment and replace every example hostname and ID.
+integrations:
+  - name: reports
+    destination: https://reports.example.com
+    incoming_auth: &caller
+      - type: token
+        params:
+          header: X-Client
+          secrets: [env:PROXY_CLIENT_TOKEN]
+    outgoing_auth:
+      - type: oauth2
+        params:
+          token_url: https://identity.example.com/token
+          grant_type: client_credentials
+          client_id: reports-reader
+          client_auth: basic
+          client_secret: env:REPORTS_CLIENT_SECRET
+          scopes: [reports.read, reports.list]
+          extra_params:
+            resource: https://reports.example.com
+
+  - name: calendar
+    destination: https://calendar.example.com
+    incoming_auth: *caller
+    outgoing_auth:
+      - type: oauth2
+        params:
+          token_url: https://identity.example.com/token
+          grant_type: refresh_token
+          refresh_token: env:CALENDAR_REFRESH
+          client_id: calendar-reader
+          client_auth: client_secret_jwt
+          client_secret: env:CALENDAR_CLIENT_SECRET
+          client_assertion:
+            ttl: 1m
+
+  - name: billing
+    destination: https://billing.example.com
+    incoming_auth: *caller
+    outgoing_auth:
+      - type: oauth2
+        params:
+          token_url: https://identity.example.com/token
+          grant_type: client_credentials
+          client_id: billing-client
+          client_auth: private_key_jwt
+          client_assertion:
+            algorithm: RS256
+            key_id: billing-1
+            secrets: [file:/run/secrets/billing-key.pem]
+            ttl: 1m
+          scope: billing.read
+
+  - name: inventory
+    destination: https://inventory.example.com
+    incoming_auth: *caller
+    outgoing_auth:
+      - type: oauth2
+        params:
+          token_url: https://identity.example.com/token
+          grant_type: jwt_bearer
+          client_auth: none
+          assertion:
+            algorithm: ES256
+            key_id: inventory-1
+            secrets: [file:/run/secrets/inventory-key.pem]
+            issuer: example-service-account
+            subject: inventory-worker
+            ttl: 1m
+          audience: inventory-api

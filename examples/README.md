@@ -8,6 +8,10 @@ This folder holds **runnable snippets** you can copy‑paste while reading the d
 | `allowlist.yaml` | Grants caller `demo-user` the `post_as` capability.              |
 | `denylist.yaml`  | Blocks Slack posts to the sample `bad-channel`.                  |
 
+## OAuth 2.0
+
+[`oauth-grants.yaml`](oauth-grants.yaml) shows four service configurations with different grants and client authentication. [`delegated.yaml`](delegated.yaml) combines token introspection, per-caller exchange and a separately signed caller assertion. See the [OAuth guide](../docs/oauth2.md) for scopes, rotation, key requirements and deployment limits.
+
 ## JWT signing and WebSockets
 
 [`signed-websocket.yaml`](signed-websocket.yaml) verifies an inbound RS256 token and signs a new Ed25519 assertion for a WSS upstream. Replace the endpoints, mount the two PEM keys and use a WebSocket client that can send a bearer header. See [JWT configuration](../docs/auth-plugins.md#outbound-jwt) for migration from static JWTs.

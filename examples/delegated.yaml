@@ -1,0 +1,37 @@
+# Replace the example endpoints, issuer, audiences and client IDs with yours.
+# Configure a distinct signing key of at least 32 random bytes.
+integrations:
+  - name: orders
+    destination: https://orders.example.com
+    incoming_auth:
+      - type: oauth2
+        params:
+          introspection_url: https://identity.example.com/introspect
+          client_id: orders-proxy
+          client_secret: env:INTROSPECTION_SECRET
+          issuer: https://identity.example.com
+          audience: orders-proxy
+          required_scopes: [orders.read]
+    outgoing_auth:
+      - type: oauth2
+        params:
+          token_url: https://identity.example.com/token
+          grant_type: token_exchange
+          client_auth: basic
+          client_id: orders-proxy
+          client_secret: env:EXCHANGE_SECRET
+          subject_token_from_caller: true
+          audience: orders-api
+          scopes: [orders.read]
+      - type: jwt
+        params:
+          header: X-Caller-Assertion
+          prefix: ""
+          algorithm: HS256
+          secrets: [env:ORDERS_SIGNING_KEY]
+          issuer: orders-proxy
+          audience: orders-api
+          subject_from_caller: true
+          ttl: 1m
+          claims:
+            role: reader

@@ -1,0 +1,92 @@
+# OAuth 2.0
+
+Use `type: oauth2` to check a caller's access token, obtain a service token, or exchange a verified credential for one scoped to an upstream API. The proxy is a server-side OAuth client and resource server. Interactive sign-in, consent and authorization-code callbacks stay with your application.
+
+Start with [service grants](../examples/oauth-grants.yaml) or [caller delegation](../examples/delegated.yaml). Replace the sample endpoints, client IDs, issuer, audience and secret references. Restrict callers and routes before enabling an integration with a service credential.
+
+## Verify incoming access tokens
+
+```yaml
+incoming_auth:
+  - type: oauth2
+    params:
+      introspection_url: https://identity.example.com/introspect
+      client_id: orders-proxy
+      client_secret: env:INTROSPECTION_SECRET
+      issuer: https://identity.example.com
+      audience: orders-proxy
+      required_scopes: [orders.read]
+      caller_claim: sub
+```
+
+The proxy posts the bearer token and `token_type_hint=access_token` to an authenticated [introspection endpoint](https://www.rfc-editor.org/rfc/rfc7662). A response must have `active: true` and a nonempty string identity. Use `caller_claim: client_id` if the issuer returns a service ID instead of a subject. When supplied, the token type must be bearer and `exp`, `nbf` and `iat` must be valid.
+
+Set `issuer` and `audience` to the values issued for this proxy. When configured, each must be present and match. All configured `required_scopes` must be present as individual entries in the space-delimited `scope` response. The selected ID drives rate limiting and caller policies. The original header is stripped.
+
+Introspection occurs once per request, including each WebSocket handshake. No positive result is reused across requests. A provider failure or an inactive token returns 401. Policy denials return 403 before any outbound exchange. An established WebSocket is authorized for its lifetime.
+
+## Obtain an upstream token
+
+```yaml
+outgoing_auth:
+  - type: oauth2
+    params:
+      token_url: https://identity.example.com/token
+      grant_type: client_credentials
+      client_id: reports-reader
+      client_auth: basic
+      client_secret: env:REPORTS_CLIENT_SECRET
+      scopes: [reports.read, reports.list]
+      audience: reports-api
+```
+
+| `grant_type` | Use | Required inputs |
+| --- | --- | --- |
+| `client_credentials` | Authenticate a service. This is the default. | `client_id` and `client_secret` or a private key client assertion. |
+| `refresh_token` | Use an existing grant. Inferred if `refresh_token` is set without `grant_type`. | A `refresh_token` secret reference and any client authentication required by the issuer. |
+| `jwt_bearer` | Present a signed [JWT bearer grant](https://www.rfc-editor.org/rfc/rfc7523). | `assertion` with `issuer`, `subject` and signing `secrets`. |
+| `token_exchange` | Exchange credentials using [OAuth token exchange](https://www.rfc-editor.org/rfc/rfc8693). | Exactly one of `subject_token` (secret reference) or `subject_token_from_caller: true`. |
+
+The full grant URNs work for JWT bearer and token exchange. Use `scope` as a space-separated string or `scopes` as a list. `audience` is sent as a form field. Use `extra_params` for non-secret provider fields such as `resource`. These fields cannot override grant parameters or credentials.
+
+### Delegate a verified caller
+
+```yaml
+outgoing_auth:
+  - type: oauth2
+    params:
+      token_url: https://identity.example.com/token
+      grant_type: token_exchange
+      client_id: orders-proxy
+      client_auth: basic
+      client_secret: env:EXCHANGE_SECRET
+      subject_token_from_caller: true
+      subject_token_type: urn:ietf:params:oauth:token-type:access_token
+      requested_token_type: urn:ietf:params:oauth:token-type:access_token
+      audience: orders-api
+      scopes: [orders.read]
+```
+
+Only the last bearer token verified by `oauth2`, `jwt` or `google_oidc` in the incoming chain can be delegated. An arbitrary header or an identity alone is insufficient. Only enable delegation to a provider trusted to receive the incoming credential. Set `subject_token_type` to the issuer's required URN for other inputs such as ID tokens. It defaults to the access-token URN. `requested_token_type` is optional. Caller-specific exchanges never share or cache access tokens.
+
+## Client authentication
+
+Use these options for either endpoint. `client_secret` and all signing `secrets` are [references](secret-backends.md). A grant assertion and client assertion are separate signed tokens with different purposes.
+
+| `client_auth` | Details |
+| --- | --- |
+| `basic` | Form-encoded client ID and secret in HTTP Basic. Default for introspection. |
+| `body` | ID and secret in form fields. Default for outbound grants. |
+| `none` | Optional client ID with no secret. Only for providers that allow an unauthenticated grant. Unavailable for introspection and client credentials. |
+| `private_key_jwt` | Set `client_id` and `client_assertion` with an asymmetric `algorithm` and private key `secrets`. |
+| `client_secret_jwt` | Set `client_id` and `client_secret`. Signs with HS256 using at least 32 bytes of shared key material. |
+
+`assertion` and `client_assertion` accept [JWT signing options](auth-plugins.md#outbound-jwt), including `algorithm`, `key_id`, `ttl`, `audience` and static `claims`. The default assertion audience is the endpoint URL. Client assertions always use the client ID as both issuer and subject. Each assertion has a fresh token ID.
+
+## Caching, rotation and failures
+
+- Token and introspection URLs require HTTPS. Plain HTTP is accepted only on loopback for local development. Requests have a five-second default timeout, reject redirects and limit provider response bodies to 1 MiB. Provider errors omit response bodies and secrets.
+- The proxy expects a bearer access token. Both directions default to `Authorization` with `prefix: "Bearer "`. A custom `header` with `prefix: ""` sends or reads a raw token.
+- Service tokens are cached per configured plugin. A single caller refreshes while others wait or cancel. Refresh starts on demand during the last 10% of the lifetime, capped at one minute before expiry. Missing `expires_in` defaults to 60 seconds. Invalid or expired lifetimes fail. When an access token fails validation or expires in transit, the proxy keeps any replacement refresh token from the successful grant for the next attempt.
+- If an early refresh fails, a still-valid cached token can be used until expiry. An upstream 401 retires the matching token. The next request obtains a new one. The proxy never retries the original request automatically.
+- A returned refresh token replaces the preceding one **in memory**. Matching endpoint, client ID and refresh-token reference share the rotation state across overlapping reloads. Changing the source secret starts a new rotation. The proxy does not write rotated secrets back to storage or synchronize them across processes. For single-use refresh tokens, plan for restarts and use a separate grant per replica or a shared token service.
