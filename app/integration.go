@@ -312,6 +312,9 @@ func prepareIntegration(i *Integration) error {
 	}
 
 	for idx, a := range i.OutgoingAuth {
+		if a.Type == "mtls" && (target.Scheme != "https" || i.TLSInsecureSkipVerify) {
+			return errors.New("outgoing mtls requires HTTPS or WSS with server verification")
+		}
 		p := authplugins.GetOutgoing(a.Type)
 		if p == nil {
 			return fmt.Errorf("unknown outgoing auth type %s", a.Type)
@@ -334,6 +337,9 @@ func prepareIntegration(i *Integration) error {
 			Transport(interface{}) *http.Transport
 		}); ok {
 			if t := tp.Transport(cfg); t != nil {
+				if i.proxy.Transport != nil {
+					return errors.New("multiple outgoing transports configured")
+				}
 				i.proxy.Transport = t
 			}
 		}

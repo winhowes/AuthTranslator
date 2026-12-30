@@ -11,6 +11,14 @@ This guide explains how AuthTranslator behaves at runtime and lists the service 
 
 ---
 
+## TLS listeners
+
+Use `-tls-cert` and `-tls-key` together. For [client certificate authentication](auth-plugins.md#inbound-mtls), set `-client-ca` to a PEM bundle containing the trusted client authorities. Every TLS listener requests a client certificate. If one is supplied the handshake verifies it. Routes using `mtls` also reject requests without a verified certificate. This applies to HTTP/1.1, HTTP/2, HTTP/3 and WebSocket handshakes. The HTTP/3 listener disables TLS early data.
+
+Restart the process to change the listener certificate, key or client CA bundle. Integration and policy reloads use the existing listener settings.
+
+---
+
 ## Hot reload
 
 Each reload validates the configuration and both policies before publishing any changes. If a file cannot be read or validated, startup fails. A running server keeps its last successful configuration, policies, rate limits and secret cache. Replace related files together before signalling the server.
@@ -47,6 +55,7 @@ AuthTranslator exposes several command‑line options:
 | `-disable_x_at_int` | ignore the `X-AT-Int` header |
 | `-x_at_int_host` | only respect `X-AT-Int` when this host is requested |
 | `-tls-cert` and `-tls-key` | TLS certificate and key to serve HTTPS |
+| `-client-ca` | PEM trust bundle for inbound `mtls` authentication. Requires the server certificate and key. |
 | `-redis-addr` | Redis address for rate limit counters. Accepts `host:port` or a `redis://`/`rediss://` URL with optional `user:pass@` credentials and a `/database` number. |
 | `-redis-ca` | Custom CA file for Redis TLS. An empty value uses system roots. |
 | `-redis-timeout` | timeout for Redis connection setup and commands (default `5s`) |

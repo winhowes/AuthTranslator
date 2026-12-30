@@ -1,12 +1,15 @@
 package basic
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
 	"net/http"
-	"strings"
+
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/secrets"
@@ -36,65 +39,85 @@ func (b *BasicAuth) ParseParams(m map[string]interface{}) (interface{}, error) {
 	if p.Header == "" {
 		p.Header = "Authorization"
 	}
-	if p.Prefix == "" {
+	if _, set := m["prefix"]; !set {
 		p.Prefix = "Basic "
+	}
+	if !httpguts.ValidHeaderFieldName(p.Header) || !httpguts.ValidHeaderFieldValue(p.Prefix) {
+		return nil, fmt.Errorf("invalid basic header or prefix")
 	}
 	return p, nil
 }
 
+type identityKey struct{}
+type identity struct {
+	config   *inParams
+	username string
+	digest   [sha256.Size]byte
+}
+
+// Basic credentials are a user-id, a colon, then the password. Only the
+// first colon is a separator. Control characters are never allowed.
+func splitCredentials(raw []byte) (string, bool) {
+	user, _, ok := bytes.Cut(raw, []byte(":"))
+	if !ok || bytes.IndexFunc(raw, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+		return "", false
+	}
+	return string(user), true
+}
+
 func (b *BasicAuth) Authenticate(ctx context.Context, r *http.Request, p interface{}) bool {
+	if r.Context().Value(identityKey{}) != nil {
+		*r = *r.WithContext(context.WithValue(r.Context(), identityKey{}, identity{}))
+	}
 	cfg, ok := p.(*inParams)
+	if !ok || cfg == nil {
+		return false
+	}
+	encoded, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
 	if !ok {
 		return false
 	}
-	header := r.Header.Get(cfg.Header)
-	if !strings.HasPrefix(header, cfg.Prefix) {
-		return false
-	}
-	enc := strings.TrimPrefix(header, cfg.Prefix)
-	dec, err := base64.StdEncoding.DecodeString(enc)
+	creds, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if err != nil {
 		return false
 	}
-	creds := dec
+	user, ok := splitCredentials(creds)
+	if !ok || !authplugins.ValidCallerID(user) {
+		return false
+	}
 	for _, ref := range cfg.Secrets {
-		sec, err := secrets.LoadSecret(ctx, ref)
+		secret, err := secrets.LoadSecret(ctx, ref)
 		if err != nil {
 			continue
 		}
-		if subtle.ConstantTimeCompare(creds, []byte(sec)) == 1 {
+		if subtle.ConstantTimeCompare(creds, []byte(secret)) == 1 {
+			// Bind the identity to this exact request credential without
+			// retaining the password or supplying a bearer token for exchange.
+			proof := identity{cfg, user, sha256.Sum256([]byte(encoded))}
+			*r = *r.WithContext(context.WithValue(r.Context(), identityKey{}, proof))
 			return true
 		}
 	}
 	return false
 }
 
-// Identify returns the username from the Basic auth header when present.
 func (b *BasicAuth) Identify(r *http.Request, p interface{}) (string, bool) {
 	cfg, ok := p.(*inParams)
-	if !ok {
+	proof, _ := r.Context().Value(identityKey{}).(identity)
+	if !ok || cfg == nil || proof.config != cfg {
 		return "", false
 	}
-	header := r.Header.Get(cfg.Header)
-	if !strings.HasPrefix(header, cfg.Prefix) {
+	encoded, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
+	if !ok || proof.digest != sha256.Sum256([]byte(encoded)) {
 		return "", false
 	}
-	enc := strings.TrimPrefix(header, cfg.Prefix)
-	dec, err := base64.StdEncoding.DecodeString(enc)
-	if err != nil {
-		return "", false
-	}
-	parts := strings.SplitN(string(dec), ":", 2)
-	if len(parts) != 2 || parts[0] == "" {
-		return "", false
-	}
-	return parts[0], true
+	return proof.username, true
 }
 
 // StripAuth removes the Basic auth header from the request.
 func (b *BasicAuth) StripAuth(r *http.Request, p interface{}) {
 	cfg, ok := p.(*inParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return
 	}
 	r.Header.Del(cfg.Header)

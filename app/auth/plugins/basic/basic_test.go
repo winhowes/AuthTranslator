@@ -337,3 +337,69 @@ func TestBasicStripAuthInvalidParams(t *testing.T) {
 		t.Fatal("header should remain when params wrong type")
 	}
 }
+
+func TestBasicRequiresOneVerifiedCredential(t *testing.T) {
+	in := BasicAuth{}
+	params := map[string]any{"secrets": []string{"env:BASIC_TEST_VERIFIED"}}
+	t.Setenv("BASIC_TEST_VERIFIED", "user:p:ss")
+	cfg, err := in.ParseParams(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := in.ParseParams(params)
+	r := &http.Request{Header: make(http.Header)}
+	value := "bAsIc   " + base64.StdEncoding.EncodeToString([]byte("user:p:ss"))
+	r.Header.Set("Authorization", value)
+	if _, ok := in.Identify(r, cfg); ok {
+		t.Fatal("unverified credentials identified")
+	}
+	r.Header.Add("Authorization", value)
+	if in.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("accepted duplicate credentials")
+	}
+	r.Header.Set("Authorization", value)
+	if !in.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("case-insensitive Basic scheme failed")
+	}
+	if id, ok := in.Identify(r, cfg); !ok || id != "user" {
+		t.Fatal("lost verified identity")
+	}
+	if _, ok := in.Identify(r, other); ok {
+		t.Fatal("shared identity between configurations")
+	}
+	r.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("other:p:ss")))
+	if _, ok := in.Identify(r, cfg); ok {
+		t.Fatal("accepted a replaced header")
+	}
+	if in.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("accepted wrong password")
+	}
+	r.Header.Set("Authorization", value)
+	if _, ok := in.Identify(r, cfg); ok {
+		t.Fatal("a failed authentication left a stale identity")
+	}
+	for _, creds := range []string{"*:p", "missing", "user:\n", " user:p", ":pass", "\xff:p"} {
+		cfg := &inParams{Header: "Authorization", Prefix: "Basic ", Secrets: []string{"dangerousLiteral:" + creds}}
+		r.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(creds)))
+		if in.Authenticate(t.Context(), r, cfg) {
+			t.Fatalf("accepted invalid identity %q", creds)
+		}
+	}
+}
+
+func TestBasicValidatesHeaderAndSecret(t *testing.T) {
+	out := BasicAuthOut{}
+	for key, value := range map[string]string{"header": "invalid header", "prefix": "a\rb"} {
+		if _, err := out.ParseParams(map[string]any{key: value, "secrets": []string{"env:unused"}}); err == nil {
+			t.Fatal("invalid header accepted")
+		}
+	}
+	cfg, err := out.ParseParams(map[string]any{"secrets": []string{"dangerousLiteral:invalid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &http.Request{Header: make(http.Header)}
+	if err := out.AddAuth(t.Context(), r, cfg); err == nil || len(r.Header) != 0 {
+		t.Fatal("invalid secret emitted")
+	}
+}

@@ -10,13 +10,9 @@ import (
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
-// BasicAuthOut sets HTTP Basic credentials on outbound requests.
-type outParams struct {
-	Secrets []string `json:"secrets"`
-	Header  string   `json:"header"`
-	Prefix  string   `json:"prefix"`
-}
+type outParams = inParams
 
+// BasicAuthOut sets HTTP Basic credentials on outbound requests.
 type BasicAuthOut struct{}
 
 func (b *BasicAuthOut) Name() string             { return "basic" }
@@ -24,30 +20,20 @@ func (b *BasicAuthOut) RequiredParams() []string { return []string{"secrets"} }
 func (b *BasicAuthOut) OptionalParams() []string { return []string{"header", "prefix"} }
 
 func (b *BasicAuthOut) ParseParams(m map[string]interface{}) (interface{}, error) {
-	p, err := authplugins.ParseParams[outParams](m)
-	if err != nil {
-		return nil, err
-	}
-	if len(p.Secrets) == 0 {
-		return nil, fmt.Errorf("missing secrets")
-	}
-	if p.Header == "" {
-		p.Header = "Authorization"
-	}
-	if p.Prefix == "" {
-		p.Prefix = "Basic "
-	}
-	return p, nil
+	return (&BasicAuth{}).ParseParams(m)
 }
 
 func (b *BasicAuthOut) AddAuth(ctx context.Context, r *http.Request, p interface{}) error {
 	cfg, ok := p.(*outParams)
-	if !ok || len(cfg.Secrets) == 0 {
+	if !ok || cfg == nil || len(cfg.Secrets) == 0 {
 		return fmt.Errorf("invalid config")
 	}
 	cred, err := secrets.LoadRandomSecret(ctx, cfg.Secrets)
 	if err != nil {
 		return err
+	}
+	if _, valid := splitCredentials([]byte(cred)); !valid {
+		return fmt.Errorf("invalid basic credentials")
 	}
 	enc := base64.StdEncoding.EncodeToString([]byte(cred))
 	r.Header.Set(cfg.Header, cfg.Prefix+enc)
