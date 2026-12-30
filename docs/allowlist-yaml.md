@@ -6,7 +6,7 @@ The **allowlist** answers a single question:
 
 It lives in `allowlist.yaml` and is hot‑reloaded just like `config.yaml`.
 While the proxy starts without this file, doing so lets any authenticated caller access every integration. In production we **strongly recommend** defining an allowlist, even if it initially grants a single wildcard caller.
-Unknown top‑level keys cause a validation error.
+Unknown top‑level keys cause a validation error. A listed integration must include `callers`. Use `callers: []` to deny every caller for that integration. An individual caller with `rules: []` and no capabilities is denied even when a wildcard entry grants access. A top-level `[]` clears the whole allowlist. Within one rule, method names must remain unique after trimming whitespace and converting to uppercase. Put alternative constraints for the same method in separate rules.
 
 ```yaml
 - integration: <integration-name>

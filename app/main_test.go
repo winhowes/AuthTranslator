@@ -1763,7 +1763,7 @@ func TestMainRunAndShutdown(t *testing.T) {
 }
 
 func TestMainReloadSignal(t *testing.T) {
-	cfg := writeTempFile(t, `{"integrations":[{"name":"test","destination":"http://example.com"}]}`)
+	cfg := writeTempFile(t, `{"integrations":[]}`)
 	defer os.Remove(cfg)
 	al := writeTempFile(t, `[]`)
 	defer os.Remove(al)
@@ -1774,12 +1774,34 @@ func TestMainReloadSignal(t *testing.T) {
 		t.Fatalf("start failed: %v", err)
 	}
 	waitForHTTP(t, cmd, addr)
+	if err := os.WriteFile(cfg, []byte(`{"integrations":[{"name":"test","destination":"http://127.0.0.1"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(al, []byte(`[{"integration":"test","callers":[]}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
 		t.Fatalf("signal failed: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
-		t.Fatalf("process exited unexpectedly: %v", err)
+	client := &http.Client{Timeout: time.Second}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "test"
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-AT-Error-Reason") == "no allowlist match" {
+			break
+		}
+		if resp.StatusCode != http.StatusNotFound || time.Now().After(deadline) {
+			t.Fatalf("unexpected status while waiting for updated policy: %d", resp.StatusCode)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	cmd.Process.Signal(os.Interrupt)
 	done := make(chan error, 1)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -104,8 +103,8 @@ func TestReloadAllowlistStale(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := reload(); err != nil {
-		t.Fatalf("reload with bad allowlist returned error: %v", err)
+	if err := reload(); err == nil || !strings.Contains(err.Error(), "failed to load allowlist") {
+		t.Fatalf("expected an allowlist decode error, got %v", err)
 	}
 
 	allowlists.RLock()
@@ -407,21 +406,15 @@ func TestReloadDenylistLoadError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var buf strings.Builder
-	oldLogger := logger
-	logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	t.Cleanup(func() { logger = oldLogger })
-
 	flag.Set("config", cfgFile.Name())
 	flag.Set("allowlist", alFile.Name())
 	flag.Set("denylist", dlFile.Name())
 
-	if err := reload(); err != nil {
-		t.Fatalf("reload should not fail on denylist decode error: %v", err)
+	if err := reload(); err == nil || !strings.Contains(err.Error(), "failed to load denylist") {
+		t.Fatalf("expected a denylist decode error, got %v", err)
 	}
-
-	if !strings.Contains(buf.String(), "failed to load denylist") {
-		t.Fatalf("expected denylist load error to be logged, got %q", buf.String())
+	if _, ok := GetIntegration("test"); ok {
+		t.Fatal("new integration was published after a denylist failure")
 	}
 
 	denylists.RLock()
@@ -728,8 +721,8 @@ func TestReloadDenylistMissing(t *testing.T) {
 
 	os.Remove(dlPath)
 
-	if err := reload(); err != nil {
-		t.Fatalf("reload returned error: %v", err)
+	if err := reload(); err == nil || !strings.Contains(err.Error(), "failed to load denylist") {
+		t.Fatalf("expected missing denylist to abort reload, got %v", err)
 	}
 
 	denylists.RLock()
@@ -1000,8 +993,8 @@ func TestReloadAllowlistMissing(t *testing.T) {
 
 	os.Remove(alFile.Name())
 
-	if err := reload(); err != nil {
-		t.Fatalf("reload returned error: %v", err)
+	if err := reload(); err == nil || !strings.Contains(err.Error(), "failed to load allowlist") {
+		t.Fatalf("expected missing allowlist to abort reload, got %v", err)
 	}
 
 	allowlists.RLock()
@@ -1289,5 +1282,131 @@ func TestReloadRedactsConfigURLSecretsOnFailure(t *testing.T) {
 	}
 	if !strings.Contains(msg, "missing name") {
 		t.Fatalf("expected validation error details, got %q", msg)
+	}
+}
+
+func TestReloadPolicySnapshot(t *testing.T) {
+	preserveReloadPaths(t)
+	dir := t.TempDir()
+	write := func(name, data string) string {
+		t.Helper()
+		file := dir + "/" + name
+		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	const route = `{"integrations":[{"name":"snapshot","destination":"http://example.com","in_rate_limit":1}]}`
+	const policy = `[{"integration":"snapshot","callers":[{"id":"*","rules":[{"path":"/","methods":{"GET":{}}}]}]}]`
+	*configFile = write("config", route)
+	*allowlistFile = write("allow", policy)
+	*denylistFile = write("deny", policy)
+	if err := reload(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if i, ok := GetIntegration("snapshot"); ok {
+			i.stop()
+		}
+	})
+	before := configForRequest("snapshot")
+	if !before.integration.inLimiter.Allow("key") {
+		t.Fatal("first request exceeded the limit")
+	}
+	t.Setenv("SNAPSHOT_SECRET", "first")
+	if _, err := secrets.LoadSecret(context.Background(), "env:SNAPSHOT_SECRET"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SNAPSHOT_SECRET", "second")
+	write("config", strings.Replace(route, "example.com", "example.org", 1))
+	write("allow", "[]")
+	for _, invalid := range []string{"", "# interrupted write", "null", "-", "[null]", "[{integration: snapshot, callers: [null]}]", "[]\n---\n[]", "[]\n---\n[", "[{integration: snapshot}]", "[{integration: old, callers: []}]", "[{integration: 'snapshot ', callers: []}]"} {
+		write("deny", invalid)
+		if err := reload(); err == nil {
+			t.Fatalf("accepted invalid denylist %q", invalid)
+		}
+		after := configForRequest("snapshot")
+		if after.integration != before.integration || len(after.allow) != 1 || len(after.deny) != 1 || after.integration.inLimiter.Allow("key") {
+			t.Fatalf("failed reload changed active state for %q", invalid)
+		}
+		if val, err := secrets.LoadSecret(context.Background(), "env:SNAPSHOT_SECRET"); err != nil || val != "first" {
+			t.Fatal("failed reload changed the secret cache")
+		}
+	}
+	write("deny", "[]")
+	write("allow", "[{integration: wrong, callers: []}]")
+	if err := reload(); err == nil || !strings.Contains(err.Error(), "unknown integration") {
+		t.Fatalf("expected an unknown integration error, got %v", err)
+	}
+	write("allow", "[{integration: SNAPSHOT, callers: []}]")
+	if err := reload(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "http://snapshot/", nil)
+	w := httptest.NewRecorder()
+	proxyHandler(w, req)
+	if w.Code != http.StatusForbidden || w.Header().Get("X-AT-Error-Reason") != "no allowlist match" {
+		t.Fatalf("empty caller list must deny access, got %d %v", w.Code, w.Header())
+	}
+	write("allow", "[]")
+	if err := reload(); err != nil {
+		t.Fatal(err)
+	}
+	final := configForRequest("snapshot")
+	if final.integration.Destination != "http://example.org" || final.allow != nil || final.deny != nil {
+		t.Fatal("explicit clearing of the policies did not take effect")
+	}
+}
+
+func TestPolicyFileSelection(t *testing.T) {
+	old := flag.CommandLine
+	flag.CommandLine = flag.NewFlagSet("test", flag.ContinueOnError)
+	t.Cleanup(func() { flag.CommandLine = old })
+	file := t.TempDir() + "/allowlist.yaml"
+	flag.String("allowlist", file, "")
+	flag.Bool("unrelated", false, "")
+	if err := flag.Set("unrelated", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := loadPolicy("allowlist", file, "", false, loadAllowlists); err != nil || entries != nil {
+		t.Fatalf("implicit missing policy should be optional: %v", err)
+	}
+	if _, err := loadPolicy("allowlist", file, "", true, loadAllowlists); !os.IsNotExist(err) {
+		t.Fatalf("a previously loaded default file is required: %v", err)
+	}
+	if err := os.Symlink(file+".missing", file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPolicy("allowlist", file, "", false, loadAllowlists); !os.IsNotExist(err) {
+		t.Fatalf("a broken link is a load error: %v", err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := flag.Set("allowlist", file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPolicy("allowlist", file, "", false, loadAllowlists); !os.IsNotExist(err) {
+		t.Fatalf("an explicit path is required even when it matches the default: %v", err)
+	}
+	if entries, err := loadPolicy("allowlist", "", "", false, loadAllowlists); err != nil || entries != nil {
+		t.Fatalf("an explicitly disabled policy should be optional: %v", err)
+	}
+}
+
+func TestReloadRemotePolicyFailure(t *testing.T) {
+	preserveReloadPaths(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	old := *allowlistURL
+	t.Cleanup(func() { *allowlistURL = old })
+	*configFile = writeTempFile(t, "integrations: []")
+	defer os.Remove(*configFile)
+	*allowlistURL = srv.URL + "/rules?token=private"
+	*allowlistFile = writeEmptyDenylist(t)
+	if err := reload(); err == nil || !strings.Contains(err.Error(), "503") || strings.Contains(err.Error(), "private") {
+		t.Fatalf("expected redacted remote error even with a valid local fallback: %v", err)
 	}
 }

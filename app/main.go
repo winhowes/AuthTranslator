@@ -24,8 +24,6 @@ import (
 	"syscall"
 	"time"
 
-	yaml "go.yaml.in/yaml/v3"
-
 	"github.com/fsnotify/fsnotify"
 
 	http3 "github.com/quic-go/quic-go/http3"
@@ -36,6 +34,7 @@ import (
 	_ "github.com/winhowes/AuthTranslator/app/metrics/plugins"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
+	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
 // version is the application version. It can be overridden at build time using
@@ -61,46 +60,30 @@ type Config struct {
 	Integrations []Integration `json:"integrations" yaml:"integrations"`
 }
 
-func loadAllowlists(filename string) ([]AllowlistEntry, error) {
+func decodeDocument(filename string, dest any) error {
 	f, err := openSource(filename)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
 
-	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
+	return configfile.Decode(f, dest)
+}
 
-	var entries []AllowlistEntry
-	if err := dec.Decode(&entries); err != nil {
-		if errors.Is(err, io.EOF) {
-			return entries, nil
-		}
+func loadEntries[T any](filename string) ([]T, error) {
+	var entries []T
+	if err := decodeDocument(filename, &entries); err != nil {
 		return nil, err
 	}
-
 	return entries, nil
 }
 
+func loadAllowlists(filename string) ([]AllowlistEntry, error) {
+	return loadEntries[AllowlistEntry](filename)
+}
+
 func loadDenylists(filename string) ([]DenylistEntry, error) {
-	f, err := openSource(filename)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
-
-	var entries []DenylistEntry
-	if err := dec.Decode(&entries); err != nil {
-		if errors.Is(err, io.EOF) {
-			return entries, nil
-		}
-		return nil, err
-	}
-
-	return entries, nil
+	return loadEntries[DenylistEntry](filename)
 }
 
 var disableXATInt = flag.Bool("disable_x_at_int", false, "ignore X-AT-Int header for routing")
@@ -276,23 +259,13 @@ func (e *redactedWrappedError) Unwrap() error {
 }
 
 func loadConfig(filename string) (*Config, error) {
-	f, err := openSource(filename)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
-
 	var config Config
-	if err := dec.Decode(&config); err != nil {
-		if errors.Is(err, io.EOF) {
-			return &Config{}, nil
-		}
+	if err := decodeDocument(filename, &config); err != nil {
 		return nil, err
 	}
-
+	if config.Integrations == nil {
+		return nil, errors.New("missing integrations, use integrations: [] to clear routes")
+	}
 	if err := validateConfig(&config); err != nil {
 		return nil, err
 	}
@@ -315,16 +288,91 @@ func parseLevel(s string) slog.Level {
 	}
 }
 
-// reload reparses the configuration and allowlist files, replacing all
-// registered integrations and allowlists. Existing rate limiters are stopped
-// after the new runtime state is ready.
+// Serialize reloads independently of requests using the active configuration.
+var reloadState struct {
+	sync.Mutex
+	allowLoaded, denyLoaded bool
+}
+
+// Only an implicit default file that has never been loaded is optional.
+// Once observed, its disappearance (including during a rename) aborts reload.
+func loadPolicy[T any](name, file, remote string, loaded bool, load func(string) ([]T, error)) ([]T, error) {
+	if remote != "" {
+		return load(remote)
+	}
+	if file == "" {
+		return nil, nil
+	}
+	entries, err := load(file)
+	if !loaded && os.IsNotExist(err) && file == flag.Lookup(name).DefValue {
+		explicit := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == name {
+				explicit = true
+			}
+		})
+		// A dangling symlink is configured but unreadable.
+		if _, statErr := os.Lstat(file); !explicit && os.IsNotExist(statErr) {
+			return nil, nil
+		}
+	}
+	return entries, err
+}
+
+// reload stages the full configuration and publishes it as one snapshot.
 func reload() error {
+	reloadState.Lock()
+	defer reloadState.Unlock()
+
 	logger.Info("reloading configuration")
 
 	src := configSource()
 	cfg, err := loadConfig(src)
 	if err != nil {
 		return fmt.Errorf("reload failed for %s: %w", redactConfigSource(src), err)
+	}
+
+	names := make(map[string]bool, len(cfg.Integrations))
+	for _, integration := range cfg.Integrations {
+		names[strings.ToLower(integration.Name)] = true
+	}
+
+	entries, err := loadPolicy("allowlist", *allowlistFile, *allowlistURL, reloadState.allowLoaded, loadAllowlists)
+	if err != nil {
+		return fmt.Errorf("failed to load allowlist: %w", err)
+	}
+	if err := validateAllowlistEntries(entries); err != nil {
+		return fmt.Errorf("invalid allowlist: %w", err)
+	}
+	newAllowlists := make(map[string]map[string]CallerConfig, len(entries))
+	for _, al := range entries {
+		if !names[strings.ToLower(al.Integration)] {
+			return fmt.Errorf("allowlist refers to unknown integration %q", al.Integration)
+		}
+		callers, err := buildAllowlistForReload(al.Integration, al.Callers)
+		if err != nil {
+			return fmt.Errorf("failed to load allowlist for %s: %w", al.Integration, err)
+		}
+		newAllowlists[strings.ToLower(al.Integration)] = callers
+	}
+
+	drules, err := loadPolicy("denylist", *denylistFile, *denylistURL, reloadState.denyLoaded, loadDenylists)
+	if err != nil {
+		return fmt.Errorf("failed to load denylist: %w", err)
+	}
+	if err := validateDenylistEntries(drules); err != nil {
+		return fmt.Errorf("invalid denylist: %w", err)
+	}
+	newDenylists := make(map[string]map[string][]CallRule, len(drules))
+	for _, dl := range drules {
+		if !names[strings.ToLower(dl.Integration)] {
+			return fmt.Errorf("denylist refers to unknown integration %q", dl.Integration)
+		}
+		callers, err := buildDenylistForReload(dl.Integration, dl.Callers)
+		if err != nil {
+			return fmt.Errorf("failed to load denylist for %s: %w", dl.Integration, err)
+		}
+		newDenylists[strings.ToLower(dl.Integration)] = callers
 	}
 
 	// Build new integration set without mutating the existing one so we can
@@ -350,80 +398,18 @@ func reload() error {
 		newMap[integ.Name] = integ
 	}
 
-	alSrc := *allowlistFile
-	if *allowlistURL != "" {
-		alSrc = *allowlistURL
-	}
-	entries, err := loadAllowlists(alSrc)
-	var newAllowlists map[string]map[string]CallerConfig
-	if err != nil {
-		if os.IsNotExist(err) {
-			logger.Warn("allowlist file missing; keeping existing entries", "file", alSrc)
-		} else {
-			logger.Error("failed to load allowlist; keeping existing entries", "error", err)
-		}
-	} else {
-		if err := validateAllowlistEntries(entries); err != nil {
-			stopNewIntegrations()
-			return fmt.Errorf("invalid allowlist: %w", err)
-		}
-
-		newAllowlists = make(map[string]map[string]CallerConfig)
-		for _, al := range entries {
-			callers, err := buildAllowlistForReload(al.Integration, al.Callers)
-			if err != nil {
-				stopNewIntegrations()
-				return fmt.Errorf("failed to load allowlist for %s: %w", al.Integration, err)
-			}
-			newAllowlists[strings.ToLower(al.Integration)] = callers
-		}
-	}
-
-	dlSrc := *denylistFile
-	if *denylistURL != "" {
-		dlSrc = *denylistURL
-	}
-	drules, err := loadDenylists(dlSrc)
-	var newDenylists map[string]map[string][]CallRule
-	if err != nil {
-		if os.IsNotExist(err) {
-			logger.Warn("denylist file missing; keeping existing entries", "file", dlSrc)
-		} else {
-			logger.Error("failed to load denylist; keeping existing entries", "error", err)
-		}
-	} else {
-		if err := validateDenylistEntries(drules); err != nil {
-			stopNewIntegrations()
-			return fmt.Errorf("invalid denylist: %w", err)
-		}
-
-		newDenylists = make(map[string]map[string][]CallRule)
-		for _, dl := range drules {
-			callers, err := buildDenylistForReload(dl.Integration, dl.Callers)
-			if err != nil {
-				stopNewIntegrations()
-				return fmt.Errorf("failed to load denylist for %s: %w", dl.Integration, err)
-			}
-			newDenylists[strings.ToLower(dl.Integration)] = callers
-		}
-	}
-
-	// Replace integrations and any successfully rebuilt policy maps only after
-	// all fatal reload steps have succeeded.
 	integrations.Lock()
 	oldIntegrations := integrations.m
 	integrations.m = newMap
 
-	if newAllowlists != nil {
-		allowlists.Lock()
-		allowlists.m = newAllowlists
-		allowlists.Unlock()
-	}
-	if newDenylists != nil {
-		denylists.Lock()
-		denylists.m = newDenylists
-		denylists.Unlock()
-	}
+	allowlists.Lock()
+	allowlists.m = newAllowlists
+	allowlists.Unlock()
+	denylists.Lock()
+	denylists.m = newDenylists
+	denylists.Unlock()
+	reloadState.allowLoaded = entries != nil
+	reloadState.denyLoaded = drules != nil
 
 	// Publish new routing and policy maps together to configForRequest.
 	secrets.ClearCache()
@@ -1335,7 +1321,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(cfg.allow) > 0 {
+	// A present, empty caller map grants no access. Only absence disables the check.
+	if cfg.allow != nil {
 		_, ok, reason := check.allowed(integ.Name, cfg.allow, callerID, r.URL.Path, r.Method)
 		if !ok {
 			if reason == "" {
@@ -1518,6 +1505,12 @@ func main() {
 	logger = slog.New(handler)
 	authplugins.SetLogger(logger)
 
+	// Be ready to handle a reload as soon as the listener becomes healthy.
+	stop := make(chan os.Signal, 1)
+	reloadSig := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(reloadSig, syscall.SIGHUP)
+
 	if err := reload(); err != nil {
 		log.Fatal(err)
 	}
@@ -1547,22 +1540,17 @@ func main() {
 		}()
 	}
 
-	stop := make(chan os.Signal, 1)
-	reloadSig := make(chan os.Signal, 1)
 	watchSig := make(chan struct{}, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	signal.Notify(reloadSig, syscall.SIGHUP)
-
 	var cancelWatch context.CancelFunc
 	if *watch {
 		files := make([]string, 0, 3)
 		if *configURL == "" && !isRemote(*configFile) {
 			files = append(files, *configFile)
 		}
-		if *allowlistURL == "" && !isRemote(*allowlistFile) {
+		if *allowlistURL == "" && *allowlistFile != "" && !isRemote(*allowlistFile) {
 			files = append(files, *allowlistFile)
 		}
-		if *denylistURL == "" && !isRemote(*denylistFile) {
+		if *denylistURL == "" && *denylistFile != "" && !isRemote(*denylistFile) {
 			files = append(files, *denylistFile)
 		}
 		if len(files) > 0 {

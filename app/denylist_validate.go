@@ -12,6 +12,9 @@ func validateDenylistEntries(entries []DenylistEntry) error {
 		if name == "" {
 			return fmt.Errorf("denylist entry %d missing integration", i)
 		}
+		if !nameRegexp.MatchString(name) || e.Callers == nil {
+			return fmt.Errorf("denylist entry %d requires a valid integration and a callers list", i)
+		}
 		if _, dup := seen[name]; dup {
 			return fmt.Errorf("duplicate integration %s in denylist", name)
 		}

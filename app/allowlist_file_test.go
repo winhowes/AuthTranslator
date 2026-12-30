@@ -99,12 +99,8 @@ func TestLoadAllowlistsEmptyFile(t *testing.T) {
 	defer os.Remove(tmp.Name())
 	tmp.Close()
 
-	entries, err := loadAllowlists(tmp.Name())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("expected zero entries, got %d", len(entries))
+	if _, err := loadAllowlists(tmp.Name()); err == nil {
+		t.Fatal("an empty file must not clear live state")
 	}
 }
 
@@ -116,12 +112,8 @@ func TestLoadDenylistsEmptyFile(t *testing.T) {
 	defer os.Remove(tmp.Name())
 	tmp.Close()
 
-	entries, err := loadDenylists(tmp.Name())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("expected zero entries, got %d", len(entries))
+	if _, err := loadDenylists(tmp.Name()); err == nil {
+		t.Fatal("an empty file must not clear live state")
 	}
 }
 
@@ -152,5 +144,55 @@ func TestLoadDenylistsURL(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Integration != "test" {
 		t.Fatalf("unexpected entries %+v", entries)
+	}
+}
+
+func TestLoadParameterlessCapabilityFromCLI(t *testing.T) {
+	file := writeTempFile(t, `- integration: example
+  callers:
+    - id: service
+      capabilities:
+        - name: dangerously_allow_full_access
+          params: null
+`)
+	defer os.Remove(file)
+	entries, err := loadAllowlists(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAllowlistEntries(entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || len(entries[0].Callers) != 1 || len(entries[0].Callers[0].Capabilities) != 1 || entries[0].Callers[0].Capabilities[0].Params != nil {
+		t.Fatal("lost the CLI's parameterless capability")
+	}
+}
+
+func TestExplicitEmptyRulesOverrideWildcard(t *testing.T) {
+	file := writeTempFile(t, `- integration: example
+  callers:
+  - id: service
+    rules: []
+  - id: "*"
+    rules: [{path: /, methods: {GET: {}}}]
+`)
+	defer os.Remove(file)
+	entries, err := loadAllowlists(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAllowlistEntries(entries); err != nil {
+		t.Fatal(err)
+	}
+	callers, err := buildAllowlist("example", entries[0].Callers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := &requestCheck{}
+	if _, ok, _ := check.allowed("example", callers, "service", "/", "GET"); ok {
+		t.Fatal("empty permissions inherited wildcard access")
+	}
+	if _, ok, _ := check.allowed("example", callers, "other", "/", "GET"); !ok {
+		t.Fatal("wildcard access was lost for an unrelated caller")
 	}
 }

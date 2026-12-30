@@ -17,6 +17,9 @@ func validateAllowlistEntries(entries []AllowlistEntry) error {
 		if name == "" {
 			return fmt.Errorf("allowlist entry %d missing integration", i)
 		}
+		if !nameRegexp.MatchString(name) || e.Callers == nil {
+			return fmt.Errorf("allowlist entry %d requires a valid integration and a callers list", i)
+		}
 		if _, dup := seen[name]; dup {
 			return fmt.Errorf("duplicate integration %s in allowlist", name)
 		}
@@ -39,7 +42,7 @@ func validateAllowlistEntry(name string, callers []CallerConfig) error {
 			return fmt.Errorf("duplicate caller id %q", id)
 		}
 		seenIDs[id] = struct{}{}
-		if len(c.Rules) == 0 && len(c.Capabilities) == 0 {
+		if c.Rules == nil && len(c.Capabilities) == 0 {
 			return fmt.Errorf("caller %q has no rules or capabilities", id)
 		}
 		ruleSeen := make(map[string]map[string][]RequestConstraint)
@@ -59,15 +62,17 @@ func validateAllowlistEntry(name string, callers []CallerConfig) error {
 			if ruleSeen[normPath] == nil {
 				ruleSeen[normPath] = make(map[string][]RequestConstraint)
 			}
+			methods := make(map[string]bool, len(r.Methods))
 			for m, cons := range r.Methods {
 				trimmed := strings.TrimSpace(m)
 				if trimmed == "" {
 					return fmt.Errorf("caller %q rule %d invalid method %q", id, ri, m)
 				}
 				upper := strings.ToUpper(trimmed)
-				if hasMatchingConstraint(ruleSeen[normPath][upper], cons) {
+				if methods[upper] || hasMatchingConstraint(ruleSeen[normPath][upper], cons) {
 					return fmt.Errorf("duplicate rule for caller %q path %q method %s", id, r.Path, upper)
 				}
+				methods[upper] = true
 				ruleSeen[normPath][upper] = append(ruleSeen[normPath][upper], cons)
 			}
 		}

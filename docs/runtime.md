@@ -13,6 +13,12 @@ This guide explains how AuthTranslator behaves at runtime and lists the service 
 
 ## Hot reload
 
+Each reload validates the configuration and both policies before publishing any changes. If a file cannot be read or validated, startup fails. A running server keeps its last successful configuration, policies, rate limits and secret cache. Replace related files together before signalling the server.
+
+- An implicit `allowlist.yaml` or `denylist.yaml` may be absent until it is first loaded. Explicit file paths and URLs are required even on first startup. Use `-allowlist=` or `-denylist=` to disable local discovery.
+- Each file must contain one YAML document of at most 16 MiB. Blank files, null entries and additional documents fail validation. To clear a policy use `[]`. To clear all routes use `integrations: []`.
+- Each policy entry must name a configured integration. Use `callers: []` in an allowlist entry to block everyone for that integration. An integration without an allowlist entry has no allowlist restriction.
+
 Send `SIGHUP` or run with `-watch` to reload the configuration, allowlist, and denylist files without dropping connections. The watcher monitors each file's containing directory and debounces event bursts, so edits, atomic file replacement, and Kubernetes projected ConfigMap/Secret symlink updates trigger a single reload. In Kubernetes, mount the whole ConfigMap/Secret volume rather than individual keys with `subPath`; subPath-mounted files are not updated by Kubernetes after the pod starts. **`-watch` only tracks local file paths** – if you supply `-config-url`, `-allowlist-url`, or `-denylist-url` (including `file://` URIs) the daemon skips file watching, so use `SIGHUP` or another orchestrated reload instead. Remote configuration URLs honour the `-remote-fetch-timeout` flag (default 10&nbsp;seconds) when fetching over HTTP.
 
 ---

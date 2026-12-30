@@ -4,13 +4,19 @@ package plugins
 type CallerConfig struct {
 	ID           string             `json:"id" yaml:"id"`
 	Capabilities []CapabilityConfig `json:"capabilities,omitempty" yaml:"capabilities,omitempty"`
-	Rules        []CallRule         `json:"rules,omitempty" yaml:"rules,omitempty"`
+	Rules        Rules              `json:"rules,omitempty" yaml:"rules,omitempty"`
 }
 
 type CapabilityConfig struct {
 	Name   string                 `json:"name" yaml:"name"`
-	Params map[string]interface{} `json:"params" yaml:"params"`
+	Params map[string]interface{} `json:"params" yaml:"params,omitempty"`
 }
+
+// Rules distinguishes an absent field from an explicit empty list. An
+// empty list denies this caller without falling back to wildcard permissions.
+type Rules []CallRule
+
+func (r Rules) IsZero() bool { return r == nil }
 
 type CallRule struct {
 	Path    string                       `json:"path" yaml:"path"`
@@ -25,5 +31,5 @@ type RequestConstraint struct {
 
 type AllowlistEntry struct {
 	Integration string         `json:"integration" yaml:"integration"`
-	Callers     []CallerConfig `json:"callers,omitempty" yaml:"callers,omitempty"`
+	Callers     []CallerConfig `json:"callers,omitempty" yaml:"callers"`
 }
