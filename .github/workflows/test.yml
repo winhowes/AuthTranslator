@@ -13,7 +13,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
-          go-version: '1.26.2'
+          go-version-file: 'go.mod'
       - name: Export Go module cache path
         run: echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
       - name: Restore module cache
@@ -37,6 +37,11 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Run tests and require full statement coverage
         run: make coverage
+      - name: Smoke test the local release image
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o authtranslator ./app
+          docker build -t authtranslator:ci .
+          docker run --rm --network none --read-only --cap-drop ALL authtranslator:ci -version
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@75cd11691c0faa626561e295848008c8a7dddffe # v5.5.4
         with:

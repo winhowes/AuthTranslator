@@ -139,7 +139,7 @@ make ci         # run full checks + tests with coverage
 make docker     # build container
 ```
 
-* Requires **Go 1.26.2+**.
+* Requires **Go 1.26.12+**.
 * Run `golangci‑lint run` to match CI.
 
 ---
