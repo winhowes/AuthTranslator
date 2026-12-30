@@ -49,14 +49,16 @@ func Reset() {
 // Register adds a metrics plugin.
 func Register(p Plugin) {
 	mu.Lock()
-	plugins = append(plugins, p)
+	// Publish a new slice so hot-path readers can take a snapshot without
+	// allocating or holding the lock while invoking third-party plugins.
+	plugins = append(plugins[:len(plugins):len(plugins)], p)
 	mu.Unlock()
 }
 
 // OnRequest triggers all registered plugins for a new request.
 func OnRequest(integration string, r *http.Request) {
 	mu.RLock()
-	ps := append([]Plugin(nil), plugins...)
+	ps := plugins
 	mu.RUnlock()
 	for _, p := range ps {
 		p.OnRequest(integration, r)
@@ -66,7 +68,7 @@ func OnRequest(integration string, r *http.Request) {
 // OnResponse triggers all registered plugins for a completed response.
 func OnResponse(integration, caller string, r *http.Request, resp *http.Response) {
 	mu.RLock()
-	ps := append([]Plugin(nil), plugins...)
+	ps := plugins
 	mu.RUnlock()
 	for _, p := range ps {
 		p.OnResponse(integration, caller, r, resp)

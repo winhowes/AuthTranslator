@@ -17,6 +17,7 @@
 | Plug-in everything | Auth types, secret back-ends, metrics, and integration templates are Go plug-ins. |
 | Per-caller / per-integration rate-limits | Backed by Redis or in-memory. |
 | Granular request authorization | Grant callers high-level **capabilities** (e.g. `post_as`) or fine-grained filters on path, query, headers, and body. |
+| [WebSockets](docs/config-yaml.md#websockets) | Apply authentication and caller policies to HTTP/1.1 upgrades, including dedicated `ws://` and `wss://` upstreams. |
 | Hot-reload | `SIGHUP` or `-watch` picks up new configs without dropping connections. |
 
 ---

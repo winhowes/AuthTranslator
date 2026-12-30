@@ -1732,17 +1732,41 @@ func generateTLSFiles(t *testing.T) (string, string) {
 	return certFile, keyFile
 }
 
+// Wait for the helper to actually serve requests before sending signals.
+// Cold CI runs and race builds can take longer than a fixed sleep.
+func waitForHTTP(t *testing.T, cmd *exec.Cmd, addr string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	client := http.Client{Timeout: 200 * time.Millisecond}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		if resp, err := client.Get("http://" + addr + "/_at_internal/healthz"); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for proxy readiness")
+}
+
 func TestMainRunAndShutdown(t *testing.T) {
 	cfg := writeTempFile(t, `{"integrations":[{"name":"test","destination":"http://example.com"}]}`)
 	defer os.Remove(cfg)
 	al := writeTempFile(t, `[]`)
 	defer os.Remove(al)
 
-	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", "127.0.0.1:0", "-log-format", "json")
+	addr := freeAddr(t)
+	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", addr, "-log-format", "json")
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start failed: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	waitForHTTP(t, cmd, addr)
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
 		t.Fatalf("signal failed: %v", err)
 	}
@@ -1765,11 +1789,12 @@ func TestMainReloadSignal(t *testing.T) {
 	al := writeTempFile(t, `[]`)
 	defer os.Remove(al)
 
-	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", "127.0.0.1:0")
+	addr := freeAddr(t)
+	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", addr)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start failed: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	waitForHTTP(t, cmd, addr)
 	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
 		t.Fatalf("signal failed: %v", err)
 	}
@@ -1797,11 +1822,12 @@ func TestMainReloadSignalFailureKeepsRunning(t *testing.T) {
 	al := writeTempFile(t, `[]`)
 	defer os.Remove(al)
 
-	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", "127.0.0.1:0")
+	addr := freeAddr(t)
+	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", addr)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start failed: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	waitForHTTP(t, cmd, addr)
 	if err := os.WriteFile(cfg, []byte("{"), 0o644); err != nil {
 		t.Fatalf("write bad config: %v", err)
 	}
@@ -1837,11 +1863,12 @@ func TestMainMetricsDisabled(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start failed: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	waitForHTTP(t, cmd, addr)
 	resp, err := httpClient.Get("http://" + addr + "/_at_internal/metrics")
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 when metrics disabled, got %d", resp.StatusCode)
 	}
@@ -1870,11 +1897,12 @@ func TestMainMetricsEnabled(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start failed: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	waitForHTTP(t, cmd, addr)
 	resp, err := httpClient.Get("http://" + addr + "/_at_internal/metrics")
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 when metrics enabled, got %d", resp.StatusCode)
 	}

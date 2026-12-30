@@ -572,3 +572,42 @@ func TestMatchFormReasonAndValidateRequestFailures(t *testing.T) {
 		t.Fatalf("expected validateRequestReason to fail, got success with reason: %s", reason)
 	}
 }
+
+// A request in progress must see the policies selected with its integration,
+// even if authentication waits for a remote provider during a reload.
+func TestRequestPolicySnapshot(t *testing.T) {
+	const name = "policy-snapshot"
+	if err := AddIntegration(&Integration{Name: name, Destination: "https://example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(name) })
+	cons := RequestConstraint{Query: map[string][]string{"env": {"prod"}}, Body: map[string]any{"channel": "one"}}
+	rule := CallRule{Path: "/post", Methods: map[string]RequestConstraint{"POST": cons}}
+	if err := SetAllowlist(name, []CallerConfig{{ID: "alice", Rules: []CallRule{rule}}}); err != nil {
+		t.Fatal(err)
+	}
+	block := CallRule{Path: "/post", Methods: map[string]RequestConstraint{"POST": {Body: map[string]any{"channel": "blocked"}}}}
+	if err := SetDenylist(name, []DenylistCaller{{Rules: []CallRule{block}}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := configForRequest(strings.ToUpper(name))
+	DeleteIntegration(name)
+	if configForRequest(name).integration != nil {
+		t.Fatal("stale integration")
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://policy-snapshot/post?env=prod", strings.NewReader(`{"channel":"one"}`))
+	r.Header.Set("Content-Type", "application/vnd.api+json; charset=utf-8")
+	check := requestCheck{r: r}
+	if denied, reason := check.denied(cfg.deny, "alice"); denied {
+		t.Fatal(reason)
+	}
+	if !check.bodyRead || check.jsonBody["channel"] != "one" {
+		t.Fatal("expected parsed JSON")
+	}
+	if _, ok, reason := check.allowed(name, cfg.allow, "alice", "/post", "post"); !ok {
+		t.Fatalf("expected policy match: %s", reason)
+	}
+	if _, ok, _ := check.allowed(name, cfg.allow, "bob", "/post", "POST"); ok {
+		t.Fatal("wrong caller allowed")
+	}
+}

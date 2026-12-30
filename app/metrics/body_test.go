@@ -71,3 +71,11 @@ func TestGetResponseBodyReadError(t *testing.T) {
 		t.Fatalf("expected reader to be invoked")
 	}
 }
+
+func TestGetResponseBodyLeavesUpgradeStreamAlone(t *testing.T) {
+	stream := &errReadCloser{err: errors.New("not an HTTP body")}
+	resp := &http.Response{StatusCode: http.StatusSwitchingProtocols, Body: stream}
+	if b, err := GetResponseBody(resp); err != nil || b != nil || stream.readCnt != 0 || stream.closed || resp.Body != stream {
+		t.Fatal("metrics must not read, close, or replace a live upgrade stream")
+	}
+}

@@ -105,6 +105,9 @@ func TestStatusRecorderHijackForwarded(t *testing.T) {
 	if conn != nil || buf != nil {
 		t.Fatalf("expected nil return values, got %v %v", conn, buf)
 	}
+	if rec.status != http.StatusSwitchingProtocols {
+		t.Fatalf("expected upgrade status, got %d", rec.status)
+	}
 	if !rr.called {
 		t.Fatal("underlying hijacker not called")
 	}

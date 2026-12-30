@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 
@@ -77,6 +79,12 @@ func validateAllowlist(name string, callers []CallerConfig) error {
 
 func buildAllowlist(name string, callers []CallerConfig) (map[string]CallerConfig, error) {
 	name = strings.ToLower(name)
+	// Expanding capabilities and normalizing rules must not mutate callers
+	// already in use by another policy snapshot.
+	callers = slices.Clone(callers)
+	for i := range callers {
+		callers[i].Rules = slices.Clone(callers[i].Rules)
+	}
 	callers = integrationplugins.ExpandCapabilities(name, callers)
 	if err := validateAllowlist(name, callers); err != nil {
 		return nil, err
@@ -134,7 +142,7 @@ func matchSegments(pattern, path []string) bool {
 	doubleStarMatch := 0
 
 	for si < len(path) {
-		if pi < len(pattern) && (pattern[pi] == "*" || pattern[pi] == path[si]) {
+		if pi < len(pattern) && pattern[pi] != "**" && (pattern[pi] == "*" || pattern[pi] == path[si]) {
 			pi++
 			si++
 			continue
@@ -170,6 +178,30 @@ func validateRequest(r *http.Request, c RequestConstraint) bool {
 // describing the first failure encountered when the request does not satisfy
 // the constraint.
 func validateRequestReason(r *http.Request, c RequestConstraint) (bool, string) {
+	return (&requestCheck{r: r}).matches(c)
+}
+
+// requestCheck lazily decodes a request once, even if it matches many rules.
+// Keep this local to the policy check: outgoing plugins may change the body.
+type requestCheck struct {
+	r         *http.Request
+	segments  []string
+	query     url.Values
+	bodyRead  bool
+	bodyError string
+	jsonBody  map[string]any
+	form      url.Values
+}
+
+func (check *requestCheck) path(p string) []string {
+	if check.segments == nil {
+		check.segments = splitPath(p)
+	}
+	return check.segments
+}
+
+func (check *requestCheck) matches(c RequestConstraint) (bool, string) {
+	r := check.r
 	for name, wantVals := range c.Headers {
 		canon := http.CanonicalHeaderKey(name)
 		gotVals, ok := r.Header[canon]
@@ -191,7 +223,10 @@ func validateRequestReason(r *http.Request, c RequestConstraint) (bool, string) 
 	}
 
 	if len(c.Query) > 0 {
-		vals := r.URL.Query()
+		if check.query == nil {
+			check.query = r.URL.Query()
+		}
+		vals := check.query
 		for k, wantVals := range c.Query {
 			present, ok := vals[k]
 			if !ok {
@@ -215,75 +250,45 @@ func validateRequestReason(r *http.Request, c RequestConstraint) (bool, string) 
 	if len(c.Body) == 0 {
 		return true, ""
 	}
-	bodyBytes, err := authplugins.GetBody(r)
+	if !check.bodyRead {
+		check.bodyRead = true
+		check.bodyError = check.parseBody()
+	}
+	if check.bodyError != "" {
+		return false, check.bodyError
+	}
+	if check.form != nil {
+		return matchFormReason(check.form, c.Body)
+	}
+	return matchBodyMapReason(check.jsonBody, c.Body)
+}
+
+func (check *requestCheck) parseBody() string {
+	mediaType, _, err := mime.ParseMediaType(check.r.Header.Get("Content-Type"))
+	isJSON := mediaType == "application/json" || (strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))
+	if err != nil || (!isJSON && mediaType != "application/x-www-form-urlencoded") {
+		return "unsupported content type for body constraint"
+	}
+	body, err := authplugins.GetBody(check.r)
 	if err != nil {
-		return false, "error reading body"
+		return "error reading body"
 	}
-	ct := strings.ToLower(r.Header.Get("Content-Type"))
-	if strings.Contains(ct, "application/json") {
-		var data map[string]interface{}
-		if err := json.Unmarshal(bodyBytes, &data); err != nil {
-			return false, "invalid json"
+	if isJSON {
+		if err := json.Unmarshal(body, &check.jsonBody); err != nil {
+			return "invalid json"
 		}
-		if ok, reason := matchBodyMapReason(data, c.Body); !ok {
-			return false, reason
-		}
-		return true, ""
-	}
-	if strings.Contains(ct, "application/x-www-form-urlencoded") {
-		vals, err := url.ParseQuery(string(bodyBytes))
+	} else {
+		check.form, err = url.ParseQuery(string(body))
 		if err != nil {
-			return false, "invalid form encoding"
+			return "invalid form encoding"
 		}
-		if ok, reason := matchFormReason(vals, c.Body); !ok {
-			return false, reason
-		}
-		return true, ""
 	}
-	// unsupported content type -> skip body filtering
-	return true, ""
+	return ""
 }
 
 func matchForm(vals url.Values, rule map[string]interface{}) bool {
-	for k, v := range rule {
-		present, ok := vals[k]
-		if !ok {
-			return false
-		}
-		switch want := v.(type) {
-		case string:
-			found := false
-			for _, got := range present {
-				if got == want {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		case []interface{}:
-			for _, elem := range want {
-				s, ok := elem.(string)
-				if !ok {
-					return false
-				}
-				found := false
-				for _, got := range present {
-					if got == s {
-						found = true
-						break
-					}
-				}
-				if !found {
-					return false
-				}
-			}
-		default:
-			return false
-		}
-	}
-	return true
+	ok, _ := matchFormReason(vals, rule)
+	return ok
 }
 
 func matchFormReason(vals url.Values, rule map[string]interface{}) (bool, string) {
@@ -413,51 +418,8 @@ func matchValueReason(data, rule interface{}, path string) (bool, string) {
 }
 
 func matchValue(data, rule interface{}) bool {
-	switch rv := rule.(type) {
-	case map[string]interface{}:
-		dm, ok := data.(map[string]interface{})
-		if !ok {
-			return false
-		}
-		for k, v := range rv {
-			dv, ok := dm[k]
-			if !ok {
-				return false
-			}
-			if !matchValue(dv, v) {
-				return false
-			}
-		}
-		return true
-	case []interface{}:
-		da, ok := data.([]interface{})
-		if !ok {
-			return false
-		}
-		for _, want := range rv {
-			found := false
-			for _, elem := range da {
-				if matchValue(elem, want) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		}
-		return true
-	default:
-		// YAML unmarshals numbers without decimals as ints while JSON
-		// decoding uses float64. Normalize numeric types so the values
-		// compare equal regardless of how they were parsed.
-		if df, ok := toFloat(data); ok {
-			if rf, ok2 := toFloat(rv); ok2 {
-				return df == rf
-			}
-		}
-		return data == rule
-	}
+	ok, _ := matchValueReason(data, rule, "")
+	return ok
 }
 
 func toFloat(v interface{}) (float64, bool) {
@@ -491,71 +453,46 @@ func toFloat(v interface{}) (float64, bool) {
 	}
 }
 
-func findConstraintCandidates(i *Integration, callerID, pth, method string) []RequestConstraint {
-	segments := splitPath(pth)
-
-	allowlists.RLock()
-	callers := allowlists.m[i.Name]
-	// NOTE: wildcard callers are used for anonymous requests and when callerID
-	// does not have an explicit allowlist entry.
-	wildcard, hasWildcard := callers["*"]
-	c, ok := callers[callerID]
-	allowlists.RUnlock()
-
-	if ok {
-		if candidates := constraintCandidatesForCaller(i.Name, c, segments, method); len(candidates) > 0 {
-			return candidates
-		}
-		// Identified callers with explicit entries should not fall back to wildcard
-		// rules when their own rules do not match.
-		if callerID != "*" && callerID != "" {
-			return nil
-		}
-	}
-	if hasWildcard && (!ok || callerID == "*" || callerID == "") {
-		return constraintCandidatesForCaller(i.Name, wildcard, segments, method)
-	}
-	return nil
+// findConstraint returns the first path and method match, without checking a body.
+func findConstraint(i *Integration, callerID, pth, method string) (RequestConstraint, bool) {
+	c, ok, _ := findMatchingConstraint(i, callerID, pth, method, nil)
+	return c, ok
 }
 
-func constraintCandidatesForCaller(integration string, c CallerConfig, segments []string, method string) []RequestConstraint {
+func findMatchingConstraint(i *Integration, callerID, pth, method string, r *http.Request) (RequestConstraint, bool, string) {
+	allowlists.RLock()
+	callers := allowlists.m[strings.ToLower(i.Name)]
+	allowlists.RUnlock()
+	return (&requestCheck{r: r}).allowed(i.Name, callers, callerID, pth, method)
+}
+
+func (check *requestCheck) allowed(integration string, callers map[string]CallerConfig, callerID, pth, method string) (RequestConstraint, bool, string) {
+	// An explicit caller must never fall back to more permissive wildcard rules.
+	c, ok := callers[callerID]
+	if !ok {
+		c, ok = callers["*"]
+		if !ok {
+			return RequestConstraint{}, false, ""
+		}
+	}
 	if len(c.Capabilities) > 0 {
-		c = integrationplugins.ExpandCapabilities(integration, []CallerConfig{c})[0]
+		c = integrationplugins.ExpandCapabilities(integration, copyAllowlistCallers([]CallerConfig{c}))[0]
 		for ri := range c.Rules {
 			normalizeRule(&c.Rules[ri])
 		}
 	}
-
-	var candidates []RequestConstraint
-	for _, r := range c.Rules {
-		if matchSegments(r.Segments, segments) {
-			if m, ok := r.Methods[method]; ok {
-				candidates = append(candidates, m)
-			}
-		}
-	}
-	return candidates
-}
-
-// findConstraint returns the first RequestConstraint for the given caller,
-// path and method if one exists.
-func findConstraint(i *Integration, callerID, pth, method string) (RequestConstraint, bool) {
-	candidates := findConstraintCandidates(i, callerID, pth, method)
-	if len(candidates) == 0 {
-		return RequestConstraint{}, false
-	}
-	return candidates[0], true
-}
-
-func findMatchingConstraint(i *Integration, callerID, pth, method string, r *http.Request) (RequestConstraint, bool, string) {
-	candidates := findConstraintCandidates(i, callerID, pth, method)
-	if len(candidates) == 0 {
-		return RequestConstraint{}, false, ""
-	}
-
+	segments := check.path(pth)
+	method = strings.ToUpper(method)
 	firstReason := ""
-	for _, cons := range candidates {
-		if ok, reason := validateRequestReason(r, cons); ok {
+	for _, rule := range c.Rules {
+		cons, ok := rule.Methods[method]
+		if !ok || !matchSegments(rule.Segments, segments) {
+			continue
+		}
+		if check.r == nil {
+			return cons, true, ""
+		}
+		if ok, reason := check.matches(cons); ok {
 			return cons, true, ""
 		} else if firstReason == "" {
 			firstReason = reason

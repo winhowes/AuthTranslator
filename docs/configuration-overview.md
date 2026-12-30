@@ -50,12 +50,12 @@ See [Secret Back-Ends](secret-backends.md) for all supported URI schemes.
 
 | Field           | Type           | Default      | Description                                                                  |
 | --------------- | -------------- | ------------ | ---------------------------------------------------------------------------- |
-| `destination`   | URL            | **required** | Base URL; path from client is appended as‑is. Supports `*` wildcards in the host (e.g. `https://*.example.com`) when paired with an `X-AT-Destination` header containing the concrete upstream URL. |
+| `destination`   | URL            | **required** | Upstream HTTP, HTTPS, WS or WSS URL. The request path is appended. Supports `*` wildcards in the host (e.g. `https://*.example.com`) when paired with an `X-AT-Destination` header containing the concrete upstream URL. |
 | `outgoing_auth` | `[]PluginSpec` | `[]`         | Injects credential **before** forwarding.                         |
-| `incoming_auth` | `[]PluginSpec` | `[]`         | Zero or more validators that run **in order**; the first that succeeds wins. |
+| `incoming_auth` | `[]PluginSpec` | `[]`         | Every configured validator must succeed, in order. |
 | `in_rate_limit` | int            | `0`          | Max inbound requests per caller within the window. |
-| `out_rate_limit` | int           | `0`          | Max outbound requests per caller within the window. |
-| `rate_limit_window` | duration    | `1m`         | Rolling window length for rate limiting. |
+| `out_rate_limit` | int           | `0`          | Max outbound requests across the integration within the window. |
+| `rate_limit_window` | duration    | `1m`         | Window length or time to refill or drain a full bucket. |
 | `rate_limit_strategy` | string    | `fixed_window` | Rate limit algorithm (`fixed_window`, `token_bucket`, or `leaky_bucket`). |
 | `idle_conn_timeout` | duration    | `90s`        | How long idle connections stay pooled. |
 | `tls_handshake_timeout` | duration | `10s`        | Maximum time to wait for TLS handshakes. |

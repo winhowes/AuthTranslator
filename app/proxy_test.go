@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1387,5 +1388,80 @@ func TestProxyHandlerWildcardPreservesEncodedPath(t *testing.T) {
 	}
 	if !called {
 		t.Fatal("expected transport to be invoked")
+	}
+}
+
+// BenchmarkProxyHandler measures the proxy path without network or log I/O.
+// The matching rule and upstream response stay identical as the caller list grows.
+func BenchmarkProxyHandler(b *testing.B) {
+	old := logger
+	logger = slog.New(slog.DiscardHandler)
+	b.Cleanup(func() { logger = old })
+	for _, size := range []int{1, 1000, 10000} {
+		b.Run(fmt.Sprintf("callers=%d", size), func(b *testing.B) {
+			integ := &Integration{Name: "bench", Destination: "https://example.com/v1"}
+			if err := AddIntegration(integ); err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { DeleteIntegration(integ.Name) })
+			integ.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK, Request: r, Header: http.Header{},
+					Body: io.NopCloser(strings.NewReader("ok")), ContentLength: 2,
+				}, nil
+			})
+			callers := make([]CallerConfig, size)
+			for i := range callers {
+				callers[i] = CallerConfig{ID: strconv.Itoa(i), Rules: []CallRule{
+					{Path: "/items/*", Methods: map[string]RequestConstraint{"GET": {}}},
+				}}
+			}
+			callers[0].ID = "*"
+			if err := SetAllowlist(integ.Name, callers); err != nil {
+				b.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "http://bench/items/1", nil)
+			b.ReportAllocs()
+			for b.Loop() {
+				rec := httptest.NewRecorder()
+				proxyHandler(rec, request.Clone(request.Context()))
+				if rec.Code != http.StatusOK {
+					b.Fatalf("proxy status %d", rec.Code)
+				}
+			}
+		})
+	}
+}
+
+func TestProxyHeaderCleanupAndStableIntegrationLimit(t *testing.T) {
+	t.Setenv("STABLE_SERVICE", "service-secret")
+	i := &Integration{Name: "stable-route", Destination: "https://example.com", OutRateLimit: 1,
+		OutgoingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{"header": "Authorization", "secrets": []string{"env:STABLE_SERVICE"}}}},
+	}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "service-secret" || r.Header.Get("X-AT-Destination") != "" || r.Header.Get("X-AT-Int") != "" || r.Header.Get("X-Transient") != "" {
+			t.Error("unexpected hop-by-hop, routing, or credential header")
+		}
+		return &http.Response{Request: r, Header: http.Header{}, Body: http.NoBody, StatusCode: http.StatusNoContent}, nil
+	})
+	for _, tc := range []struct {
+		route string
+		want  int
+	}{{"Stable-Route", 204}, {"stable-route", 429}} {
+		r := httptest.NewRequest("GET", "https://proxy.example/", nil)
+		r.Header.Add("Connection", "keep-alive, Authorization")
+		r.Header.Add("Connection", "x-transient")
+		r.Header.Set("X-Transient", "caller")
+		r.Header.Set("X-AT-Int", tc.route)
+		r.Header.Set("X-AT-Destination", "https://unrelated.example")
+		w := httptest.NewRecorder()
+		proxyHandler(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("route %s got %d want %d", tc.route, w.Code, tc.want)
+		}
 	}
 }

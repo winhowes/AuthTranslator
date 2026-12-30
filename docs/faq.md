@@ -73,7 +73,7 @@ Update the value in your vault/provider **and** trigger a hot reload (SIGHUP or 
 
 ### 10 Does AuthTranslator support gRPC or WebSockets?
 
-Yes. Both protocols are proxied transparently so long as the upstream service speaks the same protocol. WebSocket upgrades and HTTP/2 gRPC calls work without extra configuration.
+Yes. Use HTTP/2 for gRPC. For WebSockets, use an HTTP/1.1 upgrade on an HTTP(S) integration or configure a dedicated [WebSocket destination](config-yaml.md#websockets). HTTP/2 and HTTP/3 extended CONNECT are unsupported.
 
 ---
 
