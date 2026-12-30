@@ -213,8 +213,8 @@ func TestTokenParseParamsMissingHeader(t *testing.T) {
 
 func TestTokenAuthenticateBadToken(t *testing.T) {
 	p := TokenAuth{}
-	t.Setenv("TOK", "good")
-	cfg, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:TOK"}, "header": "H"})
+	t.Setenv("EXPECTED_TOKEN", "good")
+	cfg, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:EXPECTED_TOKEN"}, "header": "H"})
 	r := &http.Request{Header: http.Header{"H": []string{"bad"}}}
 	if p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected auth to fail with wrong token")

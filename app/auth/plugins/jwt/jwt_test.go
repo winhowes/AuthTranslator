@@ -145,8 +145,8 @@ func TestJWTIdentifyNoSub(t *testing.T) {
 	tok := sigInput + "." + sig
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
-	t.Setenv("K", key)
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:K"}})
+	t.Setenv("JWT_SUBJECT_KEY", key)
+	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:JWT_SUBJECT_KEY"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,16 +368,16 @@ func TestJWTAuthAudienceIssuerMismatch(t *testing.T) {
 	tok := makeHS256ClaimsToken(key, claims)
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
-	t.Setenv("K", key)
-	cfgGood, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:K"}, "audience": "aud1", "issuer": "iss1"})
+	t.Setenv("JWT_CLAIMS_KEY", key)
+	cfgGood, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:JWT_CLAIMS_KEY"}, "audience": "aud1", "issuer": "iss1"})
 	if !p.Authenticate(context.Background(), r, cfgGood) {
 		t.Fatal("expected success")
 	}
-	cfgAud, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:K"}, "audience": "other"})
+	cfgAud, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:JWT_CLAIMS_KEY"}, "audience": "other"})
 	if p.Authenticate(context.Background(), r, cfgAud) {
 		t.Fatal("audience mismatch should fail")
 	}
-	cfgIss, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:K"}, "issuer": "other"})
+	cfgIss, _ := p.ParseParams(map[string]interface{}{"secrets": []string{"env:JWT_CLAIMS_KEY"}, "issuer": "other"})
 	if p.Authenticate(context.Background(), r, cfgIss) {
 		t.Fatal("issuer mismatch should fail")
 	}
@@ -422,9 +422,9 @@ func TestJWTAuthCustomHeaderPrefix(t *testing.T) {
 	tok := makeHS256ClaimsToken(key, claims)
 	r := &http.Request{Header: http.Header{"Authz": []string{"Token " + tok}}}
 	p := JWTAuth{}
-	t.Setenv("K", key)
+	t.Setenv("JWT_CUSTOM_HEADER_KEY", key)
 	cfg, err := p.ParseParams(map[string]interface{}{
-		"secrets": []string{"env:K"},
+		"secrets": []string{"env:JWT_CUSTOM_HEADER_KEY"},
 		"header":  "Authz",
 		"prefix":  "Token ",
 	})
@@ -443,8 +443,8 @@ func TestJWTAuthNoExpOrInvalidExp(t *testing.T) {
 	secrets.ClearCache()
 	key := "sec"
 	p := JWTAuth{}
-	t.Setenv("K", key)
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:K"}})
+	t.Setenv("JWT_EXP_KEY", key)
+	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:JWT_EXP_KEY"}})
 	if err != nil {
 		t.Fatal(err)
 	}

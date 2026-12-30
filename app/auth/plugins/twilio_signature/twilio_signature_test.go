@@ -165,8 +165,8 @@ func TestTwilioSignatureAuthFail(t *testing.T) {
 		"Content-Type":       []string{"application/x-www-form-urlencoded"},
 	}, Body: io.NopCloser(strings.NewReader(body))}
 	p := TwilioSignatureAuth{}
-	t.Setenv("TOK", "good")
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:TOK"}})
+	t.Setenv("TWILIO_EXPECTED_KEY", "good")
+	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:TWILIO_EXPECTED_KEY"}})
 	if err != nil {
 		t.Fatal(err)
 	}
