@@ -20,9 +20,9 @@ Unknown top‑level keys cause a validation error. A listed integration must inc
 ## 1  Caller ID keys
 
 * **Exact ID** `user-123`, `service-A`, `spiffe://tenant/worker`
-* **Wildcard** `"*"` – used when the incoming auth plugin did **not** return an ID. Handy for anonymous webhooks.
+* **Wildcard** `"*"` – used when there is no entry for the caller, including requests without an ID. If a named entry exists, only that entry can grant access.
 
-If no matching caller key exists – or a matched caller fails rule constraints – the proxy returns **403 Forbidden** and sets an `X-AT-Error-Reason` header describing the first mismatch. Every 4xx/5xx error from the proxy includes this header with a brief phrase explaining the reason.
+If the caller has no matching rule, the proxy returns **403 Forbidden**. `X-AT-Error-Reason` reports `no allowlist match` or `request constraints not met`. Rule paths and expected values stay out of the response.
 
 ---
 
@@ -84,24 +84,27 @@ rules:
           # body format is detected via Content-Type; other types do not satisfy this rule
 ```
 
-Allowed values are matched **exactly**; the proxy does not interpret regular expressions.
+Values are matched literally. Regular expressions are unsupported.
 
 Each key under `methods:` represents an HTTP method. Mapping a method to `{}`
 means the request is allowed for that verb as soon as the path matches. Add
 `query`, `headers`, or `body` constraints inside a method block to further limit
 which requests are permitted.
 
-> **Subset principle** *Every* field you specify must match the request; unspecified fields are ignored. This means your rule must be a **subset** of the incoming request.
+Every field you specify must match. You may omit unrelated fields from the rule.
 
-| Request part | Matching logic                                                                                      |
-| ------------ | --------------------------------------------------------------------------------------------------- |
-| Path         | Must match the pattern **entirely**. `*` matches one segment; `**` matches the rest.                 |
-| Method       | Case-insensitive string compare. Each method key contains its own constraints. |
-| Query params | In `methods.<HTTP_METHOD>.query`, each key maps to allowed value list. Extra params allowed. Values match exactly.
-| Headers      | In `methods.<HTTP_METHOD>.headers`, each key has required values; an empty list only checks for presence. Values match exactly.
-| Body         | `methods.<HTTP_METHOD>.body` must be a recursive subset of the request body (JSON or form). Arrays matched unordered. Detection relies on the `Content-Type` header; a missing, malformed or unsupported type fails the body constraint. Supported types are `application/json`, `application/*+json` and `application/x-www-form-urlencoded`.
+| Request part | Matching logic |
+| ------------ | -------------- |
+| Path | The whole pattern must match. `*` matches one segment and `**` matches zero or more. |
+| Method | Case-insensitive. Each method has its own constraints. |
+| Query, headers and form fields | For each named field, the request must contain exactly the specified values, including repeated occurrences, in any order. An empty list checks only presence. Header names are case-insensitive. `Host` refers to the inbound authority, including any port. |
+| JSON object | Each configured member must match recursively. Arrays use unordered subset matching. Duplicate object member names are rejected, including inside arrays. Numbers compare by decimal value and quoted IDs remain strings. |
 
-A rule like:
+For example, `query: {scope: [read]}` permits `?scope=read&limit=2` and rejects `?scope=read&scope=write`. To permit two alternatives, write separate rules. A malformed query fails a query constraint.
+
+For body checks, send exactly one `Content-Type` with `application/json`, `application/*+json` or `application/x-www-form-urlencoded`. Omit `Content-Encoding`. The only supported explicit charset is UTF-8. JSON must contain one object. Processing is limited to 128 nested levels, 100,000 JSON values and 256 characters per number with a decimal exponent between −1024 and 1024. For long identifiers use quoted strings in the policy and the request.
+
+For example, this rule
 
 ```yaml
   body:

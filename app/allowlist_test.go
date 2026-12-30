@@ -449,7 +449,7 @@ func TestConstraintFailureHeader(t *testing.T) {
 	}
 	if val := rr.Header().Get("X-AT-Error-Reason"); val == "" {
 		t.Fatal("missing X-AT-Error-Reason header")
-	} else if !strings.Contains(val, "missing header X-Need") {
+	} else if val != "request constraints not met" {
 		t.Fatalf("unexpected error header: %s", val)
 	}
 }
@@ -557,7 +557,7 @@ func TestMatchValueReasonNotOkBranches(t *testing.T) {
 
 func TestMatchFormReasonAndValidateRequestFailures(t *testing.T) {
 	vals := url.Values{"foo": {"bar"}}
-	if ok, reason := matchFormReason(vals, map[string]interface{}{"foo": "baz"}); ok {
+	if ok, reason := allowMode.matchFormReason(vals, map[string]interface{}{"foo": "baz"}); ok {
 		t.Fatalf("expected form value mismatch to fail, got reason: %s", reason)
 	}
 

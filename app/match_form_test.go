@@ -8,8 +8,8 @@ import (
 
 func TestMatchForm(t *testing.T) {
 	vals := url.Values{"a": {"1", "2"}, "b": {"x"}}
-	rule := map[string]interface{}{"a": []interface{}{"1"}, "b": "x"}
-	if !matchForm(vals, rule) {
+	rule := map[string]interface{}{"a": []interface{}{"2", "1"}, "b": "x"}
+	if ok, _ := allowMode.matchFormReason(vals, rule); !ok {
 		t.Fatal("expected match")
 	}
 }
@@ -17,7 +17,7 @@ func TestMatchForm(t *testing.T) {
 func TestMatchFormMissingKey(t *testing.T) {
 	vals := url.Values{"a": {"1"}}
 	rule := map[string]interface{}{"b": "x"}
-	if matchForm(vals, rule) {
+	if ok, _ := allowMode.matchFormReason(vals, rule); ok {
 		t.Fatal("expected missing key to fail")
 	}
 }
@@ -25,7 +25,7 @@ func TestMatchFormMissingKey(t *testing.T) {
 func TestMatchFormMissingValue(t *testing.T) {
 	vals := url.Values{"a": {"1"}}
 	rule := map[string]interface{}{"a": []interface{}{"1", "2"}}
-	if matchForm(vals, rule) {
+	if ok, _ := allowMode.matchFormReason(vals, rule); ok {
 		t.Fatal("expected missing value to fail")
 	}
 }
@@ -33,7 +33,7 @@ func TestMatchFormMissingValue(t *testing.T) {
 func TestMatchFormNonString(t *testing.T) {
 	vals := url.Values{"a": {"1"}}
 	rule := map[string]interface{}{"a": []interface{}{1}}
-	if matchForm(vals, rule) {
+	if ok, _ := allowMode.matchFormReason(vals, rule); ok {
 		t.Fatal("expected non-string to fail")
 	}
 }
@@ -41,11 +41,11 @@ func TestMatchFormNonString(t *testing.T) {
 func TestMatchFormStringValue(t *testing.T) {
 	vals := url.Values{"a": {"1"}}
 	rule := map[string]interface{}{"a": "1"}
-	if !matchForm(vals, rule) {
+	if ok, _ := allowMode.matchFormReason(vals, rule); !ok {
 		t.Fatal("expected string value match")
 	}
 	rule = map[string]interface{}{"a": "2"}
-	if matchForm(vals, rule) {
+	if ok, _ := allowMode.matchFormReason(vals, rule); ok {
 		t.Fatal("expected string value mismatch to fail")
 	}
 }
@@ -53,15 +53,15 @@ func TestMatchFormStringValue(t *testing.T) {
 func TestMatchFormInvalidType(t *testing.T) {
 	vals := url.Values{"a": {"1"}}
 	rule := map[string]interface{}{"a": 1}
-	if matchForm(vals, rule) {
+	if ok, _ := allowMode.matchFormReason(vals, rule); ok {
 		t.Fatal("expected invalid type to fail")
 	}
 }
 
 func TestMatchQuerySuccess(t *testing.T) {
 	vals := url.Values{"a": {"1", "2"}, "b": {"x"}}
-	rule := map[string][]string{"a": {"1"}, "b": {"x"}}
-	if !matchQuery(vals, rule) {
+	rule := map[string][]string{"a": {"2", "1"}, "b": {"x"}}
+	if ok, _ := allowMode.matchQuery(vals, rule); !ok {
 		t.Fatal("expected match")
 	}
 }
@@ -69,7 +69,7 @@ func TestMatchQuerySuccess(t *testing.T) {
 func TestMatchQueryMissingKey(t *testing.T) {
 	vals := url.Values{"a": {"1"}}
 	rule := map[string][]string{"a": {"1"}, "b": {"2"}}
-	if matchQuery(vals, rule) {
+	if ok, _ := allowMode.matchQuery(vals, rule); ok {
 		t.Fatal("expected missing key to fail")
 	}
 }
@@ -77,7 +77,7 @@ func TestMatchQueryMissingKey(t *testing.T) {
 func TestMatchQueryMissingValue(t *testing.T) {
 	vals := url.Values{"a": {"1"}, "b": {"x"}}
 	rule := map[string][]string{"a": {"1", "2"}}
-	if matchQuery(vals, rule) {
+	if ok, _ := allowMode.matchQuery(vals, rule); ok {
 		t.Fatal("expected missing value to fail")
 	}
 }
@@ -135,23 +135,33 @@ func TestMatchValueNested(t *testing.T) {
 func TestMatchFormReasonVariants(t *testing.T) {
 	vals := url.Values{"a": {"1"}}
 
-	if ok, reason := matchFormReason(vals, map[string]interface{}{"a": "1"}); !ok || reason != "" {
+	if ok, reason := allowMode.matchFormReason(vals, map[string]interface{}{"a": "1"}); !ok || reason != "" {
 		t.Fatalf("expected success, got %v %q", ok, reason)
 	}
 
-	if ok, reason := matchFormReason(vals, map[string]interface{}{"b": "2"}); ok || !strings.Contains(reason, "missing form field b") {
+	if ok, reason := allowMode.matchFormReason(vals, map[string]interface{}{"b": "2"}); ok || !strings.Contains(reason, "missing form field b") {
 		t.Fatalf("missing field: %v %q", ok, reason)
 	}
 
-	if ok, reason := matchFormReason(vals, map[string]interface{}{"a": []interface{}{"1", "2"}}); ok || !strings.Contains(reason, "form field a=2 not found") {
+	if ok, reason := allowMode.matchFormReason(vals, map[string]interface{}{"a": []interface{}{"1", "2"}}); ok || !strings.Contains(reason, "form field a value mismatch") {
 		t.Fatalf("missing value: %v %q", ok, reason)
 	}
 
-	if ok, reason := matchFormReason(vals, map[string]interface{}{"a": []interface{}{"1", 2}}); ok || reason != "invalid rule" {
+	if ok, reason := allowMode.matchFormReason(vals, map[string]interface{}{"a": []interface{}{"1", 2}}); ok || reason != "invalid rule" {
 		t.Fatalf("bad slice element: %v %q", ok, reason)
 	}
 
-	if ok, reason := matchFormReason(vals, map[string]interface{}{"a": 1}); ok || reason != "invalid rule" {
+	if ok, reason := allowMode.matchFormReason(vals, map[string]interface{}{"a": 1}); ok || reason != "invalid rule" {
 		t.Fatalf("bad type: %v %q", ok, reason)
+	}
+}
+
+func TestDenylistFormJSONOnlyPredicate(t *testing.T) {
+	rule := map[string]any{"attributes": map[string]any{"active": true}, "env": "dev"}
+	for _, env := range []string{"dev", "prod"} {
+		fields := url.Values{"attributes": {"a"}, "env": {env}}
+		if ok, _ := denyMode.matchFormReason(fields, rule); ok != (env == "dev") {
+			t.Fatalf("incorrect check for %q", env)
+		}
 	}
 }

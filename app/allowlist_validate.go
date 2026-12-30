@@ -2,9 +2,13 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 
+	"golang.org/x/net/http/httpguts"
+
+	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
 )
 
@@ -45,36 +49,13 @@ func validateAllowlistEntry(name string, callers []CallerConfig) error {
 		if c.Rules == nil && len(c.Capabilities) == 0 {
 			return fmt.Errorf("caller %q has no rules or capabilities", id)
 		}
-		ruleSeen := make(map[string]map[string][]RequestConstraint)
 		for _, cap := range c.Capabilities {
 			if err := validateCapability(name, cap); err != nil {
 				return err
 			}
 		}
-		for ri, r := range c.Rules {
-			if strings.TrimSpace(r.Path) == "" {
-				return fmt.Errorf("caller %q rule %d missing path", id, ri)
-			}
-			if len(r.Methods) == 0 {
-				return fmt.Errorf("caller %q rule %d has no methods", id, ri)
-			}
-			normPath := strings.Join(splitPath(r.Path), "/")
-			if ruleSeen[normPath] == nil {
-				ruleSeen[normPath] = make(map[string][]RequestConstraint)
-			}
-			methods := make(map[string]bool, len(r.Methods))
-			for m, cons := range r.Methods {
-				trimmed := strings.TrimSpace(m)
-				if trimmed == "" {
-					return fmt.Errorf("caller %q rule %d invalid method %q", id, ri, m)
-				}
-				upper := strings.ToUpper(trimmed)
-				if methods[upper] || hasMatchingConstraint(ruleSeen[normPath][upper], cons) {
-					return fmt.Errorf("duplicate rule for caller %q path %q method %s", id, r.Path, upper)
-				}
-				methods[upper] = true
-				ruleSeen[normPath][upper] = append(ruleSeen[normPath][upper], cons)
-			}
+		if err := validatePolicyRules(id, c.Rules); err != nil {
+			return err
 		}
 	}
 	copyCallers := copyAllowlistCallers(callers)
@@ -144,4 +125,58 @@ func hasMatchingConstraint(existing []RequestConstraint, cons RequestConstraint)
 		}
 	}
 	return false
+}
+
+// Apply the same syntax checks to both policy files before replacing active rules.
+func validatePolicyRules(id string, rules []CallRule) error {
+	if id != "*" && !authplugins.ValidCallerID(id) {
+		return fmt.Errorf("invalid caller ID")
+	}
+	ruleSeen := make(map[string]map[string][]RequestConstraint)
+	for ri, r := range rules {
+		if strings.TrimSpace(r.Path) == "" {
+			return fmt.Errorf("caller %q rule %d missing path", id, ri)
+		}
+		if len(r.Methods) == 0 {
+			return fmt.Errorf("caller %q rule %d has no methods", id, ri)
+		}
+		normPath := strings.Join(splitPath(r.Path), "/")
+		if ruleSeen[normPath] == nil {
+			ruleSeen[normPath] = make(map[string][]RequestConstraint)
+		}
+		methods := make(map[string]bool, len(r.Methods))
+		for m, cons := range r.Methods {
+			trimmed := strings.TrimSpace(m)
+			if !httpguts.ValidHeaderFieldName(trimmed) {
+				return fmt.Errorf("caller %q rule %d invalid method %q", id, ri, m)
+			}
+			if err := validatePolicyHeaders(cons.Headers); err != nil {
+				return fmt.Errorf("caller %q rule %d: %w", id, ri, err)
+			}
+			upper := strings.ToUpper(trimmed)
+			if methods[upper] || hasMatchingConstraint(ruleSeen[normPath][upper], cons) {
+				return fmt.Errorf("duplicate rule for caller %q path %q method %s", id, r.Path, upper)
+			}
+			methods[upper] = true
+			ruleSeen[normPath][upper] = append(ruleSeen[normPath][upper], cons)
+		}
+	}
+	return nil
+}
+
+func validatePolicyHeaders(headers map[string][]string) error {
+	seen := make(map[string]bool, len(headers))
+	for name, values := range headers {
+		key := http.CanonicalHeaderKey(name)
+		if !httpguts.ValidHeaderFieldName(name) || seen[key] {
+			return fmt.Errorf("invalid or duplicate policy header")
+		}
+		seen[key] = true
+		for _, v := range values {
+			if !httpguts.ValidHeaderFieldValue(v) {
+				return fmt.Errorf("invalid policy header value")
+			}
+		}
+	}
+	return nil
 }

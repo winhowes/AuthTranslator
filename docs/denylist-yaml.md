@@ -6,8 +6,7 @@ The **denylist** answers another narrow question:
 
 It lives beside `config.yaml` and `allowlist.yaml`, is hot‑reloaded, and is entirely optional. In day‑to‑day operation you should
 prefer shaping access through the [allowlist](allowlist-yaml.md); the denylist is best reserved for defensive blocks (for
-example, temporarily disabling tool calls in the OpenAI Responses API or blocking a channel in Slack that should never be posted to). Both files can be used in tandem: a
-request must first be permitted by the allowlist and then **avoid matching** any deny rules.
+example, temporarily disabling tool calls in the OpenAI Responses API or blocking a channel in Slack that should never be posted to). When using both files, the request must pass both checks.
 
 ---
 
@@ -33,7 +32,7 @@ Each entry targets a single integration and enumerates the callers or wildcard b
 * `callers` – required list. Each caller item may omit `id`, which is treated as the wildcard `"*"` entry.
 * `rules` – required list per caller. Every rule needs a `path` and at least one HTTP verb under `methods`.
 
-Duplicate caller IDs—or duplicate `path`/`method` combinations for a caller—fail validation at load time.
+Duplicate caller IDs and identical rules fail validation. To express alternatives for one path and method, use separate rules with different constraints under the same caller.
 
 ---
 
@@ -51,32 +50,17 @@ present).
 
 ## 3  Matching semantics
 
-Denylist rules reuse the same `RequestConstraint` syntax as granular allowlist rules, but their evaluation is intentionally
-strict:
+Use the [same request constraints as the allowlist](allowlist-yaml.md). The proxy matches the whole path and method first, then checks headers, query parameters and body fields in that order.
 
-* **Path and method must match first.** Paths are anchored and support `*` (single segment) and `**` (remainder) wildcards.
-* **Every listed constraint must be present.** Headers, query parameters, and body fragments are all ANDed together. If a rule
-  references both a query parameter and a header, for example, **both must be present with one of the listed values** for the rule to fire.
-* **Value comparisons are exact string matches.** There is no regex or partial matching.
-* **Bodies require a supported content type.** JSON and form bodies are parsed; other types skip matching and the rule will not
-  apply.
-
-> **Need an OR?** Create multiple rules (or duplicate caller entries) that each express one alternative. The proxy only blocks a
-> request when a *single* rule’s entire constraint set matches the request. This makes it safe to layer narrow kill-switches
-> without accidentally catching unrelated traffic.
+* Every configured field and value must be present. Extra values never cancel a block. For example, a rule for `scope: [write]` blocks both `?scope=write` and `?scope=read&scope=write`.
+* If the proxy reaches a query or body constraint and cannot evaluate it, the request is blocked. This includes malformed queries or forms, ambiguous content types, unsupported encodings, unreadable or oversized bodies, and invalid JSON.
+* For URL-encoded forms, configure string values. When a field uses a JSON-only predicate such as a nested object, the corresponding form field counts as a match if present. Other constraints in the rule must still match.
 
 ---
 
 ## 4  Working alongside the allowlist
 
-While the denylist can stand alone, using both files together gives the best control:
-
-1. The request must appear on the allowlist for the caller.
-2. The proxy evaluates the denylist for that integration and caller. If any rule matches, the proxy responds with **403 Forbidden**
-   and sets `X-AT-Error-Reason` to the matching rule path.
-
-Use the allowlist to declare the **intended** access surface, and keep the denylist as a precise safety net for exceptional cases
-or incident response.
+The proxy checks deny rules first. A block returns **403 Forbidden** and `X-AT-Error-Reason: denylist matched`. If no deny rule blocks the request, any configured allowlist must still grant access.
 
 ---
 

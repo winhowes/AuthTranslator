@@ -1269,10 +1269,10 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	if blocked, reason := check.denied(cfg.deny, callerID); blocked {
 		logger.Warn("request denied by denylist", "integration", integ.Name, "caller_id", callerID, "reason", reason)
 		metrics.IncInternalResponse(integ.Name, http.StatusForbidden, internalReasonDenylistMatch)
-		w.Header().Set("X-AT-Error-Reason", reason)
+		w.Header().Set("X-AT-Error-Reason", "denylist matched")
 		w.Header().Set("X-AT-Upstream-Error", "false")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.Error(w, fmt.Sprintf("Forbidden: %s", reason), http.StatusForbidden)
+		http.Error(w, "Forbidden: denylist matched", http.StatusForbidden)
 		return
 	}
 
@@ -1287,6 +1287,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 			} else {
 				logger.Warn("request failed constraints", "integration", integ.Name, "caller_id", callerID, "reason", reason)
 				metrics.IncInternalResponse(integ.Name, http.StatusForbidden, internalReasonConstraintFailure)
+				reason = "request constraints not met"
 			}
 			w.Header().Set("X-AT-Error-Reason", reason)
 			w.Header().Set("X-AT-Upstream-Error", "false")
