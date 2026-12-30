@@ -102,8 +102,8 @@ func TestValidateRequestBodyMismatch(t *testing.T) {
 func TestValidateRequestUnknownContentType(t *testing.T) {
 	r := newRequest(http.MethodPost, "http://x", "text/plain", []byte("ignored"))
 	cons := RequestConstraint{Body: map[string]interface{}{"foo": "bar"}}
-	if !validateRequest(r, cons) {
-		t.Fatal("expected body check skipped on unknown content type")
+	if validateRequest(r, cons) {
+		t.Fatal("unsupported content type must not satisfy a body constraint")
 	}
 }
 
@@ -161,6 +161,7 @@ func TestMatchSegmentsEdgeCases(t *testing.T) {
 		{[]string{"**"}, []string{}, true},
 		{[]string{"**"}, []string{"a"}, true},
 		{[]string{"**", "b"}, []string{"a", "b"}, true},
+		{[]string{"**", "b"}, []string{"**", "nested", "b"}, true},
 		{[]string{"*", "b"}, []string{"a", "b"}, true},
 		{[]string{"a", "b"}, []string{"a"}, false},
 		{[]string{"**", "**", "b"}, []string{"a", "b"}, true},

@@ -252,7 +252,7 @@ func WriteProm(w http.ResponseWriter) {
 	})
 
 	mu.RLock()
-	ps := append([]Plugin(nil), plugins...)
+	ps := plugins
 	mu.RUnlock()
 	for _, p := range ps {
 		p.WriteProm(w)

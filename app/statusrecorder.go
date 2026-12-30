@@ -17,7 +17,12 @@ type statusRecorder struct {
 // ensure interfaces are forwarded when supported by the underlying writer
 func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if h, ok := r.ResponseWriter.(http.Hijacker); ok {
-		return h.Hijack()
+		conn, rw, err := h.Hijack()
+		// ReverseProxy writes 101 directly on the hijacked connection.
+		if err == nil {
+			r.status = http.StatusSwitchingProtocols
+		}
+		return conn, rw, err
 	}
 	return nil, nil, fmt.Errorf("hijacker not supported")
 }

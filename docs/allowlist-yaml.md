@@ -81,7 +81,7 @@ rules:
           X-Custom-Trace: [abc123]
         body:                              # optional JSON or form filters
           text: "Hello world"              # matched recursively
-          # body format is detected via Content-Type; other types skip matching
+          # body format is detected via Content-Type; other types do not satisfy this rule
 ```
 
 Allowed values are matched **exactly**; the proxy does not interpret regular expressions.
@@ -99,7 +99,7 @@ which requests are permitted.
 | Method       | Case-insensitive string compare. Each method key contains its own constraints. |
 | Query params | In `methods.<HTTP_METHOD>.query`, each key maps to allowed value list. Extra params allowed. Values match exactly.
 | Headers      | In `methods.<HTTP_METHOD>.headers`, each key has required values; an empty list only checks for presence. Values match exactly.
-| Body         | `methods.<HTTP_METHOD>.body` must be a recursive subset of the request body (JSON or form). Arrays matched unordered. Detection relies on the `Content-Type` header; if it's neither JSON nor form, body checks are skipped.
+| Body         | `methods.<HTTP_METHOD>.body` must be a recursive subset of the request body (JSON or form). Arrays matched unordered. Detection relies on the `Content-Type` header; a missing, malformed or unsupported type fails the body constraint. Supported types are `application/json`, `application/*+json` and `application/x-www-form-urlencoded`.
 
 A rule like:
 

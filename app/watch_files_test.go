@@ -13,7 +13,7 @@ import (
 )
 
 func TestWatchFiles(t *testing.T) {
-	tmp, err := os.CreateTemp("", "watch*.yaml")
+	tmp, err := os.CreateTemp(t.TempDir(), "watch*.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestWatchFiles(t *testing.T) {
 }
 
 func TestWatchFilesRename(t *testing.T) {
-	tmp, err := os.CreateTemp("", "watch*.yaml")
+	tmp, err := os.CreateTemp(t.TempDir(), "watch*.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestWatchFilesReturnsWhenErrorsClosed(t *testing.T) {
 }
 
 func TestWatchFilesIgnoresIrrelevantEvents(t *testing.T) {
-	mw := &mockWatcher{events: make(chan fsnotify.Event, 2), errors: make(chan error)}
+	mw := &mockWatcher{events: make(chan fsnotify.Event, 3), errors: make(chan error)}
 	old := newWatcher
 	newWatcher = func() (fileWatcher, error) { return mw, nil }
 	defer func() { newWatcher = old }()
@@ -285,6 +285,7 @@ func TestWatchFilesIgnoresIrrelevantEvents(t *testing.T) {
 	go func() { watchFiles(ctx, []string{name}, ch); close(done) }()
 
 	mw.events <- fsnotify.Event{Name: filepath.Join(t.TempDir(), "other.yaml"), Op: fsnotify.Write}
+	mw.events <- fsnotify.Event{Name: filepath.Join(dir, "unrelated.log"), Op: fsnotify.Write}
 	mw.events <- fsnotify.Event{Name: name, Op: 0}
 
 	select {
@@ -419,7 +420,7 @@ func TestWatchDebouncer(t *testing.T) {
 	d.stop()
 }
 
-func TestWatchEventInDirs(t *testing.T) {
+func TestWatchEventMatches(t *testing.T) {
 	absDir := t.TempDir()
 	absName := filepath.Join(absDir, "config.yaml")
 	relDir := "relative-watch-dir"
@@ -430,8 +431,8 @@ func TestWatchEventInDirs(t *testing.T) {
 	}
 
 	watched := map[string]struct{}{
-		absDir:    {},
-		absRelDir: {},
+		absName:                                 {},
+		filepath.Join(absRelDir, "config.yaml"): {},
 	}
 
 	tests := []struct {
@@ -463,8 +464,8 @@ func TestWatchEventInDirs(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := watchEventInDirs(tc.ev, watched); got != tc.want {
-				t.Fatalf("watchEventInDirs() = %v, want %v", got, tc.want)
+			if got := watchEventMatches(tc.ev, watched); got != tc.want {
+				t.Fatalf("watchEventMatches() = %v, want %v", got, tc.want)
 			}
 		})
 	}

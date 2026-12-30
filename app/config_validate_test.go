@@ -152,3 +152,20 @@ func TestValidateConfigRejectsInvalidWildcardDestinations(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigDestinationProtocols(t *testing.T) {
+	for _, tc := range []struct {
+		url   string
+		valid bool
+	}{
+		{"ws://service:3000/feed", true}, {"wss://*.example.com/v1", true},
+		{"file:///tmp/no", false}, {"ftp://example.com", false}, {"wss://:443", false},
+		{"ws://user:pass@example.com", false}, {"wss://example.com/#fragment", false},
+	} {
+		i := Integration{Name: "test", Destination: tc.url}
+		c := Config{Integrations: []Integration{i}}
+		if (validateConfig(&c) == nil) != tc.valid || (prepareIntegration(&i) == nil) != tc.valid {
+			t.Errorf("unexpected validation result for %s", tc.url)
+		}
+	}
+}

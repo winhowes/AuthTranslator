@@ -36,3 +36,28 @@ Need to fan out to many subdomains? Use a `destination` with a wildcard host suc
 Both incoming and outgoing plugin configs accept a list of `secrets:`. Incoming plugins try each secret until one matches, ignoring errors so callers aren’t blocked by a bad entry. Outgoing plugins pick one secret at random for every request, spreading traffic evenly across all configured secrets.
 
 This allows for seamless rotation during credential changes and can help distribute load when upstream services rate-limit by token.
+
+## WebSockets
+
+Use `ws://` or `wss://` for an integration that accepts only WebSocket handshakes. HTTP and HTTPS destinations also accept upgrades alongside ordinary requests. Use `wss://` for encrypted upstream traffic and configure TLS on the listener or ingress separately. Destinations require a hostname and cannot include user info or fragments.
+
+```yaml
+integrations:
+  - name: events
+    destination: wss://events.example.com/v1
+    incoming_auth:
+      - type: token
+        params:
+          header: X-Client
+          secrets: [env:EVENTS_CALLER]
+    outgoing_auth:
+      - type: token
+        params:
+          header: Authorization
+          prefix: "Bearer "
+          secrets: [env:EVENTS_SERVICE]
+```
+
+Connect to the proxy with HTTP/1.1 and use the integration name as the host or set `X-AT-Int: events`. For a wildcard host, supply the same scheme in `X-AT-Destination` as in the configuration. The proxy joins the configured base path and query with the requested path and query.
+
+Incoming auth, rate limits, deny and allow rules, and outgoing auth apply to the opening GET. A successful 101 switches to a bidirectional stream. The proxy preserves the origin and subprotocol negotiation and does not inspect individual frames or reauthenticate open connections. For browser clients, enforce allowed origins with a GET header constraint and choose a credential the client can present. Browsers cannot set arbitrary WebSocket request headers. HTTP/2 and HTTP/3 extended CONNECT are unsupported.

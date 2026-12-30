@@ -144,16 +144,13 @@ func TestValidateRequestReasonFailures(t *testing.T) {
 
 func TestValidateRequestUnsupportedContentType(t *testing.T) {
 	cons := RequestConstraint{Body: map[string]interface{}{"a": "b"}}
-	r := buildReq(http.MethodPost, "http://x", "text/plain", []byte("ignored"))
-	if !validateRequest(r, cons) {
-		t.Fatal("expected success for unsupported content type")
-	}
-	if ok, reason := validateRequestReason(r, cons); !ok || reason != "" {
-		t.Fatalf("expected empty reason on success, got %v %q", ok, reason)
-	}
-
-	r = buildReq(http.MethodPost, "http://x", "", []byte("ignored"))
-	if !validateRequest(r, cons) {
-		t.Fatal("expected success with no content type")
+	for _, contentType := range []string{"", "text/plain", "text/plain; note=application/json", "application/json-bogus"} {
+		r := buildReq(http.MethodPost, "http://x", contentType, []byte("ignored"))
+		if ok, reason := validateRequestReason(r, cons); ok || reason == "" {
+			t.Fatalf("content type %q unexpectedly satisfied body constraint: %v %q", contentType, ok, reason)
+		}
+		if !validateRequest(r, RequestConstraint{}) {
+			t.Fatalf("content type %q should still work without a body constraint", contentType)
+		}
 	}
 }

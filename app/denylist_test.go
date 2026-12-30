@@ -348,7 +348,7 @@ func TestConstraintMatchesRequestJSON(t *testing.T) {
 		"foo":  map[string]interface{}{"bar": "baz"},
 		"tags": []interface{}{"a"},
 	}}
-	if !constraintMatchesRequest(req, cons) {
+	if !validateRequest(req, cons) {
 		t.Fatal("expected JSON body to match constraint")
 	}
 }
@@ -360,7 +360,7 @@ func TestConstraintMatchesRequestJSONContentTypeCaseInsensitive(t *testing.T) {
 	cons := RequestConstraint{Body: map[string]interface{}{
 		"foo": "bar",
 	}}
-	if !constraintMatchesRequest(req, cons) {
+	if !validateRequest(req, cons) {
 		t.Fatal("expected JSON body to match constraint regardless of content type case")
 	}
 }
@@ -373,7 +373,7 @@ func TestConstraintMatchesRequestForm(t *testing.T) {
 		"a": []interface{}{"1"},
 		"b": "x",
 	}}
-	if !constraintMatchesRequest(req, cons) {
+	if !validateRequest(req, cons) {
 		t.Fatal("expected form body to match constraint")
 	}
 }
@@ -385,7 +385,7 @@ func TestConstraintMatchesRequestFormContentTypeCaseInsensitive(t *testing.T) {
 	cons := RequestConstraint{Body: map[string]interface{}{
 		"foo": "bar",
 	}}
-	if !constraintMatchesRequest(req, cons) {
+	if !validateRequest(req, cons) {
 		t.Fatal("expected form body to match constraint regardless of content type case")
 	}
 }
@@ -394,7 +394,7 @@ func TestConstraintMatchesRequestUnsupportedBody(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://plain/path", strings.NewReader("test"))
 	req.Header.Set("Content-Type", "text/plain")
 	cons := RequestConstraint{Body: map[string]interface{}{"plain": "text"}}
-	if constraintMatchesRequest(req, cons) {
+	if validateRequest(req, cons) {
 		t.Fatal("expected unsupported content type not to match")
 	}
 }
@@ -408,7 +408,7 @@ func TestConstraintMatchesRequestBodyReadError(t *testing.T) {
 	authplugins.MaxBodySize = 1
 	defer func() { authplugins.MaxBodySize = oldMax }()
 
-	if constraintMatchesRequest(req, cons) {
+	if validateRequest(req, cons) {
 		t.Fatal("expected body read error to prevent match")
 	}
 }
@@ -417,7 +417,7 @@ func TestConstraintMatchesRequestHeaderCaseInsensitive(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "http://headers/path", nil)
 	req.Header.Set("X-Token", "abc123")
 	cons := RequestConstraint{Headers: map[string][]string{"x-token": {"abc123"}}}
-	if !constraintMatchesRequest(req, cons) {
+	if !validateRequest(req, cons) {
 		t.Fatal("expected header constraint to be case insensitive")
 	}
 }
@@ -426,7 +426,7 @@ func TestConstraintMatchesRequestHeaderValueMissing(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "http://headers/path", nil)
 	req.Header.Set("X-Token", "abc123")
 	cons := RequestConstraint{Headers: map[string][]string{"X-Token": {"missing"}}}
-	if constraintMatchesRequest(req, cons) {
+	if validateRequest(req, cons) {
 		t.Fatal("expected constraint match to fail when header value is not present")
 	}
 }
@@ -467,7 +467,7 @@ func TestMatchDenylistRulesMethodMissing(t *testing.T) {
 		{Path: "/match", Segments: splitPath("/match"), Methods: map[string]RequestConstraint{"POST": {}}},
 	}
 
-	matched, path := matchDenylistRules(req, rules, splitPath(req.URL.Path), strings.ToUpper(req.Method))
+	matched, path := (&requestCheck{r: req}).matchDenylistRules(rules, splitPath(req.URL.Path), strings.ToUpper(req.Method))
 	if !matched || path != "/match" {
 		t.Fatalf("expected later rule to match, got matched=%v path=%q", matched, path)
 	}
@@ -476,7 +476,7 @@ func TestMatchDenylistRulesMethodMissing(t *testing.T) {
 func TestConstraintMatchesRequestQueryMissingValue(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "http://query.test/path?foo=bar", nil)
 	cons := RequestConstraint{Query: map[string][]string{"foo": {"baz"}}}
-	if constraintMatchesRequest(req, cons) {
+	if validateRequest(req, cons) {
 		t.Fatal("expected constraint match to fail when query value not found")
 	}
 }
@@ -484,7 +484,7 @@ func TestConstraintMatchesRequestQueryMissingValue(t *testing.T) {
 func TestConstraintMatchesRequestQueryMissingKey(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "http://query.test/path?foo=bar", nil)
 	cons := RequestConstraint{Query: map[string][]string{"missing": {"bar"}}}
-	if constraintMatchesRequest(req, cons) {
+	if validateRequest(req, cons) {
 		t.Fatal("expected constraint match to fail when query key missing")
 	}
 }
@@ -493,7 +493,7 @@ func TestConstraintMatchesRequestJSONUnmarshalError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://json/error", strings.NewReader("{"))
 	req.Header.Set("Content-Type", "application/json")
 	cons := RequestConstraint{Body: map[string]interface{}{"foo": "bar"}}
-	if constraintMatchesRequest(req, cons) {
+	if validateRequest(req, cons) {
 		t.Fatal("expected JSON unmarshal error to fail constraint match")
 	}
 }
@@ -502,7 +502,7 @@ func TestConstraintMatchesRequestFormParseError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://form/error", strings.NewReader("bad%%encoding"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	cons := RequestConstraint{Body: map[string]interface{}{"foo": "bar"}}
-	if constraintMatchesRequest(req, cons) {
+	if validateRequest(req, cons) {
 		t.Fatal("expected form parse error to fail constraint match")
 	}
 }

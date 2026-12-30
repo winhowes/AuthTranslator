@@ -1,4 +1,4 @@
-.PHONY: fmt vet lint test tidy docker precommit ci
+.PHONY: fmt vet lint test tidy docker precommit ci coverage check-coverage
 
 GOFILES := $(shell find . -name '*.go' -not -path './.git/*')
 
@@ -27,4 +27,13 @@ docker:
 precommit: fmt vet lint
 
 ci: precommit tidy
+	$(MAKE) coverage
+
+coverage:
 	go test -coverprofile=coverage.out ./...
+	$(MAKE) check-coverage
+
+# Check every block. The rounded percentage can hide individual misses.
+check-coverage:
+	@awk 'NR > 1 { total += $$2; if ($$2 > 0 && $$3 == 0) { print "Uncovered", $$1; missed += $$2 } } \
+		END { printf "%d of %d statements covered\n", total - missed, total; exit (total == 0 || missed != 0) }' coverage.out

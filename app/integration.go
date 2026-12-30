@@ -23,6 +23,16 @@ import (
 
 var parseURL = url.Parse
 
+// ReverseProxy otherwise allocates a fresh 32 KiB copy buffer per response.
+const proxyBufferSize = 32 << 10
+
+type proxyBufferPool struct{ sync.Pool }
+
+var responseBuffers = &proxyBufferPool{sync.Pool{New: func() any { return new([proxyBufferSize]byte) }}}
+
+func (p *proxyBufferPool) Get() []byte  { return p.Pool.Get().(*[proxyBufferSize]byte)[:] }
+func (p *proxyBufferPool) Put(b []byte) { p.Pool.Put((*[proxyBufferSize]byte)(b)) }
+
 // paramRules is the interface every auth-plugin already satisfies.
 type paramRules interface {
 	RequiredParams() []string
@@ -156,6 +166,7 @@ type Integration struct {
 
 	destinationURL *url.URL               `json:"-" yaml:"-"`
 	proxy          *httputil.ReverseProxy `json:"-" yaml:"-"`
+	webSocketProxy *httputil.ReverseProxy
 
 	requiresDestinationHeader bool
 	wildcardHostPattern       string
@@ -180,6 +191,9 @@ func prepareIntegration(i *Integration) error {
 	if err != nil {
 		return fmt.Errorf("invalid destination URL: %w", err)
 	}
+	if !validDestination(u) {
+		return errors.New("invalid destination URL: expected http, https, ws or wss with a hostname and no user info or fragment")
+	}
 	i.destinationURL = u
 
 	hostPattern := u.Hostname()
@@ -190,9 +204,6 @@ func prepareIntegration(i *Integration) error {
 			if pos := strings.LastIndex(u.Host, ":"); pos >= 0 {
 				port = u.Host[pos+1:]
 			}
-		}
-		if u.User != nil {
-			return fmt.Errorf("invalid destination URL: wildcard destinations cannot include user info")
 		}
 		if strings.Contains(u.Scheme, "*") || strings.Contains(u.Path, "*") || strings.Contains(u.RawQuery, "*") || strings.Contains(u.Fragment, "*") {
 			return fmt.Errorf("invalid destination URL: wildcard destinations must not include * outside the host")
@@ -211,7 +222,10 @@ func prepareIntegration(i *Integration) error {
 		i.wildcardHostPattern = ""
 	}
 
-	i.proxy = httputil.NewSingleHostReverseProxy(u)
+	target := *u
+	target.Scheme = transportScheme(target.Scheme)
+	i.proxy = httputil.NewSingleHostReverseProxy(&target)
+	i.proxy.BufferPool = responseBuffers
 	oldDirector := i.proxy.Director
 	i.proxy.Director = func(req *http.Request) {
 		if resolvedDestinationApplied(req.Context()) {
@@ -232,7 +246,7 @@ func prepareIntegration(i *Integration) error {
 		}
 		caller := metrics.Caller(resp.Request.Context())
 		metrics.OnResponse(i.Name, caller, resp.Request, resp)
-		if resp.StatusCode < http.StatusOK || resp.StatusCode >= 300 {
+		if resp.StatusCode != http.StatusSwitchingProtocols && (resp.StatusCode < http.StatusOK || resp.StatusCode >= 300) {
 			resp.Header.Set("X-AT-Upstream-Error", "true")
 		}
 		metrics.RecordResponseProcessingDuration(i.Name, time.Since(start))
@@ -352,9 +366,26 @@ func prepareIntegration(i *Integration) error {
 	}
 
 	i.proxy.Transport = tr
-
+	i.webSocketProxy = nil
+	if target.Scheme == "https" {
+		i.webSocketProxy = newWebSocketProxy(i.proxy, tr)
+	}
 	return nil
 }
+
+// stop releases idle resources without interrupting in-flight tunnels.
+func (i *Integration) stop() {
+	i.inLimiter.Stop()
+	i.outLimiter.Stop()
+	for _, p := range []*httputil.ReverseProxy{i.proxy, i.webSocketProxy} {
+		if p != nil {
+			if tr, ok := p.Transport.(interface{ CloseIdleConnections() }); ok {
+				tr.CloseIdleConnections()
+			}
+		}
+	}
+}
+
 func (i *Integration) resolveRequestDestination(r *http.Request) (*url.URL, error) {
 	if !i.requiresDestinationHeader {
 		return i.destinationURL, nil
@@ -447,7 +478,7 @@ func applyResolvedDestination(req *http.Request, dest *url.URL) {
 	path, rawPath := joinProxyPath(dest, req)
 	targetQuery := dest.RawQuery
 
-	req.URL.Scheme = dest.Scheme
+	req.URL.Scheme = transportScheme(dest.Scheme)
 	req.URL.Host = dest.Host
 	req.Host = dest.Host
 	req.URL.Path = path
@@ -562,6 +593,31 @@ func AddIntegration(i *Integration) error {
 	return nil
 }
 
+// requestConfig captures one generation of routing and authorization state.
+// Writers replace whole caller maps. No locks are held during authentication,
+// body reads, or the lifetime of a WebSocket connection.
+type requestConfig struct {
+	integration *Integration
+	allow       map[string]CallerConfig
+	deny        map[string][]CallRule
+}
+
+func configForRequest(name string) requestConfig {
+	name = strings.ToLower(name)
+	integrations.RLock()
+	defer integrations.RUnlock()
+	cfg := requestConfig{integration: integrations.m[name]}
+	if cfg.integration != nil {
+		allowlists.RLock()
+		cfg.allow = allowlists.m[name]
+		allowlists.RUnlock()
+		denylists.RLock()
+		cfg.deny = denylists.m[name]
+		denylists.RUnlock()
+	}
+	return cfg
+}
+
 // GetIntegration retrieves an integration by name.
 func GetIntegration(name string) (*Integration, bool) {
 	integrations.RLock()
@@ -592,8 +648,7 @@ func UpdateIntegration(i *Integration) error {
 	}
 	integrations.Lock()
 	if old, exists := integrations.m[i.Name]; exists {
-		old.inLimiter.Stop()
-		old.outLimiter.Stop()
+		old.stop()
 	}
 	i.inLimiter = NewRateLimiter(i.InRateLimit, window, i.RateLimitStrategy)
 	i.outLimiter = NewRateLimiter(i.OutRateLimit, window, i.RateLimitStrategy)
@@ -607,12 +662,9 @@ func DeleteIntegration(name string) {
 	n := strings.ToLower(name)
 	integrations.Lock()
 	if old, ok := integrations.m[n]; ok {
-		old.inLimiter.Stop()
-		old.outLimiter.Stop()
+		old.stop()
 		delete(integrations.m, n)
 	}
-	integrations.Unlock()
-
 	allowlists.Lock()
 	delete(allowlists.m, n)
 	allowlists.Unlock()
@@ -620,4 +672,5 @@ func DeleteIntegration(name string) {
 	denylists.Lock()
 	delete(denylists.m, n)
 	denylists.Unlock()
+	integrations.Unlock()
 }

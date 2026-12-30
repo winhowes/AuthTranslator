@@ -1,14 +1,10 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
-
-	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 )
 
 var denylists = struct {
@@ -122,6 +118,10 @@ func matchDenylist(i *Integration, callerID string, r *http.Request) (bool, stri
 	denylists.RLock()
 	callers := denylists.m[strings.ToLower(i.Name)]
 	denylists.RUnlock()
+	return (&requestCheck{r: r}).denied(callers, callerID)
+}
+
+func (check *requestCheck) denied(callers map[string][]CallRule, callerID string) (bool, string) {
 	if len(callers) == 0 {
 		return false, ""
 	}
@@ -130,17 +130,17 @@ func matchDenylist(i *Integration, callerID string, r *http.Request) (bool, stri
 		callerID = "*"
 	}
 
-	segments := splitPath(r.URL.Path)
-	method := strings.ToUpper(r.Method)
+	segments := check.path(check.r.URL.Path)
+	method := strings.ToUpper(check.r.Method)
 
 	if rules, ok := callers[callerID]; ok {
-		if matched, path := matchDenylistRules(r, rules, segments, method); matched {
+		if matched, path := check.matchDenylistRules(rules, segments, method); matched {
 			return true, fmt.Sprintf("denylist matched caller %s %s %s", callerID, method, path)
 		}
 	}
 	if callerID != "*" {
 		if rules, ok := callers["*"]; ok {
-			if matched, path := matchDenylistRules(r, rules, segments, method); matched {
+			if matched, path := check.matchDenylistRules(rules, segments, method); matched {
 				return true, fmt.Sprintf("denylist matched caller * %s %s", method, path)
 			}
 		}
@@ -148,7 +148,7 @@ func matchDenylist(i *Integration, callerID string, r *http.Request) (bool, stri
 	return false, ""
 }
 
-func matchDenylistRules(r *http.Request, rules []CallRule, segments []string, method string) (bool, string) {
+func (check *requestCheck) matchDenylistRules(rules []CallRule, segments []string, method string) (bool, string) {
 	for _, rule := range rules {
 		if !matchSegments(rule.Segments, segments) {
 			continue
@@ -157,79 +157,9 @@ func matchDenylistRules(r *http.Request, rules []CallRule, segments []string, me
 		if !ok {
 			continue
 		}
-		if constraintMatchesRequest(r, cons) {
+		if ok, _ := check.matches(cons); ok {
 			return true, rule.Path
 		}
 	}
 	return false, ""
-}
-
-func constraintMatchesRequest(r *http.Request, c RequestConstraint) bool {
-	for name, wantVals := range c.Headers {
-		canon := http.CanonicalHeaderKey(name)
-		gotVals, ok := r.Header[canon]
-		if !ok {
-			return false
-		}
-		for _, want := range wantVals {
-			found := false
-			for _, got := range gotVals {
-				if got == want {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		}
-	}
-
-	if len(c.Query) > 0 {
-		vals := r.URL.Query()
-		for k, wantVals := range c.Query {
-			present, ok := vals[k]
-			if !ok {
-				return false
-			}
-			for _, want := range wantVals {
-				found := false
-				for _, got := range present {
-					if got == want {
-						found = true
-						break
-					}
-				}
-				if !found {
-					return false
-				}
-			}
-		}
-	}
-
-	if len(c.Body) == 0 {
-		return true
-	}
-
-	bodyBytes, err := authplugins.GetBody(r)
-	if err != nil {
-		return false
-	}
-	ct := strings.ToLower(r.Header.Get("Content-Type"))
-	switch {
-	case strings.Contains(ct, "application/json"):
-		var data map[string]interface{}
-		if err := json.Unmarshal(bodyBytes, &data); err != nil {
-			return false
-		}
-		return matchBodyMap(data, c.Body)
-	case strings.Contains(ct, "application/x-www-form-urlencoded"):
-		vals, err := url.ParseQuery(string(bodyBytes))
-		if err != nil {
-			return false
-		}
-		return matchForm(vals, c.Body)
-	default:
-		return false
-	}
 }

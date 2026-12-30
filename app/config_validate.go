@@ -28,7 +28,7 @@ func validateConfig(c *Config) error {
 			return fmt.Errorf("integration %s missing destination", i.Name)
 		}
 		u, err := url.Parse(i.Destination)
-		if err != nil || u.Scheme == "" || u.Host == "" {
+		if err != nil || !validDestination(u) {
 			return fmt.Errorf("integration %s has invalid destination", i.Name)
 		}
 		if strings.Contains(i.Destination, "*") {

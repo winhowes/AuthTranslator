@@ -330,15 +330,10 @@ func reload() error {
 
 	// Build new integration set without mutating the existing one so we can
 	// roll back on failure.
-	integrations.RLock()
-	oldIntegrations := integrations.m
-	integrations.RUnlock()
-
 	newMap := make(map[string]*Integration)
 	stopNewIntegrations := func() {
 		for _, ni := range newMap {
-			ni.inLimiter.Stop()
-			ni.outLimiter.Stop()
+			ni.stop()
 		}
 	}
 	for i := range cfg.Integrations {
@@ -417,8 +412,8 @@ func reload() error {
 	// Replace integrations and any successfully rebuilt policy maps only after
 	// all fatal reload steps have succeeded.
 	integrations.Lock()
+	oldIntegrations := integrations.m
 	integrations.m = newMap
-	integrations.Unlock()
 
 	if newAllowlists != nil {
 		allowlists.Lock()
@@ -431,13 +426,13 @@ func reload() error {
 		denylists.Unlock()
 	}
 
-	for _, i := range oldIntegrations {
-		i.inLimiter.Stop()
-		i.outLimiter.Stop()
-	}
-
-	// Clear secret cache so reloaded integrations use fresh values.
+	// Publish new routing and policy maps together to configForRequest.
 	secrets.ClearCache()
+	integrations.Unlock()
+
+	for _, i := range oldIntegrations {
+		i.stop()
+	}
 
 	metrics.LastReloadTime.Set(time.Now().Format(time.RFC3339))
 
@@ -1201,13 +1196,23 @@ func watchFiles(ctx context.Context, files []string, out chan<- struct{}) {
 	defer w.Close()
 
 	watchedDirs := make(map[string]struct{})
+	watchedFiles := make(map[string]struct{})
 	for _, f := range files {
 		abs, err := watchAbsPath(f)
 		if err != nil {
 			logger.Error("watch path failed", "file", f, "error", err)
 			continue
 		}
-		watchedDirs[filepath.Dir(filepath.Clean(abs))] = struct{}{}
+		abs = filepath.Clean(abs)
+		dir := filepath.Dir(abs)
+		watchedDirs[dir] = struct{}{}
+		watchedFiles[abs] = struct{}{}
+		// Kubernetes swaps this symlink when projecting a new ConfigMap or Secret.
+		watchedFiles[filepath.Join(dir, "..data")] = struct{}{}
+		if target, err := filepath.EvalSymlinks(abs); err == nil && target != abs {
+			watchedFiles[target] = struct{}{}
+			watchedDirs[filepath.Dir(target)] = struct{}{}
+		}
 	}
 
 	for dir := range watchedDirs {
@@ -1238,7 +1243,7 @@ func watchFiles(ctx context.Context, files []string, out chan<- struct{}) {
 			if !ok {
 				return
 			}
-			if watchEventInDirs(ev, watchedDirs) && ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove|fsnotify.Chmod) != 0 {
+			if watchEventMatches(ev, watchedFiles) && ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove|fsnotify.Chmod) != 0 {
 				timerC = debouncer.trigger()
 			}
 		case err, ok := <-w.Errors():
@@ -1250,7 +1255,7 @@ func watchFiles(ctx context.Context, files []string, out chan<- struct{}) {
 	}
 }
 
-func watchEventInDirs(ev fsnotify.Event, watchedDirs map[string]struct{}) bool {
+func watchEventMatches(ev fsnotify.Event, watchedFiles map[string]struct{}) bool {
 	if ev.Name == "" {
 		return false
 	}
@@ -1261,8 +1266,15 @@ func watchEventInDirs(ev fsnotify.Event, watchedDirs map[string]struct{}) bool {
 			name = abs
 		}
 	}
-	_, ok := watchedDirs[filepath.Dir(name)]
-	return ok
+	if _, ok := watchedFiles[name]; ok {
+		return true
+	}
+	// Some backends report only the new timestamped directory or ..data_tmp.
+	if strings.HasPrefix(filepath.Base(name), "..") {
+		_, projected := watchedFiles[filepath.Join(filepath.Dir(name), "..data")]
+		return projected
+	}
+	return false
 }
 
 // healthzHandler reports server readiness.
@@ -1285,6 +1297,7 @@ const (
 	internalReasonNoAllowlistMatch       = "no_allowlist_match"
 	internalReasonConstraintFailure      = "constraint_failure"
 	internalReasonInvalidDestination     = "invalid_destination"
+	internalReasonInvalidUpgrade         = "invalid_websocket_upgrade"
 	internalReasonOutgoingAuthFailure    = "outgoing_auth_failure"
 	internalReasonNoProxyConfigured      = "no_proxy_configured"
 )
@@ -1302,15 +1315,20 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	host := r.Host
+	if strings.Contains(host, ":") {
+		if name, _, err := net.SplitHostPort(host); err == nil {
+			host = name
+		}
+	}
 	if !*disableXATInt {
 		hdr := r.Header.Get("X-AT-Int")
 		if hdr != "" && (*xAtIntHost == "" || strings.EqualFold(r.Host, *xAtIntHost)) {
 			host = hdr
 		}
 	}
-	hostLookup := strings.ToLower(host)
-	integ, ok := GetIntegration(hostLookup)
-	if !ok {
+	cfg := configForRequest(host)
+	integ := cfg.integration
+	if integ == nil {
 		logger.Warn("no integration configured", "host", host)
 		metrics.IncRequest("unknown")
 		metrics.IncInternalResponse("unknown", http.StatusNotFound, internalReasonIntegrationNotFound)
@@ -1373,11 +1391,11 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Too Many Requests: caller %s exceeded rate limit", rateKey), http.StatusTooManyRequests)
 		return
 	}
-	if !integ.outLimiter.Allow(host) {
+	if !integ.outLimiter.Allow(integ.Name) {
 		logger.Warn("host exceeded rate limit", "host", host)
 		metrics.IncRateLimit(integ.Name)
 		metrics.IncInternalResponse(integ.Name, http.StatusTooManyRequests, internalReasonIntegrationRateLimited)
-		if d := integ.outLimiter.RetryAfter(host); d > 0 {
+		if d := integ.outLimiter.RetryAfter(integ.Name); d > 0 {
 			secs := int(math.Ceil(d.Seconds()))
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 		}
@@ -1388,7 +1406,9 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if blocked, reason := matchDenylist(integ, callerID, r); blocked {
+	stripConnectionHeaders(r.Header)
+	check := requestCheck{r: r}
+	if blocked, reason := check.denied(cfg.deny, callerID); blocked {
 		logger.Warn("request denied by denylist", "integration", integ.Name, "caller_id", callerID, "reason", reason)
 		metrics.IncInternalResponse(integ.Name, http.StatusForbidden, internalReasonDenylistMatch)
 		w.Header().Set("X-AT-Error-Reason", reason)
@@ -1398,9 +1418,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	callers := GetAllowlist(integ.Name)
-	if len(callers) > 0 {
-		_, ok, reason := findMatchingConstraint(integ, callerID, r.URL.Path, r.Method, r)
+	if len(cfg.allow) > 0 {
+		_, ok, reason := check.allowed(integ.Name, cfg.allow, callerID, r.URL.Path, r.Method)
 		if !ok {
 			if reason == "" {
 				reason = "no allowlist match"
@@ -1436,11 +1455,23 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Bad Request: %s", err.Error()), http.StatusBadRequest)
 		return
 	}
+	isWebSocket, status := webSocketHandshake(r, resolvedDest.Scheme)
+	if status != 0 {
+		metrics.IncInternalResponse(integ.Name, status, internalReasonInvalidUpgrade)
+		w.Header().Set("X-AT-Upstream-Error", "false")
+		w.Header().Set("X-AT-Error-Reason", "invalid websocket upgrade")
+		if status == http.StatusUpgradeRequired {
+			w.Header().Set("Connection", "Upgrade")
+			w.Header().Set("Upgrade", "websocket")
+			w.Header().Set("Sec-WebSocket-Version", "13")
+		}
+		http.Error(w, "WebSocket upgrade required", status)
+		return
+	}
 	r = r.WithContext(contextWithResolvedDestination(r.Context(), resolvedDest))
 	applyResolvedDestination(r, resolvedDest)
-	if integ.requiresDestinationHeader {
-		r.Header.Del("X-AT-Destination")
-	}
+	r.Header.Del("X-AT-Destination")
+	r.Header.Del("X-AT-Int")
 
 	for _, cfg := range integ.OutgoingAuth {
 		p := authplugins.GetOutgoing(cfg.Type)
@@ -1483,11 +1514,12 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(metrics.WithUpstreamRoundtripStart(r.Context(), handoffStart))
 	metrics.RecordPreProxyDuration(integ.Name, handoffStart.Sub(start))
 	preProxyRecorded = true
-	rec := &statusRecorder{ResponseWriter: w}
-	integ.proxy.ServeHTTP(rec, r)
-	if rec.status == 0 {
-		rec.status = http.StatusOK
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	proxy := integ.proxy
+	if isWebSocket && integ.webSocketProxy != nil {
+		proxy = integ.webSocketProxy
 	}
+	proxy.ServeHTTP(rec, r)
 	logger.Info("upstream response", "host", host, "status", rec.status)
 }
 
@@ -1654,7 +1686,6 @@ shutdown:
 	}
 
 	for _, i := range ListIntegrations() {
-		i.inLimiter.Stop()
-		i.outLimiter.Stop()
+		i.stop()
 	}
 }
