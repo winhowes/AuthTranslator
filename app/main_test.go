@@ -688,13 +688,7 @@ func TestAllowRedisSuccess(t *testing.T) {
 	go func() {
 		defer srv.Close()
 		br := bufio.NewReader(srv)
-		// INCR command
-		if err := readRedisRequest(br); err != nil {
-			errCh <- err
-			return
-		}
-		srv.Write([]byte(":1\r\n"))
-		// TTL command
+		// One atomic command sets both the counter and its expiry.
 		if err := readRedisRequest(br); err != nil {
 			errCh <- err
 			return
@@ -726,7 +720,7 @@ func TestAllowRedisSuccess(t *testing.T) {
 	}
 }
 
-func TestAllowRedisExpireErrorClosesConnection(t *testing.T) {
+func TestAllowRedisFixedWindowErrorClosesConnection(t *testing.T) {
 	old := *redisAddr
 	*redisAddr = "dummy"
 	rl := NewRateLimiter(1, time.Second, "")
@@ -746,12 +740,7 @@ func TestAllowRedisExpireErrorClosesConnection(t *testing.T) {
 		}()
 		br := bufio.NewReader(srv)
 		if err := readRedisRequest(br); err != nil {
-			t.Errorf("read INCR: %v", err)
-			return
-		}
-		srv.Write([]byte(":1\r\n"))
-		if err := readRedisRequest(br); err != nil {
-			t.Errorf("read expire: %v", err)
+			t.Errorf("read atomic increment: %v", err)
 			return
 		}
 		srv.Write([]byte("-ERR expire failed\r\n"))
@@ -790,17 +779,7 @@ func TestAllowRedisNoPoolClosesConnection(t *testing.T) {
 			return
 		}
 		br := bufio.NewReader(conn)
-		if cmd, args := parseRedisCommand(t, br); cmd != "INCR" || args[0] != "k" {
-			t.Errorf("unexpected command %s %v", cmd, args)
-			conn.Close()
-			return
-		}
-		conn.Write([]byte(":1\r\n"))
-		if cmd, args := parseRedisCommand(t, br); cmd != "EXPIRE" || args[0] != "k" {
-			t.Errorf("unexpected command %s %v", cmd, args)
-			conn.Close()
-			return
-		}
+		checkFixedWindowCommand(t, br, "k", "1000")
 		conn.Write([]byte(":1\r\n"))
 		buf := make([]byte, 1)
 		if n, err := conn.Read(buf); err == nil || n != 0 {

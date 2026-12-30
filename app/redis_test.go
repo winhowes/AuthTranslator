@@ -400,3 +400,88 @@ func TestRedisRejectsMalformedReply(t *testing.T) {
 		}
 	}
 }
+
+type redisBenchConn struct{ net.Conn }
+
+func (redisBenchConn) Write(b []byte) (int, error) { return len(b), nil }
+func (redisBenchConn) Read(b []byte) (int, error)  { return copy(b, ":1\r\n"), nil }
+
+// Measure RESP framing and reply parsing without network latency.
+func BenchmarkRedisCommand(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"Counter", []string{"INCR", "integration:caller"}},
+		{"Script", []string{"EVAL", `local key=KEYS[1] local n=redis.call("INCR",key) if n==1 or redis.call("PTTL",key)==-1 then redis.call("PEXPIRE",key,ARGV[1]) end return n`, "1", "integration:caller", "10000"}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var conn net.Conn = redisBenchConn{}
+			b.ReportAllocs()
+			for b.Loop() {
+				if n, err := redisCmdInt(conn, tc.args...); err != nil || n != 1 {
+					b.Fatal("failed to parse Redis reply", err)
+				}
+			}
+		})
+	}
+}
+
+type shortRedisConn struct{ net.Conn }
+
+func (shortRedisConn) Write(p []byte) (int, error) { return len(p) - 1, nil }
+
+func TestRedisCmdShortWrite(t *testing.T) {
+	if err := redisCmd(shortRedisConn{}, "PING"); err != io.ErrShortWrite {
+		t.Fatal("ignored a short write", err)
+	}
+}
+
+func TestRedisInvalidDatabase(t *testing.T) {
+	old := *redisAddr
+	defer func() { *redisAddr = old }()
+	for _, addr := range []string{"redis:///3", "redis://localhost:6379/-1", "redis://localhost:6379/1/2", "redis://localhost:6379/3?db=4"} {
+		*redisAddr = addr
+		rl := NewRateLimiter(1, time.Second, "")
+		if _, err := rl.redisConn(); err == nil || (err.Error() != "invalid Redis address" && err.Error() != "invalid Redis database") {
+			t.Errorf("bad database in %s: %v", addr, err)
+		}
+		rl.Stop()
+	}
+}
+
+func TestRedisSelectFailureClosesConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	old := *redisAddr
+	*redisAddr = "redis://" + ln.Addr().String() + "/9"
+	defer func() { *redisAddr = old }()
+	rl := NewRateLimiter(1, time.Second, "")
+	defer rl.Stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c, err := ln.Accept()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		cmd, args := parseRedisCommand(t, bufio.NewReader(c))
+		if cmd != "SELECT" || len(args) != 1 || args[0] != "9" {
+			t.Errorf("unexpected command %s %v", cmd, args)
+		}
+		_, _ = c.Write([]byte("-ERR invalid database\r\n"))
+		if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+			t.Errorf("failed selection connection left open: %v", err)
+		}
+	}()
+	if conn, err := rl.redisConn(); err == nil || conn != nil {
+		t.Fatal("ignored SELECT failure")
+	}
+	<-done
+}

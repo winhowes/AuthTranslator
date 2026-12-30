@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
 )
 
 func TestRateLimiterExceedLimit(t *testing.T) {
@@ -113,41 +115,18 @@ func TestRateLimiterRedisFallback(t *testing.T) {
 	}
 }
 
-func TestRedisTTLArgs(t *testing.T) {
-	cmd, val := redisTTLArgs(1500 * time.Millisecond)
-	if cmd != "PEXPIRE" || val != "1500" {
-		t.Fatalf("expected PEXPIRE 1500, got %s %s", cmd, val)
-	}
-
-	cmd, val = redisTTLArgs(500 * time.Millisecond)
-	if cmd != "PEXPIRE" || val != "500" {
-		t.Fatalf("expected PEXPIRE 500, got %s %s", cmd, val)
-	}
-
-	cmd, val = redisTTLArgs(0)
-	if cmd != "EXPIRE" || val != "0" {
-		t.Fatalf("expected EXPIRE 0 for zero duration, got %s %s", cmd, val)
-	}
-}
-
-func TestRedisTTLArgsNegative(t *testing.T) {
-	cmd, val := redisTTLArgs(-500 * time.Millisecond)
-	if cmd != "EXPIRE" || val != "0" {
-		t.Fatalf("expected EXPIRE 0 for negative duration, got %s %s", cmd, val)
-	}
-}
-
-func TestRedisTTLArgsSeconds(t *testing.T) {
-	cmd, val := redisTTLArgs(2 * time.Second)
-	if cmd != "EXPIRE" || val != "2" {
-		t.Fatalf("expected EXPIRE 2, got %s %s", cmd, val)
-	}
-}
-
-func TestRedisTTLArgsSubMillisecond(t *testing.T) {
-	cmd, val := redisTTLArgs(500 * time.Microsecond)
-	if cmd != "PEXPIRE" || val != "1" {
-		t.Fatalf("expected PEXPIRE 1 for sub-millisecond duration, got %s %s", cmd, val)
+func TestRedisWindowMillis(t *testing.T) {
+	for _, tc := range []struct {
+		window time.Duration
+		want   string
+	}{
+		{-500 * time.Millisecond, "0"}, {0, "0"}, {500 * time.Microsecond, "1"}, {time.Millisecond + 1, "2"},
+		{500 * time.Millisecond, "500"}, {1500 * time.Millisecond, "1500"}, {2 * time.Second, "2000"},
+		{time.Duration(1<<63 - 1), "9223372036855"},
+	} {
+		if got := redisWindowMillis(tc.window); got != tc.want {
+			t.Errorf("window %s got %s ms, want %s", tc.window, got, tc.want)
+		}
 	}
 }
 
@@ -623,4 +602,91 @@ func TestLeakyBucketDoesNotAccumulateNegativeDebt(t *testing.T) {
 			t.Fatalf("unexpected level %v", got)
 		}
 	})
+}
+
+// Run the actual Redis Lua scripts against a shared in-process server.
+func TestRedisSharedWindows(t *testing.T) {
+	s := miniredis.RunT(t)
+	s.RequireAuth("test-secret")
+	old := *redisAddr
+	*redisAddr = "redis://:test-secret@" + s.Addr() + "/3"
+	defer func() { *redisAddr = old }()
+	db := s.DB(3)
+	const window = 10 * time.Second
+	for _, strategy := range []string{"fixed_window", "token_bucket", "leaky_bucket"} {
+		t.Run(strategy, func(t *testing.T) {
+			first := NewRateLimiter(2, window, strategy)
+			second := NewRateLimiter(2, window, strategy)
+			t.Cleanup(first.Stop)
+			t.Cleanup(second.Stop)
+			key := strategy + ":caller"
+			if !first.Allow(key) || !second.Allow(key) || first.Allow(key) {
+				t.Fatal("two instances did not share one limit")
+			}
+			if len(s.DB(0).Keys()) != 0 || db.TTL(key) != window {
+				t.Fatal("wrong logical database or key lifetime")
+			}
+			wait := second.RetryAfter(key)
+			if strategy == "fixed_window" {
+				if wait != window {
+					t.Fatalf("unexpected window wait %v", wait)
+				}
+				s.FastForward(3 * time.Second)
+				if second.Allow(key) || db.TTL(key) != 7*time.Second {
+					t.Fatal("a rejection extended the active window")
+				}
+			} else if wait <= 4*time.Second || wait > 5*time.Second {
+				t.Fatalf("unexpected bucket wait %v", wait)
+			}
+			s.FastForward(window)
+			if !second.Allow(key) {
+				t.Fatal("window did not reset")
+			}
+		})
+	}
+
+	// A previous two-command client can leave a counter without an expiry
+	// after a disconnect. Never extend that state indefinitely.
+	const key = "orphan"
+	if err := db.Set(key, "2"); err != nil {
+		t.Fatal(err)
+	}
+	rl := NewRateLimiter(2, window, "fixed_window")
+	t.Cleanup(rl.Stop)
+	if rl.Allow(key) || rl.RetryAfter(key) != window {
+		t.Fatal("failed to restore missing expiration")
+	}
+	s.FastForward(window)
+	if !rl.Allow(key) {
+		t.Fatal("counter remained stuck past repaired expiration")
+	}
+}
+
+func TestRedisConcurrentFixedWindow(t *testing.T) {
+	s := miniredis.RunT(t)
+	old := *redisAddr
+	*redisAddr = "redis://" + s.Addr() + "/0"
+	defer func() { *redisAddr = old }()
+	const limit = 7
+	rl := NewRateLimiter(limit, time.Second, "fixed_window")
+	t.Cleanup(rl.Stop)
+	results := make(chan bool, 32)
+	for range cap(results) {
+		go func() {
+			allowed, err := rl.allowRedis("burst")
+			if err != nil {
+				t.Error(err)
+			}
+			results <- allowed
+		}()
+	}
+	var accepted int
+	for range cap(results) {
+		if <-results {
+			accepted++
+		}
+	}
+	if accepted != limit || s.TTL("burst") != time.Second {
+		t.Fatalf("accepted %d requests, TTL %s", accepted, s.TTL("burst"))
+	}
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -540,18 +539,13 @@ func (rl *RateLimiter) expire(now time.Time) {
 	}
 }
 
-func redisTTLArgs(d time.Duration) (string, string) {
+// Redis stores expiration in whole milliseconds. Round positive windows up
+// so a fractional window cannot expire early, even at the duration limit.
+func redisWindowMillis(d time.Duration) string {
 	if d <= 0 {
-		return "EXPIRE", "0"
+		return "0"
 	}
-	if d%time.Second == 0 {
-		return "EXPIRE", strconv.Itoa(int(d.Seconds()))
-	}
-	ms := d.Milliseconds()
-	if ms == 0 {
-		ms = 1
-	}
-	return "PEXPIRE", strconv.FormatInt(ms, 10)
+	return strconv.FormatInt((d-1).Milliseconds()+1, 10)
 }
 
 // Stop stops the rate limiter's reset goroutine and ticker.
@@ -705,7 +699,7 @@ func (rl *RateLimiter) redisConn() (net.Conn, error) {
 		}
 	}
 	var err error
-	var username, password string
+	var username, password, database string
 	if conn == nil {
 		addr := *redisAddr
 		useTLS := false
@@ -714,8 +708,18 @@ func (rl *RateLimiter) redisConn() (net.Conn, error) {
 			if err != nil {
 				return nil, errors.New("invalid Redis address")
 			}
-			if u.Host != "" {
-				addr = u.Host
+			if u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
+				return nil, errors.New("invalid Redis address")
+			}
+			addr = u.Host
+			if u.Path != "" && u.Path != "/" {
+				n, err := strconv.ParseUint(strings.TrimPrefix(u.Path, "/"), 10, 31)
+				if err != nil {
+					return nil, errors.New("invalid Redis database")
+				}
+				if n != 0 {
+					database = strconv.FormatUint(n, 10)
+				}
 			}
 			switch u.Scheme {
 			case "rediss":
@@ -765,6 +769,14 @@ func (rl *RateLimiter) redisConn() (net.Conn, error) {
 			return nil, err
 		}
 	}
+	// SELECT is connection state. Only initialize it on a new connection,
+	// after AUTH and before the connection can enter the pool.
+	if database != "" {
+		if err := redisCmd(conn, "SELECT", database); err != nil {
+			conn.Close()
+			return nil, err
+		}
+	}
 	return conn, nil
 }
 
@@ -787,6 +799,14 @@ func (rl *RateLimiter) releaseRedis(conn net.Conn, err error) {
 	conn.Close()
 }
 
+// A disconnect between INCR and PEXPIRE used to leave a permanent
+// counter. Expire a new or orphaned key without sliding an active window.
+const redisFixedWindow = `local n = redis.call("INCR", KEYS[1])
+if n == 1 or redis.call("PTTL", KEYS[1]) == -1 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+return n`
+
 func (rl *RateLimiter) allowRedis(key string) (bool, error) {
 	conn, err := rl.redisConn()
 	if err != nil {
@@ -800,11 +820,7 @@ func (rl *RateLimiter) allowRedis(key string) (bool, error) {
 		allowed, err = rl.allowRedisLeakyBucket(conn, key)
 	default:
 		var n int
-		n, err = redisCmdInt(conn, "INCR", key)
-		if err == nil && n == 1 {
-			cmd, ttl := redisTTLArgs(rl.window)
-			_, err = redisCmdInt(conn, cmd, key, ttl)
-		}
+		n, err = redisCmdInt(conn, "EVAL", redisFixedWindow, "1", key, redisWindowMillis(rl.window))
 		allowed = n <= rl.limit
 	}
 	rl.releaseRedis(conn, err)
@@ -812,12 +828,6 @@ func (rl *RateLimiter) allowRedis(key string) (bool, error) {
 }
 
 func (rl *RateLimiter) allowRedisTokenBucket(conn net.Conn, key string) (bool, error) {
-	ttlMS := rl.window.Milliseconds()
-	if rl.window <= 0 {
-		ttlMS = 0
-	} else if ttlMS == 0 {
-		ttlMS = 1
-	}
 	const script = `local key = KEYS[1]
 local limit = tonumber(ARGV[1])
 local windowSeconds = tonumber(ARGV[2])
@@ -868,7 +878,7 @@ return allowed`
 		strconv.Itoa(rl.limit),
 		strconv.FormatFloat(rl.window.Seconds(), 'f', -1, 64),
 		strconv.FormatInt(time.Now().UnixNano(), 10),
-		strconv.FormatInt(ttlMS, 10),
+		redisWindowMillis(rl.window),
 	)
 	if err != nil {
 		return false, err
@@ -877,12 +887,6 @@ return allowed`
 }
 
 func (rl *RateLimiter) allowRedisLeakyBucket(conn net.Conn, key string) (bool, error) {
-	ttlMS := rl.window.Milliseconds()
-	if rl.window <= 0 {
-		ttlMS = 0
-	} else if ttlMS == 0 {
-		ttlMS = 1
-	}
 	const script = `local key = KEYS[1]
 local limit = tonumber(ARGV[1])
 local windowSeconds = tonumber(ARGV[2])
@@ -926,7 +930,7 @@ return allowed`
 		strconv.Itoa(rl.limit),
 		strconv.FormatFloat(rl.window.Seconds(), 'f', -1, 64),
 		strconv.FormatInt(time.Now().UnixNano(), 10),
-		strconv.FormatInt(ttlMS, 10),
+		redisWindowMillis(rl.window),
 	)
 	if err != nil {
 		return false, err
@@ -967,13 +971,27 @@ func (rl *RateLimiter) retryAfterRedis(key string) (time.Duration, error) {
 // Rate-limit replies are small integers, simple strings or a pair of bucket
 // numbers. Bound both the reply line and bulk payload before allocation.
 func redisReply(conn net.Conn, bulk bool, args ...string) (string, error) {
-	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "*%d\r\n", len(args))
+	// Encode one RESP frame without formatting each argument through an
+	// interface. Allocate per request so AUTH values never enter a buffer pool.
+	size := 8 + len(args)*10
 	for _, a := range args {
-		fmt.Fprintf(&buf, "$%d\r\n%s\r\n", len(a), a)
+		size += len(a)
 	}
-	if _, err := conn.Write(buf.Bytes()); err != nil {
+	buf := make([]byte, 0, size)
+	buf = append(buf, '*')
+	buf = strconv.AppendInt(buf, int64(len(args)), 10)
+	buf = append(buf, '\r', '\n')
+	for _, a := range args {
+		buf = append(buf, '$')
+		buf = strconv.AppendInt(buf, int64(len(a)), 10)
+		buf = append(buf, '\r', '\n')
+		buf = append(buf, a...)
+		buf = append(buf, '\r', '\n')
+	}
+	if n, err := conn.Write(buf); err != nil {
 		return "", err
+	} else if n != len(buf) {
+		return "", io.ErrShortWrite
 	}
 	br := bufio.NewReaderSize(conn, 512)
 	line, err := br.ReadSlice('\n')

@@ -36,7 +36,7 @@ kill -s SIGHUP <pid>
 
 ### 5 Can I run more than one replica behind a load balancer?
 
-Yes. For **rate‑limiting** accuracy you should point the pods at a shared Redis instance using the `-redis-addr` flag. Everything else is stateless.
+Yes. Point the replicas at the same [Redis database](rate-limiting.md) using `-redis-addr` to share rate limits. Credential caches are local to each process. For [rotating OAuth refresh tokens](oauth2.md#caching-rotation-and-failures), use a separate grant per replica or a shared token service and plan for restarts.
 
 ---
 

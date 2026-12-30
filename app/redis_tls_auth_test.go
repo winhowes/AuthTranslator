@@ -13,41 +13,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 )
 
-func readCommand(t *testing.T, br *bufio.Reader) (string, []string) {
+func checkFixedWindowCommand(t *testing.T, br *bufio.Reader, key, ttl string) {
 	t.Helper()
-	line, err := br.ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
+	cmd, args := parseRedisCommand(t, br)
+	if cmd != "EVAL" || len(args) != 4 || args[0] != redisFixedWindow || args[1] != "1" || args[2] != key || args[3] != ttl {
+		t.Errorf("unexpected fixed-window command %s %v", cmd, args)
 	}
-	if len(line) == 0 || line[0] != '*' {
-		t.Fatalf("bad prefix %q", line)
-	}
-	count, err := strconv.Atoi(strings.TrimSpace(line[1:]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := make([]string, 0, count)
-	for i := 0; i < count; i++ {
-		if _, err := br.ReadString('\n'); err != nil {
-			t.Fatal(err)
-		}
-		line, err := br.ReadString('\n')
-		if err != nil {
-			t.Fatal(err)
-		}
-		args = append(args, strings.TrimSpace(line))
-	}
-	if len(args) == 0 {
-		t.Fatal("no command received")
-	}
-	cmd := strings.ToUpper(args[0])
-	return cmd, args[1:]
 }
 
 func TestRateLimiterRedisAuth(t *testing.T) {
@@ -65,7 +40,7 @@ func TestRateLimiterRedisAuth(t *testing.T) {
 		}
 		defer c.Close()
 		br := bufio.NewReader(c)
-		if cmd, args := readCommand(t, br); cmd != "AUTH" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "AUTH" {
 			t.Errorf("cmd %s, want AUTH", cmd)
 			return
 		} else if len(args) != 1 || args[0] != "pw" {
@@ -73,13 +48,7 @@ func TestRateLimiterRedisAuth(t *testing.T) {
 			return
 		}
 		c.Write([]byte("+OK\r\n"))
-		if cmd, _ := readCommand(t, br); cmd != "INCR" {
-			t.Errorf("cmd %s, want INCR", cmd)
-		}
-		c.Write([]byte(":1\r\n"))
-		if cmd, _ := readCommand(t, br); cmd != "EXPIRE" {
-			t.Errorf("cmd %s, want EXPIRE", cmd)
-		}
+		checkFixedWindowCommand(t, br, "k", "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
 	oldAddr := *redisAddr
@@ -113,7 +82,7 @@ func TestRateLimiterRedisAuthUsername(t *testing.T) {
 		}
 		defer c.Close()
 		br := bufio.NewReader(c)
-		if cmd, args := readCommand(t, br); cmd != "AUTH" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "AUTH" {
 			t.Errorf("cmd %s, want AUTH", cmd)
 			return
 		} else if len(args) != 2 || args[0] != "user" || args[1] != "pw" {
@@ -121,13 +90,7 @@ func TestRateLimiterRedisAuthUsername(t *testing.T) {
 			return
 		}
 		c.Write([]byte("+OK\r\n"))
-		if cmd, _ := readCommand(t, br); cmd != "INCR" {
-			t.Errorf("cmd %s, want INCR", cmd)
-		}
-		c.Write([]byte(":1\r\n"))
-		if cmd, _ := readCommand(t, br); cmd != "EXPIRE" {
-			t.Errorf("cmd %s, want EXPIRE", cmd)
-		}
+		checkFixedWindowCommand(t, br, "k", "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
 	oldAddr := *redisAddr
@@ -238,13 +201,7 @@ func TestRateLimiterRedisTLSWithCA(t *testing.T) {
 		}
 		defer c.Close()
 		br := bufio.NewReader(c)
-		if cmd, _ := readCommand(t, br); cmd != "INCR" {
-			t.Errorf("cmd %s, want INCR", cmd)
-		}
-		c.Write([]byte(":1\r\n"))
-		if cmd, _ := readCommand(t, br); cmd != "EXPIRE" {
-			t.Errorf("cmd %s, want EXPIRE", cmd)
-		}
+		checkFixedWindowCommand(t, br, "k", "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
 
@@ -336,18 +293,12 @@ func TestRateLimiterRedisTLSVerify(t *testing.T) {
 		}
 		defer c.Close()
 		br := bufio.NewReader(c)
-		if cmd, _ := readCommand(t, br); cmd != "AUTH" {
+		if cmd, _ := parseRedisCommand(t, br); cmd != "AUTH" {
 			t.Errorf("cmd %s, want AUTH", cmd)
 			return
 		}
 		c.Write([]byte("+OK\r\n"))
-		if cmd, _ := readCommand(t, br); cmd != "INCR" {
-			t.Errorf("cmd %s, want INCR", cmd)
-		}
-		c.Write([]byte(":1\r\n"))
-		if cmd, _ := readCommand(t, br); cmd != "EXPIRE" {
-			t.Errorf("cmd %s, want EXPIRE", cmd)
-		}
+		checkFixedWindowCommand(t, br, "k", "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
 	caFile := filepath.Join(t.TempDir(), "ca.pem")
