@@ -69,6 +69,10 @@ func SetBody(r *http.Request, b []byte) error {
 	body := append([]byte(nil), b...)
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
+	// Preserve replayability only when the request was already replayable.
+	if r.GetBody != nil {
+		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	}
 	ctx := context.WithValue(r.Context(), bodyKey{}, body)
 	*r = *r.WithContext(ctx)
 	return nil

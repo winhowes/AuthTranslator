@@ -181,3 +181,22 @@ func TestGetBodyNilBody(t *testing.T) {
 		t.Fatalf("expected empty body, got %q", string(b))
 	}
 }
+
+func TestSetBodyUpdatesReplay(t *testing.T) {
+	r, err := http.NewRequest(http.MethodPut, "https://example.com", bytes.NewBufferString("old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = SetBody(r, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := r.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Close()
+	got, err := io.ReadAll(replay)
+	if err != nil || string(got) != "new" {
+		t.Fatalf("replayed stale body %q: %v", got, err)
+	}
+}

@@ -110,10 +110,12 @@ The proxy treats the entire value as opaque until the chosen back‑end returns 
 
 | Behaviour  | Details                                                                                |
 | ---------- | -------------------------------------------------------------------------------------- |
-| On startup | All secret URIs are resolved **once**. Failure → fatal log + exit.                     |
-| Hot reload | On `SIGHUP` / `-watch`, new or changed URIs are fetched; unchanged values are re‑used. |
-| In‑request | Plugins never re‑fetch — avoids per‑call latency and rate limits.                      |
-| TTL        | Controlled by the `-secret-refresh` flag; `0` disables expiry. |
+| Startup | Request credentials load on first use. Outbound mTLS reads the certificate and key when building the transport. |
+| Concurrent requests | One fetch per reference runs at a time. Each waiter can cancel independently. Errors are retried on the next request. |
+| Hot reload | Successful reloads clear the request cache. An older fetch cannot overwrite a newer value. Replacement mTLS transports load fresh pairs without altering active connections. |
+| TTL | `-secret-refresh` controls expiry. With `0`, entries stay cached until a successful reload. |
+
+An empty secret cannot be used as a credential or signing key. The `find_replace` plugin allows an empty replacement to remove a placeholder.
 
 ---
 

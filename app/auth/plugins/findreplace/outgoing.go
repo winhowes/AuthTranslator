@@ -1,9 +1,9 @@
 package findreplace
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -50,7 +50,7 @@ func (f *FindReplace) AddAuth(ctx context.Context, r *http.Request, params inter
 	if err != nil {
 		return err
 	}
-	replVal, err := secrets.LoadSecret(ctx, cfg.ReplaceSecret)
+	replVal, err := secrets.LoadValue(ctx, cfg.ReplaceSecret)
 	if err != nil {
 		return err
 	}
@@ -77,16 +77,22 @@ func (f *FindReplace) AddAuth(ctx context.Context, r *http.Request, params inter
 	r.Header = newHeader
 
 	// Body
-	if r.Body != nil {
-		b, err := io.ReadAll(r.Body)
+	if r.Body != nil && r.Body != http.NoBody {
+		body, err := authplugins.GetBody(r)
 		if err != nil {
 			return err
 		}
-		_ = r.Body.Close()
-		nb := replaceAll(string(b), findVal, replVal)
-		if err := authplugins.SetBody(r, []byte(nb)); err != nil {
-			return err
+		find := []byte(findVal)
+		count := bytes.Count(body, find)
+		if count == 0 {
+			return nil
 		}
+		// Reject oversized expansion before allocating the replacement.
+		if limit, growth := authplugins.MaxBodySize, int64(len(replVal)-len(find)); limit > 0 && growth > 0 && int64(count) > (limit-int64(len(body)))/growth {
+			return authplugins.ErrBodyTooLarge
+		}
+		_ = r.Body.Close()
+		return authplugins.SetBody(r, bytes.ReplaceAll(body, find, []byte(replVal)))
 	}
 
 	return nil

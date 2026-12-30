@@ -500,3 +500,49 @@ func TestMTLSOutgoingParseUnknownField(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestMTLSReloadUsesFreshPair(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	setPair := func(cn string) {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ROT_CERT", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+		t.Setenv("ROT_KEY", string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})))
+	}
+	plugin := MTLSAuthOut{}
+	params := map[string]any{"cert": "env:ROT_CERT", "key": "env:ROT_KEY"}
+	parse := func() *outParams {
+		value, err := plugin.ParseParams(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value.(*outParams)
+	}
+	setPair("old")
+	before := parse()
+	for _, ref := range []string{"env:ROT_CERT", "env:ROT_KEY"} {
+		if _, err := secrets.LoadSecret(t.Context(), ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPair("new")
+	after := parse()
+	t.Setenv("ROT_KEY", "invalid")
+	if _, err := plugin.ParseParams(params); err == nil {
+		t.Fatal("bad rotation accepted")
+	}
+	for cfg, want := range map[*outParams]string{before: "old", after: "new"} {
+		r := &http.Request{Header: http.Header{}}
+		if err := plugin.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("X-TLS-Client-CN") != want {
+			t.Fatalf("wanted %q certificate after reload: %v", want, err)
+		}
+	}
+}

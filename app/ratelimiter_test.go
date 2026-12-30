@@ -2,8 +2,13 @@ package main
 
 import (
 	"bufio"
+	"errors"
+	"fmt"
 	"net"
+	"os"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -318,6 +323,7 @@ func TestRetryAfterFixedWindow(t *testing.T) {
 
 func TestRetryAfterTokenBucket(t *testing.T) {
 	rl := NewRateLimiter(1, 100*time.Millisecond, "token_bucket")
+	t.Cleanup(rl.Stop)
 	key := "caller"
 	if !rl.Allow(key) {
 		t.Fatal("initial call should be allowed")
@@ -335,6 +341,7 @@ func TestRetryAfterTokenBucket(t *testing.T) {
 
 func TestRetryAfterLeakyBucket(t *testing.T) {
 	rl := NewRateLimiter(1, 100*time.Millisecond, "leaky_bucket")
+	t.Cleanup(rl.Stop)
 	key := "caller"
 	if !rl.Allow(key) {
 		t.Fatal("initial call should be allowed")
@@ -352,6 +359,7 @@ func TestRetryAfterLeakyBucket(t *testing.T) {
 
 func TestRetryAfterLeakyBucketAfterLeak(t *testing.T) {
 	rl := NewRateLimiter(1, 50*time.Millisecond, "leaky_bucket")
+	t.Cleanup(rl.Stop)
 	key := "caller"
 	if !rl.Allow(key) {
 		t.Fatal("first call should be allowed")
@@ -416,6 +424,7 @@ func TestRetryAfterNegativeRateSecondsLeakyBucket(t *testing.T) {
 
 func TestRetryAfterNoLimit(t *testing.T) {
 	rl := NewRateLimiter(0, time.Hour, "")
+	t.Cleanup(rl.Stop)
 	if d := rl.RetryAfter("k"); d != 0 {
 		t.Fatalf("expected 0 for unlimited limiter, got %v", d)
 	}
@@ -423,6 +432,7 @@ func TestRetryAfterNoLimit(t *testing.T) {
 
 func TestRetryAfterUnknownStrategy(t *testing.T) {
 	rl := NewRateLimiter(1, 42*time.Millisecond, "bogus")
+	t.Cleanup(rl.Stop)
 	if d := rl.RetryAfter("k"); d != 42*time.Millisecond {
 		t.Fatalf("expected %v got %v", 42*time.Millisecond, d)
 	}
@@ -464,4 +474,153 @@ func TestRetryAfterRedisPath(t *testing.T) {
 		t.Fatalf("expected 1s, got %v", d)
 	}
 	<-done
+}
+
+func TestRateLimiterIdleExpiryAndWait(t *testing.T) {
+	for _, strategy := range []string{"token_bucket", "leaky_bucket"} {
+		t.Run(strategy, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rl := NewRateLimiter(2, 10*time.Second, strategy)
+				t.Cleanup(rl.Stop)
+				if !rl.Allow("a") || !rl.Allow("a") || rl.Allow("a") {
+					t.Fatal("bad initial burst")
+				}
+				time.Sleep(2 * time.Second)
+				if got := rl.RetryAfter("a"); got != 3*time.Second {
+					t.Fatalf("wait = %v", got)
+				}
+				time.Sleep(4 * time.Second)
+				if got := rl.RetryAfter("a"); got != 0 {
+					t.Fatal("wait after refill", got)
+				}
+				rl.Allow("active")
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				rl.mu.Lock()
+				defer rl.mu.Unlock()
+				if rl.leaky["a"] != nil || rl.buckets["a"] != nil || (rl.leaky["active"] == nil && rl.buckets["active"] == nil) {
+					t.Fatal("idle eviction did not preserve exactly the active bucket")
+				}
+			})
+		})
+	}
+}
+
+func TestRateLimiterDelayedTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rl := NewRateLimiter(1, time.Minute, "fixed_window")
+		t.Cleanup(rl.Stop)
+		rl.resetTicker.Stop()
+		boundary := time.Now().Add(time.Minute)
+		if !rl.Allow("k") {
+			t.Fatal("missing initial capacity")
+		}
+		time.Sleep(time.Minute + time.Second)
+		if !rl.Allow("k") {
+			t.Fatal("no capacity in new window")
+		}
+		rl.expire(boundary)
+		if rl.Allow("k") || rl.RetryAfter("k") != 59*time.Second || rl.RetryAfter("unused") != 0 {
+			t.Fatal("delayed ticker counted twice or moved the boundary")
+		}
+		time.Sleep(time.Minute)
+		if rl.RetryAfter("k") != 0 {
+			t.Fatal("expired window still throttles")
+		}
+	})
+}
+
+func TestRedisBucketWait(t *testing.T) {
+	old := *redisAddr
+	*redisAddr = "dummy"
+	defer func() { *redisAddr = old }()
+	for _, tc := range []struct {
+		strategy, value string
+		bad             bool
+		wait            bool
+	}{
+		{"token_bucket", "0", false, true},
+		{"leaky_bucket", "4", false, true},
+		{"leaky_bucket", "", false, false},
+		{"token_bucket", "bad", true, false},
+		{"token_bucket", "NaN", true, false},
+		{"token_bucket", "0.8", false, false},
+	} {
+		rl := NewRateLimiter(4, 40*time.Second, tc.strategy)
+		srv, cli := net.Pipe()
+		rl.conns <- cli
+		go func() {
+			defer srv.Close()
+			if cmd, args := parseRedisCommand(t, bufio.NewReader(srv)); cmd != "GET" || args[0] != "key" {
+				t.Error("expected GET for bucket state")
+			}
+			if tc.value == "" {
+				fmt.Fprint(srv, "$-1\r\n")
+				return
+			}
+			state := fmt.Sprintf("%s %.14g", tc.value, float64(time.Now().Add(-3*time.Second).UnixNano()))
+			fmt.Fprintf(srv, "$%d\r\n%s\r\n", len(state), state)
+		}()
+		wait, err := rl.retryAfterRedis("key")
+		rl.Stop()
+		if (err != nil) != tc.bad || (tc.wait && (wait < 6*time.Second || wait > 8*time.Second)) || (!tc.wait && wait != 0) {
+			t.Fatalf("%+v: wait %v, err %v", tc, wait, err)
+		}
+	}
+}
+
+func TestRedisDeadlinesAndConcurrentStop(t *testing.T) {
+	old, timeout := *redisAddr, *redisTimeout
+	*redisAddr, *redisTimeout = "dummy", 50*time.Millisecond
+	defer func() { *redisAddr, *redisTimeout = old, timeout }()
+	rl := NewRateLimiter(1, time.Minute, "fixed_window")
+	t.Cleanup(rl.Stop)
+	srv, cli := net.Pipe()
+	defer srv.Close()
+	rl.conns <- cli
+	if _, err := rl.allowRedis("key"); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("blocked write did not time out: %v", err)
+	}
+	rl.conns <- cli
+	if _, err := rl.redisConn(); err == nil {
+		t.Fatal("expected SetDeadline to fail for closed connection")
+	}
+	srv2, cli2 := net.Pipe()
+	defer srv2.Close()
+	rl.conns <- cli2
+	go func() { _ = readRedisRequest(bufio.NewReader(srv2)) }()
+	if _, err := rl.retryAfterRedis("key"); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("blocked read did not time out: %v", err)
+	}
+	srv3, cli3 := net.Pipe()
+	defer srv3.Close()
+	conn := &recordingConn{Conn: cli3}
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(rl.Stop)
+	}
+	wg.Wait()
+	rl.releaseRedis(conn, nil)
+	if !conn.closed.Load() || len(rl.conns) != 0 {
+		t.Fatal("in-flight connection leaked after stop")
+	}
+}
+
+func TestLeakyBucketDoesNotAccumulateNegativeDebt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rl := NewRateLimiter(2, 10*time.Second, "leaky_bucket")
+		t.Cleanup(rl.Stop)
+		if !rl.Allow("key") {
+			t.Fatal("first request denied")
+		}
+		time.Sleep(9 * time.Second)
+		if !rl.Allow("key") || !rl.Allow("key") || rl.Allow("key") {
+			t.Fatal("a drained bucket should allow exactly one full burst")
+		}
+		rl.mu.Lock()
+		defer rl.mu.Unlock()
+		if got := rl.leaky["key"].level; got != 2 {
+			t.Fatalf("unexpected level %v", got)
+		}
+	})
 }

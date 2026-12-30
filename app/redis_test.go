@@ -384,3 +384,19 @@ func TestRedisCmdStringInteger(t *testing.T) {
 		t.Fatalf("expected 5, got %q", val)
 	}
 }
+
+func TestRedisRejectsMalformedReply(t *testing.T) {
+	for _, reply := range []string{"\n", ":1\n", "$-3\r\n", "$2147483647\r\n", "$1\r\na!!"} {
+		srv, cli := net.Pipe()
+		go func() {
+			defer srv.Close()
+			_ = readRedisRequest(bufio.NewReader(srv))
+			_, _ = srv.Write([]byte(reply))
+		}()
+		_, err := redisCmdString(cli, "GET", "k")
+		cli.Close()
+		if err == nil {
+			t.Fatalf("accepted %q", reply)
+		}
+	}
+}

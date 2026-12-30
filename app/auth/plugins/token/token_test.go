@@ -313,3 +313,44 @@ func TestTokenStripAuthInvalidParams(t *testing.T) {
 		t.Fatal("header should remain when params wrong type")
 	}
 }
+
+func TestTokenRejectsEmptyOrAmbiguousCredentials(t *testing.T) {
+	t.Setenv("EMPTY_TOKEN", "")
+	t.Setenv("VALID_TOKEN", "valid")
+	t.Setenv("INVALID_TOKEN", "malformed\n")
+	in, out := TokenAuth{}, TokenAuthOut{}
+	for _, prefix := range []string{"", "Bearer "} {
+		for _, tc := range []struct {
+			ref    string
+			values []string
+		}{
+			{"env:EMPTY_TOKEN", nil},
+			{"env:EMPTY_TOKEN", []string{prefix}},
+			{"env:VALID_TOKEN", []string{prefix + "valid", prefix + "other"}},
+		} {
+			cfg := &inParams{Header: "Authorization", Prefix: prefix, Secrets: []string{tc.ref}}
+			r := &http.Request{Header: http.Header{"Authorization": tc.values}}
+			if in.Authenticate(t.Context(), r, cfg) {
+				t.Errorf("accepted %v", tc)
+			}
+		}
+	}
+	for _, ref := range []string{"env:EMPTY_TOKEN", "env:INVALID_TOKEN"} {
+		cfg := &outParams{Header: "Authorization", Prefix: "Bearer ", Secrets: []string{ref}}
+		r := &http.Request{Header: http.Header{}}
+		if err := out.AddAuth(t.Context(), r, cfg); err == nil || len(r.Header) != 0 {
+			t.Errorf("accepted %s", ref)
+		}
+	}
+	for _, params := range []map[string]any{
+		{"header": "bad name", "secrets": []string{"env:VALID_TOKEN"}},
+		{"header": "Auth", "secrets": []string{"env:VALID_TOKEN"}, "prefix": "bad\n"},
+	} {
+		if _, err := in.ParseParams(params); err == nil {
+			t.Error("invalid incoming header allowed")
+		}
+		if _, err := out.ParseParams(params); err == nil {
+			t.Error("invalid outgoing header allowed")
+		}
+	}
+}

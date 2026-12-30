@@ -43,7 +43,7 @@ AuthTranslator exposes several command‑line options:
 | `-tls-cert` and `-tls-key` | TLS certificate and key to serve HTTPS |
 | `-redis-addr` | Redis address for rate limit counters. Accepts `host:port` or a `redis://`/`rediss://` URL with optional `user:pass@` credentials. |
 | `-redis-ca` | CA certificate for verifying Redis TLS; leave empty to skip verification |
-| `-redis-timeout` | timeout for dialing Redis (default `5s`) |
+| `-redis-timeout` | timeout for Redis connection setup and commands (default `5s`) |
 | `-max_body_size` | maximum bytes buffered from request bodies; use `0` to disable |
 | `-secret-refresh` | refresh interval for cached secrets; `0` disables expiry |
 | `-read-timeout` | HTTP server read timeout (default `0` - disabled) |

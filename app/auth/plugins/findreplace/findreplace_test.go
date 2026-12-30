@@ -279,3 +279,38 @@ func TestFindReplaceMethods(t *testing.T) {
 		t.Fatalf("unexpected optional params %v", op)
 	}
 }
+
+func TestFindReplaceRejectsEmptyNeedleAndOversizedInput(t *testing.T) {
+	old := authplugins.MaxBodySize
+	authplugins.MaxBodySize = 16
+	t.Cleanup(func() { authplugins.MaxBodySize = old })
+	t.Setenv("EMPTY_NEEDLE", "")
+	p := FindReplace{}
+	cfg := &outParams{FindSecret: "env:EMPTY_NEEDLE", ReplaceSecret: "dangerousLiteral:ok"}
+	r := &http.Request{URL: &url.URL{Path: "/unchanged"}, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", 1024)))}
+	if err := p.AddAuth(t.Context(), r, cfg); err == nil || r.URL.Path != "/unchanged" {
+		t.Fatal("empty needle was accepted")
+	}
+	cfg.FindSecret = "dangerousLiteral:xx"
+	cfg.ReplaceSecret = "dangerousLiteral:y"
+	if err := p.AddAuth(t.Context(), r, cfg); err != authplugins.ErrBodyTooLarge {
+		t.Fatalf("oversized input: %v", err)
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil || len(body) != 1024 {
+		t.Fatalf("original body not restored: %d, %v", len(body), err)
+	}
+}
+
+func TestFindReplaceCanDelete(t *testing.T) {
+	p := FindReplace{}
+	cfg := &outParams{FindSecret: "dangerousLiteral:delete", ReplaceSecret: "dangerousLiteral:"}
+	r := &http.Request{URL: &url.URL{Path: "/delete"}, Body: io.NopCloser(strings.NewReader("keepdelete"))}
+	if err := p.AddAuth(t.Context(), r, cfg); err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(r.Body)
+	if err != nil || string(b) != "keep" || r.URL.Path != "/" {
+		t.Fatal("did not delete placeholder")
+	}
+}

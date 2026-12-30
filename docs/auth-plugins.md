@@ -70,7 +70,7 @@ outgoing_auth:
       header: X-Api-Key
 ```
 
-Adds the configured token to the `X-Api-Key` header on each request.
+Adds the configured token to the `X-Api-Key` header on each request. Empty or malformed values fail the request. The inbound `token` plugin requires exactly one matching, nonempty header.
 
 ### Inbound `envoy_xfcc`
 
@@ -106,7 +106,7 @@ outgoing_auth:
 ```
 
 Replaces every occurrence of the secret referenced by `find_secret` with
-the value from `replace_secret` across the URL, headers and body.
+the value from `replace_secret` across the URL, headers and body. The search string must be nonempty. An empty replacement removes matches. Both the input body and the result must fit `-max_body_size` (10 MiB by default).
 
 ### Outbound `azure_managed_identity`
 
