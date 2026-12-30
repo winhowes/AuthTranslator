@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"testing"
+)
 
 func TestValidateConfig(t *testing.T) {
 	good := Config{Integrations: []Integration{{Name: "a", Destination: "http://ex"}}}
@@ -166,6 +171,30 @@ func TestConfigDestinationProtocols(t *testing.T) {
 		c := Config{Integrations: []Integration{i}}
 		if (validateConfig(&c) == nil) != tc.valid || (prepareIntegration(&i) == nil) != tc.valid {
 			t.Errorf("unexpected validation result for %s", tc.url)
+		}
+	}
+}
+
+func TestDestinationSchemeSchemaMatchesRuntime(t *testing.T) {
+	raw, err := os.ReadFile("../schemas/config.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Definitions map[string]struct {
+			Properties map[string]struct{ Pattern string }
+		}
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	pattern := regexp.MustCompile(schema.Definitions["integration"].Properties["destination"].Pattern)
+	for _, scheme := range []string{"http", "HTTPS", "ws", "wss", "WsS", "w", "wsx", "ftp", "file"} {
+		dest := scheme + "://example.com/v1"
+		i := Integration{Name: "test", Destination: dest}
+		allowed := validateConfig(&Config{Integrations: []Integration{i}}) == nil
+		if pattern.MatchString(dest) != allowed {
+			t.Errorf("schema and proxy disagree on %s", dest)
 		}
 	}
 }

@@ -17,7 +17,7 @@
         "name": { "type": "string", "pattern": "^[a-zA-Z0-9._-]+$" },
         "destination": {
           "type": "string",
-          "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://|^[Ww][Ss]?://",
+          "pattern": "^([Hh][Tt][Tt][Pp][Ss]?|[Ww][Ss][Ss]?)://",
           "anyOf": [
             { "format": "uri" },
             { "pattern": "^[a-zA-Z][a-zA-Z0-9+.-]*://[^/]*\\*[^/]*(/.*)?$" }

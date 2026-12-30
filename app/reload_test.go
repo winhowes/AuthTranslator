@@ -22,6 +22,16 @@ func resetDenylistState() {
 	denylists.Unlock()
 }
 
+// A reload changes process-wide flags. Restore the values even on failure
+// so tests can run in any order or be repeated in the same process.
+func preserveReloadPaths(t *testing.T) {
+	t.Helper()
+	cfg, al, dl := *configFile, *allowlistFile, *denylistFile
+	t.Cleanup(func() {
+		*configFile, *allowlistFile, *denylistFile = cfg, al, dl
+	})
+}
+
 func writeEmptyDenylist(t *testing.T) string {
 	t.Helper()
 	f, err := os.CreateTemp("", "dl*.yaml")
@@ -36,6 +46,7 @@ func writeEmptyDenylist(t *testing.T) string {
 }
 
 func TestReloadAllowlistStale(t *testing.T) {
+	preserveReloadPaths(t)
 	// reset global state
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
@@ -106,6 +117,7 @@ func TestReloadAllowlistStale(t *testing.T) {
 }
 
 func TestReloadClearsSecretCache(t *testing.T) {
+	preserveReloadPaths(t)
 	// reset global state
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
@@ -185,6 +197,7 @@ func TestReloadMissingConfig(t *testing.T) {
 }
 
 func TestReloadMultipleIntegrationsRemainDistinct(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -244,6 +257,7 @@ func TestReloadMultipleIntegrationsRemainDistinct(t *testing.T) {
 }
 
 func TestReloadIntegrationError(t *testing.T) {
+	preserveReloadPaths(t)
 	// reset global state
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
@@ -293,6 +307,7 @@ func TestReloadIntegrationError(t *testing.T) {
 }
 
 func TestReloadPrepareIntegrationFailureRollsBack(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -350,6 +365,7 @@ func TestReloadPrepareIntegrationFailureRollsBack(t *testing.T) {
 }
 
 func TestReloadDenylistLoadError(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -417,6 +433,7 @@ func TestReloadDenylistLoadError(t *testing.T) {
 }
 
 func TestReloadInvalidAllowlist(t *testing.T) {
+	preserveReloadPaths(t)
 	// reset global state
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
@@ -456,6 +473,7 @@ func TestReloadInvalidAllowlist(t *testing.T) {
 }
 
 func TestReloadInvalidAllowlistKeepsExistingIntegrations(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -512,6 +530,7 @@ func TestReloadInvalidAllowlistKeepsExistingIntegrations(t *testing.T) {
 }
 
 func TestReloadInvalidDenylist(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -559,6 +578,7 @@ func TestReloadInvalidDenylist(t *testing.T) {
 }
 
 func TestReloadInvalidDenylistRestoresPreviousState(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -645,6 +665,7 @@ func TestReloadInvalidDenylistRestoresPreviousState(t *testing.T) {
 }
 
 func TestReloadDenylistMissing(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -720,6 +741,7 @@ func TestReloadDenylistMissing(t *testing.T) {
 }
 
 func TestReloadSetDenylistError(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -789,6 +811,7 @@ func TestReloadSetDenylistError(t *testing.T) {
 }
 
 func TestReloadSetDenylistErrorRestoresExistingState(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -990,6 +1013,7 @@ func TestReloadAllowlistMissing(t *testing.T) {
 }
 
 func TestReloadDuplicateIntegration(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -1075,6 +1099,7 @@ func TestReloadRemoteSources(t *testing.T) {
 }
 
 func TestReloadSetAllowlistError(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
@@ -1137,6 +1162,7 @@ func TestReloadSetAllowlistError(t *testing.T) {
 }
 
 func TestReloadSetAllowlistErrorRestoresExistingState(t *testing.T) {
+	preserveReloadPaths(t)
 	integrations.Lock()
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()

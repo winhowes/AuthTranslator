@@ -215,9 +215,9 @@ func (errReadCloser) Close() error             { return nil }
 func TestFindReplaceEdgeCases(t *testing.T) {
 	secrets.Register(failPlugin{})
 	p := FindReplace{}
-	t.Setenv("FIND", "a")
-	t.Setenv("REP", "b")
-	cfg := &outParams{FindSecret: "env:FIND", ReplaceSecret: "env:REP"}
+	t.Setenv("EDGE_FIND", "a")
+	t.Setenv("EDGE_REPLACE", "b")
+	cfg := &outParams{FindSecret: "env:EDGE_FIND", ReplaceSecret: "env:EDGE_REPLACE"}
 
 	// invalid params type
 	r := &http.Request{URL: &url.URL{Path: "/"}, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}
@@ -229,11 +229,11 @@ func TestFindReplaceEdgeCases(t *testing.T) {
 		t.Fatal("expected error")
 	}
 	// secret load error
-	badCfg := &outParams{FindSecret: "fail:x", ReplaceSecret: "env:REP"}
+	badCfg := &outParams{FindSecret: "fail:x", ReplaceSecret: "env:EDGE_REPLACE"}
 	if err := p.AddAuth(context.Background(), r, badCfg); err == nil {
 		t.Fatal("expected error")
 	}
-	badCfg = &outParams{FindSecret: "env:FIND", ReplaceSecret: "fail:x"}
+	badCfg = &outParams{FindSecret: "env:EDGE_FIND", ReplaceSecret: "fail:x"}
 	if err := p.AddAuth(context.Background(), r, badCfg); err == nil {
 		t.Fatal("expected error")
 	}
