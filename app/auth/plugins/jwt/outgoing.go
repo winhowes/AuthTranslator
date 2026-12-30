@@ -2,49 +2,61 @@ package jwt
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"net/http"
 
-	"github.com/winhowes/AuthTranslator/app/auth"
-	"github.com/winhowes/AuthTranslator/app/secrets"
+	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/metrics"
 )
 
-// outParams configures JWT forwarding on outgoing requests.
 type outParams struct {
-	Secrets []string `json:"secrets"`
-	Header  string   `json:"header"`
-	Prefix  string   `json:"prefix"`
+	SigningOptions
+	Secrets           []string `json:"secrets"`
+	Header            string   `json:"header"`
+	Prefix            string   `json:"prefix"`
+	SubjectFromCaller bool     `json:"subject_from_caller"`
+	signer            *Signer
 }
 
 type JWTAuthOut struct{}
 
 func (j *JWTAuthOut) Name() string             { return "jwt" }
 func (j *JWTAuthOut) RequiredParams() []string { return []string{"secrets"} }
-func (j *JWTAuthOut) OptionalParams() []string { return []string{"header", "prefix"} }
+func (j *JWTAuthOut) OptionalParams() []string {
+	return []string{"header", "prefix", "algorithm", "key_id", "issuer", "subject", "subject_from_caller", "audience", "ttl", "claims"}
+}
 
-func (j *JWTAuthOut) ParseParams(m map[string]interface{}) (interface{}, error) {
+func (j *JWTAuthOut) ParseParams(m map[string]any) (any, error) {
 	p, err := authplugins.ParseParams[outParams](m)
 	if err != nil {
 		return nil, err
 	}
-	if len(p.Secrets) == 0 {
-		return nil, fmt.Errorf("missing secrets")
+	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
+		return nil, err
 	}
-	if p.Header == "" {
-		p.Header = "Authorization"
+	if p.SubjectFromCaller && p.Subject != "" {
+		return nil, errors.New("subject and subject_from_caller cannot both be set")
 	}
-	if p.Prefix == "" {
-		p.Prefix = "Bearer "
+	p.signer, err = NewSigner(p.Secrets, p.SigningOptions)
+	if err != nil {
+		return nil, err
 	}
 	return p, nil
 }
 
-func (j *JWTAuthOut) AddAuth(ctx context.Context, r *http.Request, p interface{}) error {
+func (j *JWTAuthOut) AddAuth(ctx context.Context, r *http.Request, p any) error {
 	cfg, ok := p.(*outParams)
-	if !ok || len(cfg.Secrets) == 0 {
-		return fmt.Errorf("invalid config")
+	if !ok || cfg == nil || cfg.signer == nil {
+		return errors.New("invalid JWT config")
 	}
-	tok, err := secrets.LoadRandomSecret(ctx, cfg.Secrets)
+	var subject string
+	if cfg.SubjectFromCaller {
+		subject = metrics.Caller(ctx)
+		if subject == "" || subject == "*" {
+			return errors.New("JWT subject requires an identified caller")
+		}
+	}
+	tok, err := cfg.signer.Sign(ctx, subject)
 	if err != nil {
 		return err
 	}

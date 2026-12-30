@@ -1,0 +1,25 @@
+# Machine clients send an Authorization bearer token on the opening GET.
+# Replace example URLs and configure listener TLS separately.
+integrations:
+  - name: events
+    destination: wss://events.example.com/v1
+    incoming_auth:
+      - type: jwt
+        params:
+          algorithm: RS256
+          secrets: [file:/run/secrets/caller-public.pem]
+          issuer: https://identity.example.com
+          audience: events-proxy
+          require_exp: true
+    outgoing_auth:
+      - type: jwt
+        params:
+          algorithm: EdDSA
+          secrets: [file:/run/secrets/events-private.pem]
+          key_id: events-1
+          issuer: events-proxy
+          subject_from_caller: true
+          audience: events-api
+          ttl: 2m
+          claims:
+            scope: events.read

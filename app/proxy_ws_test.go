@@ -4,18 +4,26 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha1"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	jose "github.com/golang-jwt/jwt/v5"
 	"golang.org/x/net/websocket"
 )
 
@@ -336,5 +344,98 @@ func TestWebSocketTransportWithCustomHTTP1Client(t *testing.T) {
 	got := proxy.Transport.(*http.Transport)
 	if got == transport || !got.DisableKeepAlives || got.TLSClientConfig == nil || len(got.TLSClientConfig.NextProtos) != 1 || got.TLSClientConfig.NextProtos[0] != "http/1.1" || transport.TLSClientConfig != nil {
 		t.Fatal("WebSocket TLS configuration must remain independent")
+	}
+}
+
+func TestSignedWebSocketExample(t *testing.T) {
+	caller, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, signer, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicDER, err := x509.MarshalPKIXPublicKey(&caller.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateDER, err := x509.MarshalPKCS8PrivateKey(signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyRef := func(name, kind string, der []byte) []string {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return []string{"file:" + path}
+	}
+	upstream := httptest.NewTLSServer(websocket.Handler(func(conn *websocket.Conn) {
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		r := conn.Request()
+		auth := r.Header.Values("Authorization")
+		if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") || r.URL.Path != "/v1/alerts" {
+			t.Error("wrong upstream WebSocket request")
+			return
+		}
+		token, err := jose.Parse(strings.TrimPrefix(auth[0], "Bearer "), func(*jose.Token) (any, error) { return pub, nil }, jose.WithValidMethods([]string{"EdDSA"}), jose.WithIssuer("events-proxy"), jose.WithAudience("events-api"), jose.WithSubject("worker"), jose.WithExpirationRequired())
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		claims := token.Claims.(jose.MapClaims)
+		if token.Header["kid"] != "events-1" || claims["scope"] != "events.read" || claims["exp"].(float64)-claims["iat"].(float64) != 120 || claims["private"] != nil {
+			t.Error("unexpected outgoing JWT claims")
+			return
+		}
+		if err := websocket.Message.Send(conn, claims["jti"]); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer upstream.Close()
+	config, err := loadConfig("../examples/signed-websocket.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := &config.Integrations[0]
+	i.Destination = "wss://" + upstream.Listener.Addr().String() + "/v1"
+	i.IncomingAuth[0].Params["secrets"] = keyRef("verify.pem", "PUBLIC KEY", publicDER)
+	i.OutgoingAuth[0].Params["secrets"] = keyRef("sign.pem", "PRIVATE KEY", privateDER)
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	roots := x509.NewCertPool()
+	roots.AddCert(upstream.Certificate())
+	i.webSocketProxy.Transport.(*http.Transport).TLSClientConfig.RootCAs = roots
+	proxy := httptest.NewServer(http.HandlerFunc(proxyHandler))
+	defer proxy.Close()
+	cfg, err := websocket.NewConfig("ws://"+proxy.Listener.Addr().String()+"/alerts", "https://app.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Header.Set("X-AT-Int", i.Name)
+	incoming, err := jose.NewWithClaims(jose.SigningMethodRS256, jose.MapClaims{"iss": "https://identity.example.com", "aud": "events-proxy", "exp": time.Now().Add(time.Minute).Unix(), "sub": "worker", "private": "do-not-copy"}).SignedString(caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Header.Set("Authorization", "Bearer "+incoming)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var last string
+	for range 2 {
+		conn, err := cfg.DialContext(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		var id string
+		err = websocket.Message.Receive(conn, &id)
+		conn.Close()
+		if err != nil || id == "" || id == last {
+			t.Fatal("missing or duplicate signed assertion", err)
+		}
+		last = id
 	}
 }

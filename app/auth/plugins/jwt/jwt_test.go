@@ -3,8 +3,6 @@ package jwt
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
@@ -15,6 +13,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,30 +72,64 @@ func TestJWTAuthFail(t *testing.T) {
 	}
 }
 
+const signingSecret = "32-byte-test-signing-secret-12345"
+
 func TestJWTOutgoingAddAuth(t *testing.T) {
+	secrets.ClearCache()
+	t.Setenv("SIGNING_KEY", signingSecret)
 	r := &http.Request{Header: http.Header{}}
-	p := JWTAuthOut{}
-	t.Setenv("TOK", "tok123")
-	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:TOK"}})
+	out := JWTAuthOut{}
+	params, err := out.ParseParams(map[string]any{
+		"secrets": []string{"env:SIGNING_KEY"}, "issuer": "test-issuer", "subject": "alice", "audience": "api",
+		"ttl": "90s", "key_id": "key-1", "claims": map[string]any{"rights": []string{"read", "write"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if got := r.Header.Get("Authorization"); got != "Bearer tok123" {
-		t.Fatalf("expected 'Bearer tok123', got %s", got)
+	before := time.Now().Unix()
+	var previous string
+	for range 2 {
+		if err := out.AddAuth(t.Context(), r, params); err != nil {
+			t.Fatal(err)
+		}
+		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || raw == previous || strings.Contains(raw, signingSecret) {
+			t.Fatal("expected a fresh signed bearer token")
+		}
+		previous = raw
+		header, claims := checkSignedToken(t, raw, "HS256", []byte(signingSecret))
+		if header["kid"] != "key-1" || claims["iss"] != "test-issuer" || claims["sub"] != "alice" || claims["aud"] != "api" || claims["jti"] == "" || claims["jti"] == nil || len(claims["rights"].([]any)) != 2 {
+			t.Fatalf("unexpected header or claims: %v %v", header, claims)
+		}
+		iat := int64(claims["iat"].(float64))
+		if iat < before || iat > time.Now().Unix() || int64(claims["exp"].(float64))-iat != 90 {
+			t.Fatal("unexpected token lifetime")
+		}
 	}
 }
+
 func TestVerifyHS256(t *testing.T) {
-	key := []byte("k")
-	parts := strings.Split(makeHS256Token("a", "s", string(key), time.Now().Add(time.Hour).Unix()), ".")
-	if !verifyHS256(parts, key) {
-		t.Fatal("verifyHS256 should succeed")
+	secrets.ClearCache()
+	t.Setenv("JWT_VERIFY_HMAC", signingSecret)
+	j := JWTAuth{}
+	cfg, err := j.ParseParams(map[string]any{"secrets": []string{"env:JWT_VERIFY_HMAC"}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	bad := []string{parts[0], parts[1], parts[2] + "bad"}
-	if verifyHS256(bad, key) {
-		t.Fatal("verifyHS256 should fail")
+	token := makeHS256Token("a", "s", signingSecret, time.Now().Add(time.Hour).Unix())
+	r := &http.Request{Header: http.Header{"Authorization": {"Bearer " + token}}}
+	if _, ok := j.Identify(r, cfg); ok {
+		t.Fatal("identified before authentication")
+	}
+	if !j.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("valid signature rejected")
+	}
+	r.Header.Set("Authorization", "Bearer "+token+"bad")
+	if j.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("invalid signature accepted")
+	}
+	if _, ok := j.Identify(r, cfg); ok {
+		t.Fatal("identified a changed token")
 	}
 }
 
@@ -269,24 +302,26 @@ func TestJWTOutgoingEdgeCases(t *testing.T) {
 	if h := r.Header.Get("Authorization"); h != "" {
 		t.Fatalf("expected empty header, got %s", h)
 	}
-	// secret load error
-	r = &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), r, &outParams{Secrets: []string{"fail:oops"}}); err == nil {
-		t.Fatal("expected error")
-	}
-	if h := r.Header.Get("Authorization"); h != "" {
-		t.Fatalf("expected empty header, got %s", h)
-	}
-	// custom header/prefix success
-	t.Setenv("TOK", "t1")
-	r = &http.Request{Header: http.Header{}}
-	cfg := &outParams{Secrets: []string{"env:TOK"}, Header: "Authz", Prefix: "pre "}
-	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
+	cfg, err := p.ParseParams(map[string]any{"secrets": []string{"fail:oops"}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := r.Header.Get("Authz"); got != "pre t1" {
-		t.Fatalf("expected 'pre t1', got %s", got)
+	if err := p.AddAuth(t.Context(), r, cfg); err == nil || r.Header.Get("Authorization") != "" {
+		t.Fatal("expected key load failure")
 	}
+	t.Setenv("OUT_CUSTOM", signingSecret)
+	cfg, err = p.ParseParams(map[string]any{"secrets": []string{"env:OUT_CUSTOM"}, "header": "Authz", "prefix": "pre "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AddAuth(t.Context(), r, cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := strings.CutPrefix(r.Header.Get("Authz"), "pre ")
+	if !ok {
+		t.Fatal("missing custom prefix")
+	}
+	checkSignedToken(t, raw, "HS256", []byte(signingSecret))
 }
 
 func TestJWTOutgoingParseParams(t *testing.T) {
@@ -306,7 +341,7 @@ func TestJWTOutgoingParseParams(t *testing.T) {
 	if req := p.RequiredParams(); len(req) != 1 || req[0] != "secrets" {
 		t.Fatalf("unexpected required params: %v", req)
 	}
-	if opt := p.OptionalParams(); len(opt) != 2 || opt[0] != "header" {
+	if opt := p.OptionalParams(); !slices.Contains(opt, "header") || !slices.Contains(opt, "algorithm") {
 		t.Fatalf("unexpected optional params: %v", opt)
 	}
 }
@@ -354,7 +389,10 @@ func TestJWTAuthSecretLoadFail(t *testing.T) {
 	tok := makeHS256Token("aud", "u", "key", time.Now().Add(time.Hour).Unix())
 	r := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
 	p := JWTAuth{}
-	cfg := &inParams{Secrets: []string{"fail:oops"}, Header: "Authorization", Prefix: "Bearer "}
+	cfg, err := p.ParseParams(map[string]any{"secrets": []string{"fail:oops"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected failure when secret load fails")
 	}
@@ -421,8 +459,8 @@ func TestJWTAuthNoExpOrInvalidExp(t *testing.T) {
 	claims["exp"] = "notanumber"
 	tok = makeHS256ClaimsToken(key, claims)
 	r = &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tok}}}
-	if !p.Authenticate(context.Background(), r, cfg) {
-		t.Fatal("non numeric exp should authenticate")
+	if p.Authenticate(context.Background(), r, cfg) {
+		t.Fatal("non numeric exp should be rejected")
 	}
 }
 
@@ -430,8 +468,8 @@ func TestJWTOutgoingAddAuthMultipleSecrets(t *testing.T) {
 	secrets.ClearCache()
 	r := &http.Request{Header: http.Header{}}
 	p := JWTAuthOut{}
-	t.Setenv("TOK1", "tok1")
-	t.Setenv("TOK2", "tok2")
+	t.Setenv("TOK1", signingSecret+"1")
+	t.Setenv("TOK2", signingSecret+"2")
 	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:TOK1", "env:TOK2"}})
 	if err != nil {
 		t.Fatal(err)
@@ -439,10 +477,18 @@ func TestJWTOutgoingAddAuthMultipleSecrets(t *testing.T) {
 	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
 		t.Fatal(err)
 	}
-	got := r.Header.Get("Authorization")
-	if got != "Bearer tok1" && got != "Bearer tok2" {
-		t.Fatalf("unexpected header %s", got)
+	parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
+	if len(parts) != 3 {
+		t.Fatal("expected a compact JWS")
 	}
+	for _, k := range []string{signingSecret + "1", signingSecret + "2"} {
+		mac := hmac.New(sha256.New, []byte(k))
+		mac.Write([]byte(parts[0] + "." + parts[1]))
+		if parts[2] == base64.RawURLEncoding.EncodeToString(mac.Sum(nil)) {
+			return
+		}
+	}
+	t.Fatal("token was not signed with either configured key")
 }
 
 func TestJWTAuthMultipleSecrets(t *testing.T) {
@@ -527,80 +573,5 @@ func TestJWTAuthenticatePrefixMismatchAndParseError(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer badtoken")
 	if j.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected malformed token to fail")
-	}
-}
-
-func TestVerifyRS256FailurePaths(t *testing.T) {
-	parts := []string{"a", "b", "sig"}
-	if verifyRS256(parts, []byte("notpem")) {
-		t.Fatal("expected false for bad pem")
-	}
-	pemData := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("bad")})
-	if verifyRS256(parts, pemData) {
-		t.Fatal("expected false for parse error")
-	}
-	pemData = pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: []byte("bad")})
-	if verifyRS256(parts, pemData) {
-		t.Fatal("expected false for RSA PUBLIC KEY parse error")
-	}
-	pemData = pem.EncodeToMemory(&pem.Block{Type: "UNHANDLED", Bytes: []byte("bad")})
-	if verifyRS256(parts, pemData) {
-		t.Fatal("expected false for unsupported block type")
-	}
-	eckey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	pubBytes, _ := x509.MarshalPKIXPublicKey(&eckey.PublicKey)
-	pemData = pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubBytes})
-	if verifyRS256(parts, pemData) {
-		t.Fatal("expected false for non-RSA key")
-	}
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pubBytes, err = x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pemData = pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubBytes})
-	badParts := []string{parts[0], parts[1], "!!"}
-	if verifyRS256(badParts, pemData) {
-		t.Fatal("expected false for bad signature")
-	}
-}
-
-func TestIsRSAPublicPEM(t *testing.T) {
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pubBytes, err := x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !isRSAPublicPEM(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubBytes})) {
-		t.Fatal("expected PUBLIC KEY rsa pem to be detected")
-	}
-	if isRSAPublicPEM(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("bad")})) {
-		t.Fatal("expected invalid PUBLIC KEY pem to return false")
-	}
-	if !isRSAPublicPEM(pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&rsaKey.PublicKey)})) {
-		t.Fatal("expected RSA PUBLIC KEY pem to be detected")
-	}
-	if isRSAPublicPEM([]byte("not pem")) {
-		t.Fatal("expected non-pem data to return false")
-	}
-	if isRSAPublicPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("x")})) {
-		t.Fatal("expected non-key pem block to return false")
-	}
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ecPubBytes, err := x509.MarshalPKIXPublicKey(&ecKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if isRSAPublicPEM(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ecPubBytes})) {
-		t.Fatal("expected non-rsa public key to return false")
 	}
 }

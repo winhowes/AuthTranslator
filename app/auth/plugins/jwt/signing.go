@@ -1,0 +1,209 @@
+package jwt
+
+import (
+	"context"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"strings"
+	"sync"
+	"time"
+
+	jose "github.com/golang-jwt/jwt/v5"
+	"github.com/winhowes/AuthTranslator/app/secrets"
+)
+
+// SigningOptions is shared by the outgoing JWT plugin and OAuth assertions.
+type SigningOptions struct {
+	Algorithm string            `json:"algorithm"`
+	KeyID     string            `json:"key_id"`
+	Issuer    string            `json:"issuer"`
+	Subject   string            `json:"subject"`
+	Audience  jose.ClaimStrings `json:"audience"`
+	TTL       string            `json:"ttl"`
+	Claims    map[string]any    `json:"claims"`
+}
+
+func supported(alg string) bool {
+	switch alg {
+	case "HS256", "RS256", "PS256", "ES256", "EdDSA":
+		return true
+	}
+	return false
+}
+
+// Signer caches parsed keys, never encoded tokens. It is safe for concurrent use.
+type Signer struct {
+	method jose.SigningMethod
+	refs   []string
+	keys   keyCache
+	keyID  string
+	ttl    time.Duration
+	claims jose.MapClaims
+}
+
+// NewSigner validates all static parameters without resolving private keys.
+func NewSigner(refs []string, opts SigningOptions) (*Signer, error) {
+	if len(refs) == 0 {
+		return nil, errors.New("missing secrets")
+	}
+	if opts.Algorithm == "" {
+		opts.Algorithm = "HS256"
+	}
+	if !supported(opts.Algorithm) {
+		return nil, errors.New("unsupported JWT algorithm")
+	}
+	if opts.TTL == "" {
+		opts.TTL = "5m"
+	}
+	ttl, err := time.ParseDuration(opts.TTL)
+	if err != nil || ttl < time.Second || ttl%time.Second != 0 {
+		return nil, errors.New("ttl must be a positive whole number of seconds")
+	}
+	claims := make(jose.MapClaims, len(opts.Claims)+3)
+	for k, v := range opts.Claims {
+		switch k {
+		case "iat", "exp", "jti", "nbf", "iss", "sub", "aud":
+			return nil, fmt.Errorf("reserved claim %q in claims", k)
+		}
+		if strings.TrimSpace(k) == "" {
+			return nil, errors.New("empty claim name")
+		}
+		claims[k] = v
+	}
+	if opts.Issuer != "" {
+		claims["iss"] = opts.Issuer
+	}
+	if opts.Subject != "" {
+		claims["sub"] = opts.Subject
+	}
+	for _, aud := range opts.Audience {
+		if aud == "" {
+			return nil, errors.New("empty audience")
+		}
+	}
+	if len(opts.Audience) == 1 {
+		claims["aud"] = opts.Audience[0]
+	} else if len(opts.Audience) > 1 {
+		claims["aud"] = opts.Audience
+	}
+	return &Signer{method: jose.GetSigningMethod(opts.Algorithm), refs: refs, keyID: opts.KeyID, ttl: ttl, claims: claims}, nil
+}
+
+// Sign creates a unique compact JWS. subject, when nonempty, is supplied by
+// trusted caller-identification middleware, never by an arbitrary request header.
+func (s *Signer) Sign(ctx context.Context, subject string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	secret, err := secrets.LoadRandomSecret(ctx, s.refs)
+	if err != nil {
+		return "", errors.New("cannot load JWT signing key")
+	}
+	key, err := s.keys.get(s.method.Alg(), secret, true, len(s.refs))
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	var id [16]byte
+	rand.Read(id[:])
+	claims := make(jose.MapClaims, len(s.claims)+4)
+	maps.Copy(claims, s.claims)
+	claims["iat"] = now.Unix()
+	claims["exp"] = now.Add(s.ttl).Unix()
+	claims["jti"] = base64.RawURLEncoding.EncodeToString(id[:])
+	if subject != "" {
+		claims["sub"] = subject
+	}
+	token := jose.NewWithClaims(s.method, claims)
+	if s.keyID != "" {
+		token.Header["kid"] = s.keyID
+	}
+	return token.SignedString(key)
+}
+
+// Bound the cache by the configured rotation set. Resolve references on
+// every call so secret refresh and reload pick up changed key material.
+type keyCache struct {
+	mu     sync.Mutex
+	parsed map[string]any
+}
+
+func (c *keyCache) get(alg, material string, private bool, limit int) (any, error) {
+	if alg == "HS256" {
+		// An older outgoing jwt config may still point at a bearer token.
+		// A credential already sent over the wire must not become a MAC key.
+		if private && isCompactJWT(material) {
+			return nil, errors.New("expected a JWT signing key, got a token: use the token plugin for static JWTs")
+		}
+		if strings.TrimSpace(material) == "" || strings.Contains(material, "-----BEGIN ") || (private && len(material) < 32) {
+			return nil, errors.New("HS256 signing requires a non-PEM secret of at least 32 bytes")
+		}
+		return []byte(material), nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if key, ok := c.parsed[material]; ok {
+		return key, nil
+	}
+	key, err := parsePEMKey(alg, material, private)
+	if err != nil {
+		return nil, err
+	}
+	if c.parsed == nil || len(c.parsed) >= limit {
+		c.parsed = make(map[string]any)
+	}
+	c.parsed[material] = key
+	return key, nil
+}
+
+func isCompactJWT(value string) bool {
+	value = strings.TrimPrefix(strings.TrimSpace(value), "Bearer ")
+	if strings.Count(value, ".") != 2 {
+		return false
+	}
+	encoded, _, _ := strings.Cut(value, ".")
+	header, err := base64.RawURLEncoding.DecodeString(encoded)
+	var h struct {
+		Algorithm string `json:"alg"`
+	}
+	return err == nil && json.Unmarshal(header, &h) == nil && h.Algorithm != ""
+}
+
+func parsePEMKey(alg, material string, private bool) (any, error) {
+	data := []byte(material)
+	switch alg {
+	case "RS256", "PS256":
+		if !private {
+			return jose.ParseRSAPublicKeyFromPEM(data)
+		}
+		key, err := jose.ParseRSAPrivateKeyFromPEM(data)
+		if err != nil || key.N.BitLen() < 2048 {
+			return nil, errors.New("RSA signing requires a PEM private key of at least 2048 bits")
+		}
+		return key, nil
+	case "ES256":
+		if private {
+			key, err := jose.ParseECPrivateKeyFromPEM(data)
+			if err == nil && key.Curve == elliptic.P256() {
+				return key, nil
+			}
+		} else {
+			key, err := jose.ParseECPublicKeyFromPEM(data)
+			if err == nil && key.Curve == elliptic.P256() {
+				return key, nil
+			}
+		}
+		return nil, errors.New("ES256 requires a P-256 key")
+	case "EdDSA":
+		if private {
+			return jose.ParseEdPrivateKeyFromPEM(data)
+		}
+		return jose.ParseEdPublicKeyFromPEM(data)
+	}
+	return nil, errors.New("unsupported JWT algorithm")
+}

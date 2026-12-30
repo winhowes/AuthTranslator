@@ -75,3 +75,62 @@ func TestLoggerAccessors(t *testing.T) {
 		t.Fatal("expected nil logger to reset to discard logger")
 	}
 }
+
+func TestBearerCredentialsAndVerifiedIdentity(t *testing.T) {
+	var header, prefix string
+	if err := BearerHeader(&header, &prefix, nil); err != nil || header != "Authorization" || prefix != "Bearer " {
+		t.Fatal(header, prefix, err)
+	}
+	for _, tc := range []struct{ header, prefix string }{{"a b", ""}, {"X-Key", "bad\n"}} {
+		if BearerHeader(&tc.header, &tc.prefix, map[string]any{"prefix": tc.prefix}) == nil {
+			t.Fatal("invalid header config accepted")
+		}
+	}
+	r := &http.Request{Header: http.Header{}}
+	if _, ok := Credential(r, header, prefix); ok {
+		t.Fatal("accepted missing credentials")
+	}
+	for _, input := range []string{"Bearer ", "Bearer a b", "Token abc", "Bearer abc\tdef"} {
+		r.Header.Set(header, input)
+		if _, ok := Credential(r, header, prefix); ok {
+			t.Fatalf("accepted %q", input)
+		}
+	}
+	r.Header.Set(header, "beARer  abc")
+	if v, ok := Credential(r, header, prefix); !ok || v != "abc" {
+		t.Fatal(v)
+	}
+	r.Header.Add(header, "Bearer def")
+	if _, ok := Credential(r, header, prefix); ok {
+		t.Fatal("accepted duplicate credentials")
+	}
+	r.Header.Set("X-Token", "Key xyz")
+	if v, ok := Credential(r, "X-Token", "Key "); !ok || v != "xyz" {
+		t.Fatal(v)
+	}
+	if _, ok := VerifiedToken(r.Context()); ok {
+		t.Fatal("unverified caller token available")
+	}
+	config := new(int)
+	SetVerifiedToken(r, config, "xyz", "alice")
+	if _, ok := VerifiedSubject(r, new(int), "xyz"); ok {
+		t.Fatal("identity leaked to another plugin")
+	}
+	if _, ok := VerifiedSubject(r, config, "changed"); ok {
+		t.Fatal("changed credential accepted")
+	}
+	if id, ok := VerifiedSubject(r, config, "xyz"); !ok || id != "alice" {
+		t.Fatal(id)
+	}
+	if v, ok := VerifiedToken(r.Context()); !ok || v != "xyz" {
+		t.Fatal("verified token missing")
+	}
+	saved := r.Context()
+	ClearVerifiedToken(r)
+	if _, ok := VerifiedToken(saved); ok {
+		t.Fatal("verified token retained in request context")
+	}
+	if _, ok := VerifiedSubject(r, config, "xyz"); ok {
+		t.Fatal("verified subject retained")
+	}
+}

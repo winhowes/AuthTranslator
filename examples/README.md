@@ -8,6 +8,10 @@ This folder holds **runnable snippets** you can copy‑paste while reading the d
 | `allowlist.yaml` | Grants caller `demo-user` the `post_as` capability.              |
 | `denylist.yaml`  | Blocks Slack posts to the sample `bad-channel`.                  |
 
+## JWT signing and WebSockets
+
+[`signed-websocket.yaml`](signed-websocket.yaml) verifies an inbound RS256 token and signs a new Ed25519 assertion for a WSS upstream. Replace the endpoints, mount the two PEM keys and use a WebSocket client that can send a bearer header. See [JWT configuration](../docs/auth-plugins.md#outbound-jwt) for migration from static JWTs.
+
 ## Quick try‑out
 
 ```bash

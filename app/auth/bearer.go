@@ -1,0 +1,94 @@
+package authplugins
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+
+	"golang.org/x/net/http/httpguts"
+)
+
+// BearerHeader validates the configured credential header. An explicitly
+// empty prefix is useful for services that expect only the token.
+func BearerHeader(header, prefix *string, params map[string]any) error {
+	if *header == "" {
+		*header = "Authorization"
+	}
+	if _, set := params["prefix"]; !set {
+		*prefix = "Bearer "
+	}
+	if !httpguts.ValidHeaderFieldName(*header) || !httpguts.ValidHeaderFieldValue(*prefix) {
+		return errors.New("invalid credential header or prefix")
+	}
+	return nil
+}
+
+// Credential rejects ambiguous credentials instead of silently using the
+// first field. Standard bearer schemes are case-insensitive.
+func Credential(r *http.Request, header, prefix string) (string, bool) {
+	values := r.Header.Values(header)
+	if len(values) != 1 {
+		return "", false
+	}
+	v := values[0]
+	if prefix == "Bearer " && len(v) >= len(prefix) && strings.EqualFold(v[:len(prefix)], prefix) {
+		v = strings.TrimLeft(v[len(prefix):], " ")
+	} else {
+		var ok bool
+		if v, ok = strings.CutPrefix(v, prefix); !ok {
+			return "", false
+		}
+	}
+	return v, v != "" && !strings.ContainsAny(v, " \t\r\n")
+}
+
+type verifiedTokenKey struct{}
+type verifiedToken struct {
+	params         any
+	token, subject string
+}
+
+// SetVerifiedToken records a successfully verified credential for this request.
+// It lets Identify reuse the authenticated subject and explicitly configured
+// OAuth token exchanges use the credential after the inbound header is stripped.
+func SetVerifiedToken[T any](r *http.Request, params *T, token, subject string) {
+	slot := new(atomic.Pointer[verifiedToken])
+	slot.Store(&verifiedToken{params, token, subject})
+	*r = *r.WithContext(context.WithValue(r.Context(), verifiedTokenKey{}, slot))
+}
+
+// ClearVerifiedToken releases the caller credential before handing the
+// request to metrics and the transport, including long-lived tunnels.
+func ClearVerifiedToken(r *http.Request) {
+	if slot, ok := r.Context().Value(verifiedTokenKey{}).(*atomic.Pointer[verifiedToken]); ok {
+		slot.Store(nil)
+	}
+}
+
+func verified(ctx context.Context) *verifiedToken {
+	if slot, ok := ctx.Value(verifiedTokenKey{}).(*atomic.Pointer[verifiedToken]); ok {
+		return slot.Load()
+	}
+	return nil
+}
+
+// VerifiedSubject returns the verified subject only for the original plugin
+// configuration and credential, never by decoding an unverified payload.
+func VerifiedSubject[T any](r *http.Request, params *T, token string) (string, bool) {
+	v := verified(r.Context())
+	if v == nil || v.params != params || v.token != token || v.subject == "" {
+		return "", false
+	}
+	return v.subject, true
+}
+
+// VerifiedToken returns the last verified bearer credential for token exchange.
+func VerifiedToken(ctx context.Context) (string, bool) {
+	v := verified(ctx)
+	if v == nil || v.token == "" {
+		return "", false
+	}
+	return v.token, true
+}

@@ -2,11 +2,9 @@
 
 AuthTranslator’s behaviour is extended by **plugins** – small Go packages that validate the *incoming* caller credential or inject the *outgoing* credential expected by an upstream service.
 
-* **Incoming plugins** run **before** any allowlist or denylist checks. They must either
-
-  1. **Accept**: return a `callerID` string; the request continues, or
-  2. **Reject**: return an error → the proxy replies **401/403**.
-* **Outgoing plugins** run **after** the allowlist passes and the denylist check succeeds. They mutate the request (headers, query or body) so the upstream authenticates it.
+* **Incoming plugins** run in order. Each must authenticate the request. The proxy returns 401 on failure. The last plugin that identifies a caller supplies the ID for rate limits and policy checks. A plugin can strip its credential before the next plugin runs.
+* **Policy checks** run after authentication and rate limiting. A denylist match or failed allowlist check returns 403.
+* **Outgoing plugins** run in order after these checks. They modify the upstream request. An authentication failure returns 401 without sending it.
 
 > **Tip** Any plugin can be swapped at runtime – just edit `config.yaml` and send `SIGHUP` (or run with `-watch`).
 
@@ -35,7 +33,7 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 | Outbound  | `gcp_token`        | Uses a metadata service access token. |
 | Outbound  | `azure_managed_identity` | Retrieves an Azure access token from the Instance Metadata Service. |
 | Outbound  | `hmac_signature`   | Computes an HMAC for the request. |
-| Outbound  | `jwt`              | Adds a signed JWT to the request. |
+| Outbound  | `jwt`              | Signs a fresh JWT for each request or WebSocket handshake. |
 | Outbound  | `mtls`             | Sends a client certificate and exposes the CN via header. |
 | Outbound  | `token`            | Adds a token header on outgoing requests. |
 | Outbound  | `passthrough`      | Does nothing; useful when upstream handles auth. |
@@ -51,13 +49,59 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 incoming_auth:
   - type: jwt
     params:
-      secrets:
-        - env:JWT_KEY
-      issuer:   https://auth.example.com
-      audience: slack-proxy
+      algorithm: RS256
+      secrets: [file:/run/secrets/caller-public.pem]
+      issuer: https://identity.example.com
+      audience: events-proxy
+      require_exp: true
+      leeway: 10s
 ```
 
-*Verifies* the JWT’s signature and sets `callerID` to the token's `sub` claim.
+The proxy verifies the signature, configured issuer and audience, and any `exp`, `nbf` and `iat` times. Only a verified `sub` can become a caller ID. The incoming credential is removed before forwarding. Configure `require_exp: true` to reject tokens without an expiry. The default accepts missing expiry for compatibility. Clock leeway defaults to zero.
+
+Pin `algorithm` explicitly. With no algorithm configured, existing HS256 and RS256 verifiers continue to work. Use the shared secret for HS256 verification and the matching PEM public key for every asymmetric algorithm. You can configure multiple verification keys during rotation. No key is fetched from a URL in a token.
+
+### Outbound `jwt`
+
+**Migration from static JWTs.** For outbound `type: jwt`, `params.secrets` now contains references to signing keys. To keep sending a pre-issued JWT, change the plugin type to `token` and set `header: Authorization` and `prefix: "Bearer "`. Use a new private key or shared secret when switching to signing. Never reuse a previously sent token as a key.
+
+```yaml
+outgoing_auth:
+  - type: jwt
+    params:
+      algorithm: EdDSA
+      secrets: [file:/run/secrets/events-private.pem]
+      key_id: events-1
+      issuer: events-proxy
+      subject_from_caller: true
+      audience: [events-api, audit-api]
+      ttl: 2m
+      claims:
+        scope: events.read
+```
+
+Each request gets a new signed JWT with an issued-at time (`iat`), expiration (`exp`) and random identifier (`jti`). A WebSocket gets one token on the opening GET. Use [the signed WebSocket example](../examples/signed-websocket.yaml) to combine these plugins.
+
+| Parameter | Behavior |
+| --- | --- |
+| `algorithm` | HS256 by default. Pin the same algorithm in the verifier. |
+| `secrets` | A nonempty list of [secret references](secret-backends.md). A random entry signs each token. All configured keys must be trusted by the recipient. |
+| `key_id` | Optional `kid` header. Use one key per ID if the recipient selects a single key by ID. |
+| `issuer`, `subject`, `audience` | Optional `iss`, `sub`, and `aud`. Outbound audiences accept one string or a list. |
+| `subject_from_caller` | Uses the authenticated caller ID. Fails if no caller was identified. Mutually exclusive with `subject`. |
+| `ttl` | Positive duration in whole seconds, default `5m`. |
+| `claims` | Additional static JSON claims. The names `iss`, `sub`, `aud`, `iat`, `exp`, `nbf` and `jti` are reserved. |
+
+Both JWT directions default to `header: Authorization` and `prefix: "Bearer "`. Set `prefix: ""` explicitly for a raw token in a custom header. No inbound claims other than an explicitly requested caller identity are copied.
+
+| Algorithm | Signing key |
+| --- | --- |
+| HS256 | At least 32 random bytes of shared key material, supplied as the exact string to use. |
+| RS256, PS256 | PEM RSA private key of at least 2048 bits. |
+| ES256 | PEM P-256 private key. |
+| EdDSA | PEM Ed25519 private key in PKCS#8 format. |
+
+The signer reuses parsed keys and checks the secret cache on each request. Set `-secret-refresh` or reload the configuration to pick up new key material. Keep old verification keys until previously issued tokens expire.
 
 ### Outbound `token`
 
