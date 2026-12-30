@@ -152,7 +152,9 @@ func (p *oauth2Params) refreshToken(ctx context.Context) (cachedToken, error) {
 		state.seed, state.current = seed, seed
 	}
 	next, err := fetchToken(ctx, p, state.current)
-	if err == nil && next.refreshToken != "" {
+	// The provider may already have retired the old refresh token even
+	// when the access token expired in transit.
+	if next.refreshToken != "" {
 		state.current = next.refreshToken
 	}
 	return next, err

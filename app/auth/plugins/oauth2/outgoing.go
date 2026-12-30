@@ -291,17 +291,23 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (ca
 	if tr.Error != "" {
 		return cachedToken{}, errors.New("OAuth token request failed")
 	}
+	// A successful grant can consume a single-use refresh token before
+	// we discover that its accompanying access token is unusable.
+	rotated := cachedToken{refreshToken: tr.RefreshToken}
 	if tr.AccessToken == "" {
-		return cachedToken{}, errors.New("empty access token")
+		return rotated, errors.New("empty access token")
 	}
 	if (tr.TokenType != "" && !strings.EqualFold(tr.TokenType, "Bearer")) || !httpguts.ValidHeaderFieldValue(tr.AccessToken) || strings.ContainsAny(tr.AccessToken, " \t") {
-		return cachedToken{}, errors.New("expected a bearer access token")
+		return rotated, errors.New("expected a bearer access token")
 	}
+	// Count time spent in transit against the lifetime, but compute the
+	// refresh margin from what remains so a slow response can still be shared.
 	exp := now.Add(parseExpiresIn(tr.ExpiresIn))
-	if !time.Now().Before(exp) {
-		return cachedToken{}, errors.New("invalid or expired OAuth token lifetime")
+	received := time.Now()
+	if !received.Before(exp) {
+		return rotated, errors.New("invalid or expired OAuth token lifetime")
 	}
-	return cachedToken{accessToken: tr.AccessToken, refreshToken: tr.RefreshToken, exp: exp, refreshAt: tokenRefreshTime(now, exp)}, nil
+	return cachedToken{accessToken: tr.AccessToken, refreshToken: tr.RefreshToken, exp: exp, refreshAt: tokenRefreshTime(received, exp)}, nil
 }
 
 func parseExpiresIn(raw json.RawMessage) time.Duration {

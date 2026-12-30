@@ -1209,3 +1209,79 @@ func TestRefreshLeaderCancellationIsLocal(t *testing.T) {
 		}
 	})
 }
+
+func TestSlowRotatingProvider(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resetCache()
+		t.Setenv("SLOW_ROTATION", "first")
+		var inputs []string
+		withTestClient(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if err := r.ParseForm(); err != nil {
+				t.Fatal(err)
+			}
+			inputs = append(inputs, r.Form.Get("refresh_token"))
+			if len(inputs) == 1 {
+				time.Sleep(1100 * time.Millisecond)
+				return oauthResponse(`{"access_token":"expired","expires_in":1,"refresh_token":"second"}`), nil
+			}
+			time.Sleep(950 * time.Millisecond)
+			return oauthResponse(`{"access_token":"usable","expires_in":1,"refresh_token":"third"}`), nil
+		})})
+		p := OAuth2{}
+		cfg, err := p.ParseParams(map[string]any{"token_url": "https://auth.example/slow", "refresh_token": "env:SLOW_ROTATION"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &http.Request{Header: http.Header{}}
+		if err := p.AddAuth(t.Context(), r, cfg); err == nil || r.Header.Get("Authorization") != "" {
+			t.Fatal("sent an access token that expired in transit")
+		}
+		for range 2 {
+			if err := p.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("Authorization") != "Bearer usable" {
+				t.Fatal("expected the replacement token", err)
+			}
+		}
+		if !slices.Equal(inputs, []string{"first", "second"}) {
+			t.Fatalf("lost refresh rotation or refetched immediately: %v", inputs)
+		}
+	})
+}
+
+func TestRotationIndependentOfAccessTokenValidation(t *testing.T) {
+	resetCache()
+	t.Setenv("ROTATION_ON_ERROR", "original")
+	replies := []string{
+		`{"error":"invalid_grant","refresh_token":"ignore"}`,
+		`{"access_token":"","refresh_token":"one"}`,
+		`{"access_token":"proof","token_type":"DPoP","refresh_token":"two"}`,
+		`{"access_token":"invalid\r\n","refresh_token":"three"}`,
+		`{"access_token":"ok"}`,
+	}
+	var inputs []string
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatal(err)
+		}
+		inputs = append(inputs, r.Form.Get("refresh_token"))
+		return oauthResponse(replies[len(inputs)-1]), nil
+	})})
+	p := OAuth2{}
+	cfg, err := p.ParseParams(map[string]any{"token_url": "https://auth.example/recover", "refresh_token": "env:ROTATION_ON_ERROR"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range replies {
+		r := &http.Request{Header: http.Header{}}
+		err := p.AddAuth(t.Context(), r, cfg)
+		if i == len(replies)-1 {
+			if err != nil || r.Header.Get("Authorization") != "Bearer ok" {
+				t.Fatal("failed to recover", err)
+			}
+		} else if err == nil || r.Header.Get("Authorization") != "" {
+			t.Fatal("sent an invalid access token")
+		}
+	}
+	if !slices.Equal(inputs, []string{"original", "original", "one", "two", "three"}) {
+		t.Fatalf("unexpected refresh progression %v", inputs)
+	}
+}
