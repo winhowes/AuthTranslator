@@ -3,22 +3,19 @@ package azuremanagedidentity
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func resetCache() {
-	tokenCache.Lock()
-	tokenCache.m = make(map[string]cachedToken)
-	tokenCache.Unlock()
-}
-
 func TestAzureManagedIdentityAddAuth(t *testing.T) {
-	resetCache()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Metadata") != "true" {
@@ -55,7 +52,6 @@ func TestAzureManagedIdentityAddAuth(t *testing.T) {
 }
 
 func TestAzureManagedIdentityCustomHeaderAndPrefix(t *testing.T) {
-	resetCache()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"access_token":"tok","expires_in":120}`)
@@ -91,7 +87,6 @@ func TestAzureManagedIdentityCustomHeaderAndPrefix(t *testing.T) {
 }
 
 func TestAzureManagedIdentityAddAuthFailure(t *testing.T) {
-	resetCache()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
@@ -123,7 +118,6 @@ func TestAzureManagedIdentityAddAuthFailure(t *testing.T) {
 }
 
 func TestAzureManagedIdentityCache(t *testing.T) {
-	resetCache()
 
 	var hits int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +155,6 @@ func TestAzureManagedIdentityCache(t *testing.T) {
 }
 
 func TestAzureManagedIdentityParseParamsMissingResource(t *testing.T) {
-	resetCache()
 
 	p := AzureManagedIdentity{}
 	if _, err := p.ParseParams(map[string]interface{}{}); err == nil {
@@ -170,7 +163,6 @@ func TestAzureManagedIdentityParseParamsMissingResource(t *testing.T) {
 }
 
 func TestAzureManagedIdentityAddAuthWrongParams(t *testing.T) {
-	resetCache()
 
 	p := AzureManagedIdentity{}
 	r := &http.Request{Header: http.Header{}}
@@ -180,7 +172,6 @@ func TestAzureManagedIdentityAddAuthWrongParams(t *testing.T) {
 }
 
 func TestAzureManagedIdentityUsesExpiresOn(t *testing.T) {
-	resetCache()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		expiresOn := time.Now().Add(2 * time.Hour).Unix()
@@ -208,7 +199,13 @@ func TestAzureManagedIdentityUsesExpiresOn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tok, exp := getCachedToken("api://res|")
+	if r.Header.Get("Authorization") != "Bearer tok" {
+		t.Fatal("missing token")
+	}
+	tok, exp, err := fetchToken(t.Context(), "api://res", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if tok != "tok" {
 		t.Fatalf("unexpected token %s", tok)
 	}
@@ -242,7 +239,6 @@ func TestAzureManagedIdentityParseParamsInvalidType(t *testing.T) {
 }
 
 func TestFetchTokenEmptyAccessToken(t *testing.T) {
-	resetCache()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"expires_in": 60}`)
@@ -325,7 +321,6 @@ func TestFetchTokenBadURL(t *testing.T) {
 }
 
 func TestFetchTokenUsesIdentityEndpoint(t *testing.T) {
-	resetCache()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("X-IDENTITY-HEADER"); got != "secret" {
@@ -375,7 +370,6 @@ func TestFetchTokenMissingMSISecret(t *testing.T) {
 }
 
 func TestFetchTokenUsesMSIEndpoint(t *testing.T) {
-	resetCache()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Secret"); got != "msi-secret" {
@@ -406,5 +400,109 @@ func TestFetchTokenUsesMSIEndpoint(t *testing.T) {
 	}
 	if got := os.Getenv("IDENTITY_ENDPOINT"); got != "" {
 		t.Fatalf("IDENTITY_ENDPOINT should be cleared, got %q", got)
+	}
+}
+
+func TestAzureMetadataBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := HTTPClient
+		defer func() { HTTPClient = old }()
+		var hits atomic.Int32
+		HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			hits.Add(1)
+			time.Sleep(25 * time.Millisecond)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"shared","expires_in":30}`))}, nil
+		})}
+		p := AzureManagedIdentity{}
+		cfg, err := p.ParseParams(map[string]any{"resource": "api://burst"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 64 {
+			wg.Go(func() {
+				r := &http.Request{Header: http.Header{}}
+				if err := p.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("Authorization") != "Bearer shared" {
+					t.Error("missing credential", err)
+				}
+			})
+		}
+		wg.Wait()
+		if n := hits.Load(); n != 1 {
+			t.Fatalf("64 calls made %d provider requests", n)
+		}
+	})
+}
+
+func TestManagedIdentityLifetimeAndInvalidation(t *testing.T) {
+	p := AzureManagedIdentity{}
+	if _, err := p.ParseParams(map[string]any{"resource": "api://res", "header": "bad header"}); err == nil {
+		t.Fatal("accepted an invalid header")
+	}
+	old := HTTPClient
+	defer func() { HTTPClient = old }()
+	var hits int
+	HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits++
+		body := fmt.Sprintf(`{"access_token":"token-%d","expires_on":%d}`, hits, time.Now().Add(time.Hour).Unix())
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	cfg, err := p.ParseParams(map[string]any{"resource": "api://res", "header": "X-ID", "prefix": ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := &http.Request{Header: http.Header{}}
+	next := &http.Request{Header: http.Header{}}
+	get := func(r *http.Request, want string) {
+		t.Helper()
+		if err := p.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("X-ID") != want {
+			t.Fatal("wrong managed identity credential", err)
+		}
+	}
+	get(first, "token-1")
+	p.Invalidate(first, cfg)
+	get(next, "token-2")
+	p.Invalidate(first, cfg)
+	get(next, "token-2")
+	if hits != 2 {
+		t.Fatalf("unexpected number of provider calls: %d", hits)
+	}
+}
+
+func TestManagedIdentityProviderFailures(t *testing.T) {
+	t.Setenv("IDENTITY_ENDPOINT", "https://provider.example/identity")
+	t.Setenv("IDENTITY_HEADER", "never-log-me")
+	old := HTTPClient
+	defer func() { HTTPClient = old }()
+	p := AzureManagedIdentity{}
+	cfg, err := p.ParseParams(map[string]any{"resource": "api://example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusTemporaryRedirect, "never-log-me"},
+		{http.StatusForbidden, "never-log-me"},
+		{http.StatusOK, `{"access_token":"secret","expires_in":0}`},
+		{http.StatusOK, `{"access_token":"secret","expires_in":9223372036854775807}`},
+		{http.StatusOK, `{"access_token":"secret","expires_on":"unknown"}`},
+		{http.StatusOK, `{"access_token":"secret","expires_on":"1"}`},
+		{http.StatusOK, `{"access_token":"secret\r\nbad","expires_in":60}`},
+		{http.StatusOK, `{"access_token":"secret","expires_in":60}{}`},
+		{http.StatusOK, strings.Repeat(" ", 1<<20) + `{"access_token":"secret"}`},
+	} {
+		HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "provider.example" || r.Header.Get("X-Identity-Header") != "never-log-me" {
+				t.Fatal("metadata request went to the wrong endpoint")
+			}
+			return &http.Response{StatusCode: test.status, Header: http.Header{"Location": {"https://other.example/redirect"}}, Body: io.NopCloser(strings.NewReader(test.body))}, nil
+		})}
+		r := &http.Request{Header: http.Header{}}
+		err := p.AddAuth(t.Context(), r, cfg)
+		if err == nil || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "never-log-me") || r.Header.Get("Authorization") != "" {
+			t.Fatalf("unsafe provider error: %v", err)
+		}
 	}
 }

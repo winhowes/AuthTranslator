@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/winhowes/AuthTranslator/app/auth/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
@@ -19,8 +19,6 @@ import (
 // HTTPClient can be replaced by tests or an embedding application with a
 // client that trusts its private CA. Endpoint redirects are always disabled.
 var HTTPClient = &http.Client{Timeout: 5 * time.Second}
-
-const maxEndpointResponse = 1 << 20
 
 type assertionConfig struct {
 	jwt.SigningOptions
@@ -155,22 +153,11 @@ func (c *clientParams) post(ctx context.Context, endpoint string, form url.Value
 		// RFC 6749 section 2.3.1 encodes both components before HTTP Basic.
 		req.SetBasicAuth(url.QueryEscape(c.ClientID), url.QueryEscape(secret))
 	}
-	client := *HTTPClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	client.Jar = nil
-	resp, err := client.Do(req)
+	body, _, err := credentials.Request(HTTPClient, req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errors.New("OAuth endpoint unavailable")
+		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("OAuth token request failed (HTTP %d)", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxEndpointResponse+1))
-	if err != nil || len(body) > maxEndpointResponse || json.Unmarshal(body, result) != nil {
+	if json.Unmarshal(body, result) != nil {
 		return errors.New("invalid OAuth endpoint response")
 	}
 	return nil

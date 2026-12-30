@@ -13,6 +13,7 @@ import (
 	"time"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/auth/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"golang.org/x/net/http/httpguts"
 )
@@ -41,7 +42,7 @@ type oauth2Params struct {
 	RequestedTokenType     string            `json:"requested_token_type"`
 
 	grantSigner *jwt.Signer
-	cache       accessCache
+	cache       credentials.Cache
 	rotation    *rotation
 }
 
@@ -212,11 +213,15 @@ func (o *OAuth2) AddAuth(ctx context.Context, r *http.Request, params any) error
 		access = token.accessToken
 	} else {
 		var err error
-		access, err = cfg.cache.get(ctx, func() (cachedToken, error) {
+		access, err = cfg.cache.Get(ctx, func() (string, time.Time, error) {
+			var token issuedToken
+			var err error
 			if cfg.rotation != nil {
-				return cfg.refreshToken(ctx)
+				token, err = cfg.refreshToken(ctx)
+			} else {
+				token, err = fetchToken(ctx, cfg, "")
 			}
-			return fetchToken(ctx, cfg, "")
+			return token.accessToken, token.exp, err
 		})
 		if err != nil {
 			return err
@@ -233,15 +238,10 @@ func (*OAuth2) Invalidate(r *http.Request, params any) {
 	if !ok || cfg == nil || cfg.SubjectTokenFromCaller {
 		return
 	}
-	cache := &cfg.cache
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if cache.token.accessToken != "" && r.Header.Get(cfg.Header) == cfg.Prefix+cache.token.accessToken {
-		cache.token = cachedToken{}
-	}
+	cfg.cache.Invalidate(r.Header.Get(cfg.Header), cfg.Prefix)
 }
 
-func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (cachedToken, error) {
+func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (issuedToken, error) {
 	form := url.Values{}
 	form.Set("grant_type", cfg.GrantType)
 	if cfg.Scope != "" {
@@ -259,7 +259,7 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (ca
 	case bearerGrant:
 		assertion, err := cfg.grantSigner.Sign(ctx, "")
 		if err != nil {
-			return cachedToken{}, errors.New("cannot sign OAuth grant assertion")
+			return issuedToken{}, errors.New("cannot sign OAuth grant assertion")
 		}
 		form.Set("assertion", assertion)
 	case exchangeGrant:
@@ -268,13 +268,13 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (ca
 			var ok bool
 			token, ok = authplugins.VerifiedToken(ctx)
 			if !ok {
-				return cachedToken{}, errors.New("token exchange requires a verified caller token")
+				return issuedToken{}, errors.New("token exchange requires a verified caller token")
 			}
 		} else {
 			var err error
 			token, err = credential(ctx, cfg.SubjectToken, "subject_token")
 			if err != nil {
-				return cachedToken{}, err
+				return issuedToken{}, err
 			}
 		}
 		form.Set("subject_token", token)
@@ -286,28 +286,25 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (ca
 	var tr tokenResponse
 	now := time.Now()
 	if err := cfg.post(ctx, cfg.TokenURL, form, &tr); err != nil {
-		return cachedToken{}, err
+		return issuedToken{}, err
 	}
 	if tr.Error != "" {
-		return cachedToken{}, errors.New("OAuth token request failed")
+		return issuedToken{}, errors.New("OAuth token request failed")
 	}
 	// A successful grant can consume a single-use refresh token before
 	// we discover that its accompanying access token is unusable.
-	rotated := cachedToken{refreshToken: tr.RefreshToken}
+	rotated := issuedToken{refreshToken: tr.RefreshToken}
 	if tr.AccessToken == "" {
 		return rotated, errors.New("empty access token")
 	}
 	if (tr.TokenType != "" && !strings.EqualFold(tr.TokenType, "Bearer")) || !httpguts.ValidHeaderFieldValue(tr.AccessToken) || strings.ContainsAny(tr.AccessToken, " \t") {
 		return rotated, errors.New("expected a bearer access token")
 	}
-	// Count time spent in transit against the lifetime, but compute the
-	// refresh margin from what remains so a slow response can still be shared.
 	exp := now.Add(parseExpiresIn(tr.ExpiresIn))
-	received := time.Now()
-	if !received.Before(exp) {
+	if !time.Now().Before(exp) {
 		return rotated, errors.New("invalid or expired OAuth token lifetime")
 	}
-	return cachedToken{accessToken: tr.AccessToken, refreshToken: tr.RefreshToken, exp: exp, refreshAt: tokenRefreshTime(received, exp)}, nil
+	return issuedToken{accessToken: tr.AccessToken, refreshToken: tr.RefreshToken, exp: exp}, nil
 }
 
 func parseExpiresIn(raw json.RawMessage) time.Duration {

@@ -18,41 +18,10 @@ func TestParseExpiryValid(t *testing.T) {
 }
 
 func TestParseExpiryInvalid(t *testing.T) {
-	now := time.Now()
-	got := parseExpiry("bad")
-	if got.Before(now) || got.After(now.Add(2*time.Minute)) {
-		t.Fatalf("unexpected expiry %v", got)
-	}
-	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"foo":123}`))
-	tok := "header." + payload + ".sig"
-	got2 := parseExpiry(tok)
-	if got2.Before(now) || got2.After(now.Add(2*time.Minute)) {
-		t.Fatalf("unexpected expiry %v", got2)
-	}
-}
-
-func TestParseExpiryDecodeError(t *testing.T) {
-	now := time.Now()
-	tok := "h.!bad.sig"
-	got := parseExpiry(tok)
-	if got.Before(now) || got.After(now.Add(2*time.Minute)) {
-		t.Fatalf("unexpected expiry %v", got)
-	}
-}
-
-func TestTokenCache(t *testing.T) {
-	tokenCache.Lock()
-	tokenCache.m = make(map[string]cachedToken)
-	tokenCache.Unlock()
-	exp := time.Now().Add(time.Hour)
-	setCachedToken("a", "tok", exp)
-	tok, e := getCachedToken("a")
-	if tok != "tok" || !e.Equal(exp) {
-		t.Fatalf("cache get mismatch: %s %v", tok, e)
-	}
-	tok2, e2 := getCachedToken("missing")
-	if tok2 != "" || !e2.IsZero() {
-		t.Fatalf("expected empty for missing, got %s %v", tok2, e2)
+	for _, raw := range []string{"bad", "h.b", "a.b.c.d", "h.!bad.sig", "h.e30.sig", "h.e30.", "h..sig"} {
+		if !parseExpiry(raw).IsZero() {
+			t.Errorf("treated %q as a valid ID token", raw)
+		}
 	}
 }
 

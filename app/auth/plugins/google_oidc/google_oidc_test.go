@@ -13,13 +13,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
 )
 
 func TestGoogleOIDCAddAuth(t *testing.T) {
+	raw := metadataToken(time.Now().Add(time.Hour))
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Metadata-Flavor") != "Google" {
 			t.Errorf("missing metadata header")
@@ -27,7 +31,7 @@ func TestGoogleOIDCAddAuth(t *testing.T) {
 		if q := r.URL.Query().Get("audience"); q != "testaud" {
 			t.Errorf("unexpected audience %s", q)
 		}
-		fmt.Fprint(w, "tok123")
+		fmt.Fprint(w, raw)
 	}))
 	defer ts.Close()
 
@@ -48,14 +52,15 @@ func TestGoogleOIDCAddAuth(t *testing.T) {
 	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.Header.Get("Authorization"); got != "Bearer tok123" {
-		t.Fatalf("expected 'Bearer tok123', got %s", got)
+	if got := r.Header.Get("Authorization"); got != "Bearer "+raw {
+		t.Fatal("metadata token did not reach the upstream header")
 	}
 }
 
 func TestGoogleOIDCDefaults(t *testing.T) {
+	raw := metadataToken(time.Now().Add(time.Hour))
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, "tok")
+		fmt.Fprint(w, raw)
 	}))
 	defer ts.Close()
 
@@ -75,7 +80,7 @@ func TestGoogleOIDCDefaults(t *testing.T) {
 	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.Header.Get("Authorization"); got != "Bearer tok" {
+	if got := r.Header.Get("Authorization"); got != "Bearer "+raw {
 		t.Fatalf("unexpected header %s", got)
 	}
 }
@@ -119,78 +124,66 @@ type errReadCloser struct{}
 func (errReadCloser) Read([]byte) (int, error) { return 0, fmt.Errorf("err") }
 func (errReadCloser) Close() error             { return nil }
 
+func metadataToken(exp time.Time) string {
+	raw := fmt.Sprintf(`{"exp":%d}`, exp.Unix())
+	return "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(raw)) + ".signature"
+}
+
 func TestGoogleOIDCAddAuthCache(t *testing.T) {
-	tokenCache.Lock()
-	tokenCache.m = make(map[string]cachedToken)
-	tokenCache.Unlock()
-	defer func() {
-		tokenCache.Lock()
-		tokenCache.m = make(map[string]cachedToken)
-		tokenCache.Unlock()
-	}()
-
-	setCachedToken("aud", "cachedtok", time.Now().Add(time.Hour))
-
-	ft := &failTransport{}
-	oldClient := HTTPClient
-	HTTPClient = &http.Client{Transport: ft}
-	defer func() { HTTPClient = oldClient }()
-
-	p := GoogleOIDC{}
-	cfg, err := p.ParseParams(map[string]interface{}{"audience": "aud"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if got := r.Header.Get("Authorization"); got != "Bearer cachedtok" {
-		t.Fatalf("unexpected header %s", got)
-	}
-	if ft.called {
-		t.Fatalf("HTTP client should not have been called")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		previous := HTTPClient
+		defer func() { HTTPClient = previous }()
+		var calls int
+		HTTPClient = &http.Client{Transport: metadataRoundTrip(func(r *http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(metadataToken(time.Now().Add(time.Minute))))}, nil
+		})}
+		p := GoogleOIDC{}
+		cfg, err := p.ParseParams(map[string]any{"audience": "aud", "header": "X-ID", "prefix": ""})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &http.Request{Header: http.Header{}}
+		get := func(want int) {
+			t.Helper()
+			if err := p.AddAuth(t.Context(), r, cfg); err != nil || calls != want || !strings.HasPrefix(r.Header.Get("X-ID"), "eyJ") {
+				t.Fatalf("got %d calls, expected %d (%v)", calls, want, err)
+			}
+		}
+		get(1)
+		get(1)
+		p.Invalidate(r, cfg)
+		get(2)
+		time.Sleep(time.Minute)
+		get(3)
+		// Rebinding the same audience on reload releases the old cache.
+		cfg, err = p.ParseParams(map[string]any{"audience": "aud", "header": "X-ID", "prefix": ""})
+		if err != nil {
+			t.Fatal(err)
+		}
+		get(4)
+	})
 }
 
 func TestGoogleOIDCAddAuthExpiredCache(t *testing.T) {
-	tokenCache.Lock()
-	tokenCache.m = map[string]cachedToken{"aud": {token: "old", exp: time.Now().Add(-time.Minute)}}
-	tokenCache.Unlock()
-	defer func() {
-		tokenCache.Lock()
-		tokenCache.m = make(map[string]cachedToken)
-		tokenCache.Unlock()
-	}()
-
-	called := false
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		fmt.Fprint(w, "newtok")
-	}))
-	defer ts.Close()
-
-	oldHost := MetadataHost
-	MetadataHost = ts.URL
-	defer func() { MetadataHost = oldHost }()
-	oldClient := HTTPClient
-	HTTPClient = ts.Client()
-	defer func() { HTTPClient = oldClient }()
-
+	old := HTTPClient
+	defer func() { HTTPClient = old }()
 	p := GoogleOIDC{}
-	cfg, err := p.ParseParams(map[string]interface{}{"audience": "aud"})
+	if _, err := p.ParseParams(map[string]any{"audience": "a", "header": "bad header"}); err == nil {
+		t.Fatal("bad header accepted")
+	}
+	cfg, err := p.ParseParams(map[string]any{"audience": "reject"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if !called {
-		t.Fatal("expected HTTP call for expired cache")
-	}
-	if got := r.Header.Get("Authorization"); got != "Bearer newtok" {
-		t.Fatalf("unexpected header %s", got)
+	for _, raw := range []string{"", "not-a-token", metadataToken(time.Now().Add(-time.Hour)), metadataToken(time.Now().Add(time.Hour)) + "\n"} {
+		HTTPClient = &http.Client{Transport: metadataRoundTrip(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
+		})}
+		r := &http.Request{Header: http.Header{}}
+		if err := p.AddAuth(t.Context(), r, cfg); err == nil || r.Header.Get("Authorization") != "" {
+			t.Fatal("invalid metadata token forwarded")
+		}
 	}
 }
 
@@ -703,7 +696,7 @@ func TestFetchTokenError(t *testing.T) {
 	oldHost := MetadataHost
 	defer func() { MetadataHost = oldHost }()
 	MetadataHost = "http://example.com"
-	if _, _, err := fetchToken("aud"); err == nil {
+	if _, _, err := fetchToken(t.Context(), "aud"); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -823,16 +816,16 @@ func TestGoogleOIDCIdentifyPrefixMismatch(t *testing.T) {
 }
 
 func TestParseExpiryValues(t *testing.T) {
-	if d := parseExpiry("bad"); time.Until(d) <= 0 {
+	if d := parseExpiry("bad"); !d.IsZero() {
 		t.Fatalf("unexpected expiry %v", d)
 	}
 	part := base64.RawURLEncoding.EncodeToString([]byte("{"))
-	if d := parseExpiry("h." + part); time.Until(d) <= 0 {
+	if d := parseExpiry("h." + part); !d.IsZero() {
 		t.Fatalf("unexpected expiry %v", d)
 	}
 	expTime := time.Now().Add(time.Hour).Unix()
 	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, expTime)))
-	d := parseExpiry("h." + payload)
+	d := parseExpiry("h." + payload + ".sig")
 	if d.Unix() != expTime {
 		t.Fatalf("unexpected expiry %v", d)
 	}
@@ -848,7 +841,7 @@ func TestFetchTokenBadURL(t *testing.T) {
 	oldHost := MetadataHost
 	MetadataHost = "://"
 	defer func() { MetadataHost = oldHost }()
-	if _, _, err := fetchToken("aud"); err == nil {
+	if _, _, err := fetchToken(t.Context(), "aud"); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -945,7 +938,7 @@ func TestFetchTokenReadError(t *testing.T) {
 	oldHost := MetadataHost
 	defer func() { MetadataHost = oldHost }()
 	MetadataHost = "http://example.com"
-	if _, _, err := fetchToken("aud"); err == nil {
+	if _, _, err := fetchToken(t.Context(), "aud"); err == nil {
 		t.Fatal("expected read error")
 	}
 }
@@ -1218,4 +1211,46 @@ func TestGoogleKeyEndpointBoundaries(t *testing.T) {
 	if _, err := getKey(ctx, "waiting"); err != context.Canceled {
 		t.Fatalf("waiter ignored cancellation: %v", err)
 	}
+}
+
+type metadataRoundTrip func(*http.Request) (*http.Response, error)
+
+func (roundTrip metadataRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
+	return roundTrip(r)
+}
+
+func TestGoogleMetadataBurst(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		old := HTTPClient
+		defer func() { HTTPClient = old }()
+		var hits atomic.Int32
+		raw := makeToken("burst", "service", time.Now().Add(30*time.Second).Unix(), key, "provider")
+		HTTPClient = &http.Client{Transport: metadataRoundTrip(func(r *http.Request) (*http.Response, error) {
+			hits.Add(1)
+			time.Sleep(25 * time.Millisecond)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
+		})}
+		p := GoogleOIDC{}
+		cfg, err := p.ParseParams(map[string]any{"audience": "burst"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 64 {
+			wg.Go(func() {
+				r := &http.Request{Header: http.Header{}}
+				if err := p.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("Authorization") != "Bearer "+raw {
+					t.Error("missing credential", err)
+				}
+			})
+		}
+		wg.Wait()
+		if n := hits.Load(); n != 1 {
+			t.Fatalf("64 calls made %d provider requests", n)
+		}
+	})
 }

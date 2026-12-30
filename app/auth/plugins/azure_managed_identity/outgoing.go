@@ -4,15 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
-	"sync"
 	"time"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/auth/internal/credentials"
 )
 
 // azureManagedIdentityParams configures the Azure Managed Identity plugin.
@@ -21,6 +21,7 @@ type azureManagedIdentityParams struct {
 	ClientID string `json:"client_id"`
 	Header   string `json:"header"`
 	Prefix   string `json:"prefix"`
+	cache    credentials.Cache
 }
 
 // AzureManagedIdentity obtains an access token from the Azure Instance Metadata
@@ -33,16 +34,6 @@ var MetadataHost = "http://169.254.169.254"
 
 // HTTPClient performs metadata HTTP requests. It can be swapped in tests.
 var HTTPClient = &http.Client{Timeout: 5 * time.Second}
-
-var tokenCache = struct {
-	sync.Mutex
-	m map[string]cachedToken
-}{m: make(map[string]cachedToken)}
-
-type cachedToken struct {
-	token string
-	exp   time.Time
-}
 
 func (a *AzureManagedIdentity) Name() string { return "azure_managed_identity" }
 
@@ -60,32 +51,32 @@ func (a *AzureManagedIdentity) ParseParams(m map[string]interface{}) (interface{
 	if p.Resource == "" {
 		return nil, fmt.Errorf("missing resource")
 	}
-	if p.Header == "" {
-		p.Header = "Authorization"
-	}
-	if p.Prefix == "" {
-		p.Prefix = "Bearer "
+	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
+		return nil, err
 	}
 	return p, nil
 }
 
 func (a *AzureManagedIdentity) AddAuth(ctx context.Context, r *http.Request, params interface{}) error {
 	cfg, ok := params.(*azureManagedIdentityParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return fmt.Errorf("invalid config")
 	}
-	cacheKey := cfg.Resource + "|" + cfg.ClientID
-	tok, exp := getCachedToken(cacheKey)
-	if tok == "" || time.Now().After(exp.Add(-1*time.Minute)) {
-		var err error
-		tok, exp, err = fetchToken(ctx, cfg.Resource, cfg.ClientID)
-		if err != nil {
-			return err
-		}
-		setCachedToken(cacheKey, tok, exp)
+	tok, err := cfg.cache.Get(ctx, func() (string, time.Time, error) {
+		return fetchToken(ctx, cfg.Resource, cfg.ClientID)
+	})
+	if err != nil {
+		return err
 	}
 	r.Header.Set(cfg.Header, cfg.Prefix+tok)
 	return nil
+}
+
+// Invalidate drops only the identity token rejected by the upstream.
+func (*AzureManagedIdentity) Invalidate(r *http.Request, params any) {
+	if cfg, ok := params.(*azureManagedIdentityParams); ok && cfg != nil {
+		cfg.cache.Invalidate(r.Header.Get(cfg.Header), cfg.Prefix)
+	}
 }
 
 func fetchToken(ctx context.Context, resource, clientID string) (string, time.Time, error) {
@@ -96,34 +87,35 @@ func fetchToken(ctx context.Context, resource, clientID string) (string, time.Ti
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", time.Time{}, fmt.Errorf("invalid metadata endpoint")
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 
-	resp, err := HTTPClient.Do(req)
+	body, _, err := credentials.Request(HTTPClient, req)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", time.Time{}, fmt.Errorf("status %s: %s", resp.Status, body)
-	}
 	var tr struct {
-		AccessToken string      `json:"access_token"`
-		ExpiresIn   json.Number `json:"expires_in"`
-		ExpiresOn   string      `json:"expires_on"`
+		AccessToken string          `json:"access_token"`
+		ExpiresIn   json.Number     `json:"expires_in"`
+		ExpiresOn   json.RawMessage `json:"expires_on"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
-		return "", time.Time{}, err
+	if err := json.Unmarshal(body, &tr); err != nil {
+		return "", time.Time{}, fmt.Errorf("invalid managed identity response")
 	}
 	if tr.AccessToken == "" {
 		return "", time.Time{}, fmt.Errorf("empty access token")
 	}
 
-	exp := parseExpiry(tr.ExpiresOn, tr.ExpiresIn)
+	// Managed identity endpoints use either a JSON number, a quoted
+	// timestamp or a formatted date for expires_on.
+	var expiresOn string
+	if len(tr.ExpiresOn) > 0 && json.Unmarshal(tr.ExpiresOn, &expiresOn) != nil {
+		expiresOn = string(tr.ExpiresOn)
+	}
+	exp := parseExpiry(expiresOn, tr.ExpiresIn)
 	return tr.AccessToken, exp, nil
 }
 
@@ -164,29 +156,15 @@ func parseExpiry(expiresOn string, expiresIn json.Number) time.Time {
 		if ts, err := time.Parse("01/02/2006 15:04:05 -07:00", expiresOn); err == nil {
 			return ts
 		}
+		return time.Time{}
 	}
 	if expiresIn != "" {
-		if secs, err := expiresIn.Int64(); err == nil && secs > 0 {
+		if secs, err := expiresIn.Int64(); err == nil && secs > 0 && secs <= math.MaxInt64/int64(time.Second) {
 			return time.Now().Add(time.Duration(secs) * time.Second)
 		}
+		return time.Time{}
 	}
 	return time.Now().Add(time.Minute)
-}
-
-func getCachedToken(key string) (string, time.Time) {
-	tokenCache.Lock()
-	defer tokenCache.Unlock()
-	ct, ok := tokenCache.m[key]
-	if !ok {
-		return "", time.Time{}
-	}
-	return ct.token, ct.exp
-}
-
-func setCachedToken(key, tok string, exp time.Time) {
-	tokenCache.Lock()
-	tokenCache.m[key] = cachedToken{token: tok, exp: exp}
-	tokenCache.Unlock()
 }
 
 func init() { authplugins.RegisterOutgoing(&AzureManagedIdentity{}) }

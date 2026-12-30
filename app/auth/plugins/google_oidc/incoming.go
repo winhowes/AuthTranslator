@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	jose "github.com/golang-jwt/jwt/v5"
 	"github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/auth/internal/credentials"
 )
 
 // inParams configures validation of incoming Google OIDC tokens.
@@ -68,21 +68,9 @@ func fetchKeys(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	client := *HTTPClient
-	client.Jar = nil
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
+	body, headers, err := credentials.Request(HTTPClient, req)
 	if err != nil {
 		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Google signing key request failed (HTTP %d)", resp.StatusCode)
-	}
-	const limit = 1 << 20
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(body) > limit {
-		return fmt.Errorf("cannot read Google signing keys")
 	}
 	var data struct {
 		Keys []struct {
@@ -124,14 +112,14 @@ func fetchKeys(ctx context.Context) error {
 		return fmt.Errorf("no usable Google signing keys")
 	}
 	exp := time.Now().Add(time.Hour)
-	if cc := resp.Header.Get("Cache-Control"); strings.Contains(cc, "max-age=") {
+	if cc := headers.Get("Cache-Control"); strings.Contains(cc, "max-age=") {
 		if i := strings.Index(cc, "max-age="); i >= 0 {
 			var secs int
 			if _, err := fmt.Sscanf(cc[i:], "max-age=%d", &secs); err == nil {
 				exp = time.Now().Add(time.Duration(secs) * time.Second)
 			}
 		}
-	} else if e := resp.Header.Get("Expires"); e != "" {
+	} else if e := headers.Get("Expires"); e != "" {
 		if t, err := http.ParseTime(e); err == nil {
 			exp = t
 		}
