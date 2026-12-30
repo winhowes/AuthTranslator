@@ -32,7 +32,7 @@ This:
 | `image.tag`        | `latest`                          | Image tag or digest.                                               |
 | `image.pullPolicy` | `IfNotPresent`                    | Image pull policy.                                                 |
 | `redisAddress`     | `""`                              | Address passed to `-redis-addr` – either `host:port` or a `redis://`/`rediss://` URL. |
-| `redisCA`          | `""`                              | CA file for `-redis-ca`; empty skips TLS verification. |
+| `redisCA`          | `""`                              | CA file for `-redis-ca`. An empty value uses system roots. |
 | `secretRefresh`    | `""`                              | Value passed to `-secret-refresh`. |
 | `watch`            | `true`                            | Run with `-watch` so projected ConfigMap updates trigger reloads. |
 | `resources`        | *(object)*                        | Pod resource requests/limits. |

@@ -27,7 +27,7 @@ integrations:
 
 ### Strategies
 
-- `fixed_window` resets local counters on a common boundary for each limiter. Redis starts each key's window on its first request.
+- `fixed_window` resets local counters on a common boundary for each limiter. Redis starts each key's window on its first request. The increment and expiry are applied in one [Redis script](https://redis.io/docs/latest/commands/incr/#pattern-rate-limiter-2). Later increments preserve the original deadline. A counter left without a deadline gets an expiry on its next use.
 - `token_bucket` allows a burst up to the limit and refills at a constant rate.
 - `leaky_bucket` adds one unit per accepted request and drains at a constant rate. Requests that would exceed capacity are rejected immediately.
 
@@ -41,7 +41,9 @@ Idle buckets are removed after a full window of inactivity during periodic clean
 | `redis`  | Shared across replicas | Requires a Redis connection      | Production / multiple replicas. |
 
 **Redis address** is configured via the `-redis-addr` flag. This accepts either
-`host:port` or a `redis://`/`rediss://` URL with optional `user:pass@` credentials. The `-redis-timeout` flag bounds dialing, authentication and commands, including on reused connections. The default is five seconds. If Redis fails, the proxy falls back to in-memory limits per instance.
+`host:port` or a `redis://`/`rediss://` URL with optional `user:pass@` credentials and a database number such as `rediss://cache.example.com:6379/3`. The default database is 0. Nonzero databases require `SELECT` and a server that supports logical databases. The proxy selects the database once per connection after authentication. The `-redis-timeout` flag bounds dialing, authentication and commands, including on reused connections. The default is five seconds. If Redis fails, the proxy falls back to in-memory limits per instance.
+
+**Redis permissions.** All strategies use `EVAL`. Fixed windows also require `INCR`, `PTTL` and `PEXPIRE`. Bucket strategies use `GET`, `SET` and `PEXPIRE`. Grant these commands for the proxy's counter keys and ensure the account can run scripts before upgrading.
 
 ---
 
