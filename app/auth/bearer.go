@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"unicode"
 
 	"golang.org/x/net/http/httpguts"
 )
@@ -42,6 +43,12 @@ func Credential(r *http.Request, header, prefix string) (string, bool) {
 		}
 	}
 	return v, v != "" && !strings.ContainsAny(v, " \t\r\n")
+}
+
+// ValidCallerID excludes the wildcard used for an unidentified caller and
+// values that would be ambiguous in policy files, metrics or logs.
+func ValidCallerID(id string) bool {
+	return id != "" && id != "*" && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
 }
 
 type verifiedTokenKey struct{}

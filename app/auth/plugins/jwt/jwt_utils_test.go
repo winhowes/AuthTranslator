@@ -224,12 +224,12 @@ func TestJWTValidation(t *testing.T) {
 	if !in.Authenticate(t.Context(), r, cfg) {
 		t.Fatal("lowercase bearer should work")
 	}
-	for _, opt := range []string{"audience", "issuer", "header", "prefix", "algorithm", "require_exp", "leeway"} {
+	for _, opt := range []string{"audience", "issuer", "header", "prefix", "require_exp", "leeway"} {
 		if !slices.Contains(in.OptionalParams(), opt) {
 			t.Fatal(opt)
 		}
 	}
-	if req := in.RequiredParams(); len(req) != 1 || req[0] != "secrets" {
+	if req := in.RequiredParams(); !slices.Equal(req, []string{"secrets", "algorithm"}) {
 		t.Fatal(req)
 	}
 }
@@ -238,6 +238,9 @@ func TestJWTInvalidOptionsAndKeyTypes(t *testing.T) {
 	in, out := JWTAuth{}, JWTAuthOut{}
 	for _, extra := range []map[string]any{{"algorithm": "none"}, {"header": "bad name"}, {"prefix": "bad\r\nheader"}, {"leeway": "-1s"}, {"leeway": "bad"}} {
 		extra["secrets"] = []string{"env:KEY"}
+		if _, ok := extra["algorithm"]; !ok {
+			extra["algorithm"] = "HS256"
+		}
 		if _, err := in.ParseParams(extra); err == nil {
 			t.Fatalf("accepted %v", extra)
 		}
@@ -286,7 +289,7 @@ func TestJWTLeewayCriticalHeadersAndCanceledSigning(t *testing.T) {
 	secrets.ClearCache()
 	t.Setenv("CLOCK_KEY", signingSecret)
 	p := JWTAuth{}
-	cfg, err := p.ParseParams(map[string]any{"secrets": []string{"env:CLOCK_KEY"}, "leeway": "1m"})
+	cfg, err := p.ParseParams(map[string]any{"algorithm": "HS256", "secrets": []string{"env:CLOCK_KEY"}, "leeway": "1m"})
 	if err != nil {
 		t.Fatal(err)
 	}

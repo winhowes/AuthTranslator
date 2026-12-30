@@ -56,35 +56,11 @@ func TestTokenCache(t *testing.T) {
 	}
 }
 
-func TestParseTokenErrors(t *testing.T) {
-	if _, _, _, ok := parseToken("abc"); ok {
-		t.Fatal("expected failure for too few parts")
-	}
-	if _, _, _, ok := parseToken("!.!."); ok {
-		t.Fatal("expected failure for bad base64")
-	}
+func TestMalformedIDTokens(t *testing.T) {
 	bad := base64.RawURLEncoding.EncodeToString([]byte("{"))
-	if _, _, _, ok := parseToken(bad + "." + bad + ".sig"); ok {
-		t.Fatal("expected failure for bad json")
-	}
-	h := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`))
-	p := base64.RawURLEncoding.EncodeToString([]byte(`{"aud":"a"}`))
-	tok := h + "." + p + ".sig"
-	header, claims, parts, ok := parseToken(tok)
-	if !ok || header["alg"] != "RS256" || claims["aud"] != "a" || len(parts) != 3 {
-		t.Fatal("unexpected parse result")
-	}
-}
-
-func TestMatchAudienceExtras(t *testing.T) {
-	list := []interface{}{"x", "y"}
-	if !matchAudience(list, "y") {
-		t.Fatal("expected match in list")
-	}
-	if matchAudience(list, "z") {
-		t.Fatal("unexpected match")
-	}
-	if matchAudience(123, "x") {
-		t.Fatal("non string should not match")
+	for _, tok := range []string{"abc", "!.!.", bad + "." + bad + ".sig", "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJhIn0.sig"} {
+		if googleAccepts(t, tok, "a") {
+			t.Fatal("accepted a malformed or unsigned token")
+		}
 	}
 }

@@ -49,6 +49,10 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 
 Use [OAuth 2.0](oauth2.md) to verify incoming tokens using introspection, acquire credentials with a client secret or signed assertion, rotate refresh tokens, or delegate a verified caller. Start with [service grants](../examples/oauth-grants.yaml) or the [delegated orders API](../examples/delegated.yaml).
 
+### Inbound `google_oidc`
+
+Set `audience` to the client ID or service URL that should receive this [Google ID token](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token). AuthTranslator checks the RS256 signature against Google's signing keys, the Google issuer, the configured audience, and a required expiry and subject. It checks `iat` and `nbf` when present. The caller ID comes from the verified `sub`. Empty, wildcard, whitespace-padded or control-character identities are rejected across Google, JWT and OAuth verification.
+
 ### Inbound `jwt`
 
 ```yaml
@@ -63,9 +67,9 @@ incoming_auth:
       leeway: 10s
 ```
 
-The proxy verifies the signature, configured issuer and audience, and any `exp`, `nbf` and `iat` times. Only a verified `sub` can become a caller ID. The incoming credential is removed before forwarding. Configure `require_exp: true` to reject tokens without an expiry. The default accepts missing expiry for compatibility. Clock leeway defaults to zero.
+The proxy verifies the signature, configured issuer and audience, and any `exp`, `nbf` and `iat` times. Only a verified `sub` can become a caller ID. The incoming credential is removed before forwarding. Expiration is required by default. Set `require_exp: false` only for a trusted issuer that omits `exp`. An invalid or expired `exp` is always rejected. Clock leeway defaults to zero.
 
-Pin `algorithm` explicitly. With no algorithm configured, existing HS256 and RS256 verifiers continue to work. Use the shared secret for HS256 verification and the matching PEM public key for every asymmetric algorithm. You can configure multiple verification keys during rotation. No key is fetched from a URL in a token.
+**Migration for inbound JWTs.** Set `algorithm` explicitly on every verifier. Use a shared secret of at least 32 random bytes for HS256 and the matching PEM public key for every asymmetric algorithm. RSA keys must be at least 2048 bits. See [JWT algorithm verification](https://www.rfc-editor.org/rfc/rfc8725#section-3.1) and [JWA key requirements](https://www.rfc-editor.org/rfc/rfc7518#section-3). You can configure multiple verification keys during rotation. No key is fetched from a URL in a token.
 
 ### Outbound `jwt`
 

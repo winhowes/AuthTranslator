@@ -140,8 +140,8 @@ func (c *keyCache) get(alg, material string, private bool, limit int) (any, erro
 		if private && isCompactJWT(material) {
 			return nil, errors.New("expected a JWT signing key, got a token: use the token plugin for static JWTs")
 		}
-		if strings.TrimSpace(material) == "" || strings.Contains(material, "-----BEGIN ") || (private && len(material) < 32) {
-			return nil, errors.New("HS256 signing requires a non-PEM secret of at least 32 bytes")
+		if strings.TrimSpace(material) == "" || strings.Contains(material, "-----BEGIN ") || len(material) < 32 {
+			return nil, errors.New("HS256 requires a non-PEM secret of at least 32 bytes")
 		}
 		return []byte(material), nil
 	}
@@ -179,7 +179,11 @@ func parsePEMKey(alg, material string, private bool) (any, error) {
 	switch alg {
 	case "RS256", "PS256":
 		if !private {
-			return jose.ParseRSAPublicKeyFromPEM(data)
+			key, err := jose.ParseRSAPublicKeyFromPEM(data)
+			if err != nil || key.N.BitLen() < 2048 {
+				return nil, errors.New("RSA verification requires a PEM public key of at least 2048 bits")
+			}
+			return key, nil
 		}
 		key, err := jose.ParseRSAPrivateKeyFromPEM(data)
 		if err != nil || key.N.BitLen() < 2048 {
