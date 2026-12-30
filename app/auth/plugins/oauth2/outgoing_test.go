@@ -140,216 +140,224 @@ func TestOAuth2CachesAccessToken(t *testing.T) {
 	}
 }
 
-func TestOAuth2RefreshesEarlyAndUsesRotatedRefreshToken(t *testing.T) {
-	resetCache()
-	t.Setenv("REFRESH_TOKEN", "refresh-1")
-
-	var hits int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			t.Fatal(err)
-		}
-		switch atomic.AddInt32(&hits, 1) {
-		case 1:
-			assertForm(t, r, "refresh_token", "refresh-1")
-			fmt.Fprint(w, `{"access_token":"old","expires_in":30,"refresh_token":"refresh-2"}`)
-		case 2:
-			assertForm(t, r, "refresh_token", "refresh-2")
-			fmt.Fprint(w, `{"access_token":"new","expires_in":3600}`)
-		default:
-			t.Fatalf("unexpected token request %d", hits)
-		}
-	}))
-	defer ts.Close()
-	withTestClient(t, ts.Client())
-
-	p := OAuth2{}
-	cfg, err := p.ParseParams(map[string]interface{}{
-		"token_url":     ts.URL,
-		"refresh_token": "env:REFRESH_TOKEN",
-		"client_auth":   "none",
-		"client_id":     "public-client",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed := cfg.(*oauth2Params)
-	if parsed.GrantType != "refresh_token" {
-		t.Fatalf("expected refresh_token default grant, got %q", parsed.GrantType)
-	}
-
-	r1 := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), r1, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if got := r1.Header.Get("Authorization"); got != "Bearer old" {
-		t.Fatalf("unexpected first header %q", got)
-	}
-
-	r2 := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), r2, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if got := r2.Header.Get("Authorization"); got != "Bearer old" {
-		t.Fatalf("short-lived token should be cached before refresh window, got %q", got)
-	}
-	if got := atomic.LoadInt32(&hits); got != 1 {
-		t.Fatalf("expected short-lived token to be cached, got %d token requests", got)
-	}
-
-	parsed.cache.token.refreshAt = time.Now().Add(-time.Second)
-
-	r3 := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), r3, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if got := r3.Header.Get("Authorization"); got != "Bearer new" {
-		t.Fatalf("unexpected refreshed header %q", got)
-	}
+// Use an in-memory endpoint so synctest can advance to the refresh window
+// and expiry without changing the cache's private state.
+func useTokenEndpoint(t *testing.T, serve http.HandlerFunc) {
+	t.Helper()
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		serve(w, r)
+		return w.Result(), nil
+	})})
 }
 
-func TestOAuth2SerializesConcurrentRefresh(t *testing.T) {
-	resetCache()
-	t.Setenv("REFRESH_TOKEN", "refresh-1")
+func TestOAuth2RefreshesEarlyAndUsesRotatedRefreshToken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resetCache()
+		t.Setenv("REFRESH_TOKEN", "refresh-1")
 
-	var hits int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			t.Error(err)
-			http.Error(w, "bad form", http.StatusBadRequest)
-			return
-		}
-		switch hit := atomic.AddInt32(&hits, 1); hit {
-		case 1:
-			if got := r.Form.Get("refresh_token"); got != "refresh-1" {
-				t.Errorf("expected first refresh token %q, got %q", "refresh-1", got)
+		var hits int32
+		useTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+			if err := r.ParseForm(); err != nil {
+				t.Fatal(err)
 			}
-			fmt.Fprint(w, `{"access_token":"old","expires_in":30,"refresh_token":"refresh-2"}`)
-		case 2:
-			if got := r.Form.Get("refresh_token"); got != "refresh-2" {
-				t.Errorf("expected rotated refresh token %q, got %q", "refresh-2", got)
+			switch atomic.AddInt32(&hits, 1) {
+			case 1:
+				assertForm(t, r, "refresh_token", "refresh-1")
+				fmt.Fprint(w, `{"access_token":"old","expires_in":30,"refresh_token":"refresh-2"}`)
+			case 2:
+				assertForm(t, r, "refresh_token", "refresh-2")
+				fmt.Fprint(w, `{"access_token":"new","expires_in":3600}`)
+			default:
+				t.Fatalf("unexpected token request %d", hits)
 			}
-			time.Sleep(25 * time.Millisecond)
-			fmt.Fprint(w, `{"access_token":"new","expires_in":3600,"refresh_token":"refresh-3"}`)
-		default:
-			http.Error(w, fmt.Sprintf("unexpected concurrent refresh %d", hit), http.StatusBadRequest)
-		}
-	}))
-	defer ts.Close()
-	withTestClient(t, ts.Client())
+		})
 
-	p := OAuth2{}
-	cfg, err := p.ParseParams(map[string]interface{}{
-		"token_url":     ts.URL,
-		"grant_type":    "refresh_token",
-		"refresh_token": "env:REFRESH_TOKEN",
-		"client_auth":   "none",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	first := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), first, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if got := first.Header.Get("Authorization"); got != "Bearer old" {
-		t.Fatalf("unexpected first token %q", got)
-	}
-
-	parsed := cfg.(*oauth2Params)
-	parsed.cache.token.refreshAt = time.Now().Add(-time.Second)
-
-	const workers = 8
-	errs := make(chan error, workers)
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			r := &http.Request{Header: http.Header{}}
-			if err := p.AddAuth(context.Background(), r, cfg); err != nil {
-				errs <- err
-				return
-			}
-			if got := r.Header.Get("Authorization"); got != "Bearer new" {
-				errs <- fmt.Errorf("unexpected auth header %q", got)
-			}
-		}()
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
+		p := OAuth2{}
+		cfg, err := p.ParseParams(map[string]interface{}{
+			"token_url":     "https://auth.example/token",
+			"refresh_token": "env:REFRESH_TOKEN",
+			"client_auth":   "none",
+			"client_id":     "public-client",
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if got := atomic.LoadInt32(&hits); got != 2 {
-		t.Fatalf("expected exactly two token endpoint calls, got %d", got)
-	}
+		parsed := cfg.(*oauth2Params)
+		if parsed.GrantType != "refresh_token" {
+			t.Fatalf("expected refresh_token default grant, got %q", parsed.GrantType)
+		}
+
+		r1 := &http.Request{Header: http.Header{}}
+		if err := p.AddAuth(context.Background(), r1, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := r1.Header.Get("Authorization"); got != "Bearer old" {
+			t.Fatalf("unexpected first header %q", got)
+		}
+
+		r2 := &http.Request{Header: http.Header{}}
+		if err := p.AddAuth(context.Background(), r2, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := r2.Header.Get("Authorization"); got != "Bearer old" {
+			t.Fatalf("short-lived token should be cached before refresh window, got %q", got)
+		}
+		if got := atomic.LoadInt32(&hits); got != 1 {
+			t.Fatalf("expected short-lived token to be cached, got %d token requests", got)
+		}
+
+		time.Sleep(27 * time.Second)
+
+		r3 := &http.Request{Header: http.Header{}}
+		if err := p.AddAuth(context.Background(), r3, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := r3.Header.Get("Authorization"); got != "Bearer new" {
+			t.Fatalf("unexpected refreshed header %q", got)
+		}
+	})
+}
+
+func TestOAuth2SerializesConcurrentRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resetCache()
+		t.Setenv("REFRESH_TOKEN", "refresh-1")
+
+		var hits int32
+		useTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+			if err := r.ParseForm(); err != nil {
+				t.Error(err)
+				http.Error(w, "bad form", http.StatusBadRequest)
+				return
+			}
+			switch hit := atomic.AddInt32(&hits, 1); hit {
+			case 1:
+				if got := r.Form.Get("refresh_token"); got != "refresh-1" {
+					t.Errorf("expected first refresh token %q, got %q", "refresh-1", got)
+				}
+				fmt.Fprint(w, `{"access_token":"old","expires_in":30,"refresh_token":"refresh-2"}`)
+			case 2:
+				if got := r.Form.Get("refresh_token"); got != "refresh-2" {
+					t.Errorf("expected rotated refresh token %q, got %q", "refresh-2", got)
+				}
+				time.Sleep(25 * time.Millisecond)
+				fmt.Fprint(w, `{"access_token":"new","expires_in":3600,"refresh_token":"refresh-3"}`)
+			default:
+				http.Error(w, fmt.Sprintf("unexpected concurrent refresh %d", hit), http.StatusBadRequest)
+			}
+		})
+
+		p := OAuth2{}
+		cfg, err := p.ParseParams(map[string]interface{}{
+			"token_url":     "https://auth.example/token",
+			"grant_type":    "refresh_token",
+			"refresh_token": "env:REFRESH_TOKEN",
+			"client_auth":   "none",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		first := &http.Request{Header: http.Header{}}
+		if err := p.AddAuth(context.Background(), first, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := first.Header.Get("Authorization"); got != "Bearer old" {
+			t.Fatalf("unexpected first token %q", got)
+		}
+
+		time.Sleep(27 * time.Second)
+
+		const workers = 8
+		errs := make(chan error, workers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				r := &http.Request{Header: http.Header{}}
+				if err := p.AddAuth(context.Background(), r, cfg); err != nil {
+					errs <- err
+					return
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer new" {
+					errs <- fmt.Errorf("unexpected auth header %q", got)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := atomic.LoadInt32(&hits); got != 2 {
+			t.Fatalf("expected exactly two token endpoint calls, got %d", got)
+		}
+	})
 }
 
 func TestOAuth2PreRefreshFailureUsesCachedToken(t *testing.T) {
-	resetCache()
-	t.Setenv("CLIENT_SECRET", "secret")
+	synctest.Test(t, func(t *testing.T) {
+		resetCache()
+		t.Setenv("CLIENT_SECRET", "secret")
 
-	var hits int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch atomic.AddInt32(&hits, 1) {
-		case 1:
-			fmt.Fprint(w, `{"access_token":"cached","expires_in":3600}`)
-		default:
-			http.Error(w, "temporary token endpoint failure", http.StatusServiceUnavailable)
+		var hits int32
+		useTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+			switch atomic.AddInt32(&hits, 1) {
+			case 1:
+				fmt.Fprint(w, `{"access_token":"cached","expires_in":3600}`)
+			default:
+				http.Error(w, "temporary token endpoint failure", http.StatusServiceUnavailable)
+			}
+		})
+
+		p := OAuth2{}
+		cfg, err := p.ParseParams(map[string]interface{}{
+			"token_url":     "https://auth.example/token",
+			"client_id":     "client",
+			"client_secret": "env:CLIENT_SECRET",
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}))
-	defer ts.Close()
-	withTestClient(t, ts.Client())
 
-	p := OAuth2{}
-	cfg, err := p.ParseParams(map[string]interface{}{
-		"token_url":     ts.URL,
-		"client_id":     "client",
-		"client_secret": "env:CLIENT_SECRET",
+		first := &http.Request{Header: http.Header{}}
+		if err := p.AddAuth(context.Background(), first, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := first.Header.Get("Authorization"); got != "Bearer cached" {
+			t.Fatalf("unexpected first token %q", got)
+		}
+
+		time.Sleep(3540 * time.Second)
+
+		fallback := &http.Request{Header: http.Header{}}
+		if err := p.AddAuth(context.Background(), fallback, cfg); err != nil {
+			t.Fatalf("expected cached token fallback, got %v", err)
+		}
+		if got := fallback.Header.Get("Authorization"); got != "Bearer cached" {
+			t.Fatalf("expected cached token fallback, got %q", got)
+		}
+		if got := atomic.LoadInt32(&hits); got != 2 {
+			t.Fatalf("expected failed pre-refresh attempt, got %d token requests", got)
+		}
+
+		time.Sleep(time.Minute)
+
+		expired := &http.Request{Header: http.Header{}}
+		if err := p.AddAuth(context.Background(), expired, cfg); err == nil {
+			t.Fatal("expected refresh error after cached token expiry")
+		}
+		if got := expired.Header.Get("Authorization"); got != "" {
+			t.Fatalf("expected no header after expired-token refresh failure, got %q", got)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	first := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), first, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if got := first.Header.Get("Authorization"); got != "Bearer cached" {
-		t.Fatalf("unexpected first token %q", got)
-	}
-
-	parsed := cfg.(*oauth2Params)
-	parsed.cache.token.refreshAt = time.Now().Add(-time.Second)
-
-	fallback := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), fallback, cfg); err != nil {
-		t.Fatalf("expected cached token fallback, got %v", err)
-	}
-	if got := fallback.Header.Get("Authorization"); got != "Bearer cached" {
-		t.Fatalf("expected cached token fallback, got %q", got)
-	}
-	if got := atomic.LoadInt32(&hits); got != 2 {
-		t.Fatalf("expected failed pre-refresh attempt, got %d token requests", got)
-	}
-
-	parsed.cache.token.exp = time.Now().Add(-time.Second)
-	parsed.cache.token.refreshAt = time.Now().Add(-time.Second)
-
-	expired := &http.Request{Header: http.Header{}}
-	if err := p.AddAuth(context.Background(), expired, cfg); err == nil {
-		t.Fatal("expected refresh error after cached token expiry")
-	}
-	if got := expired.Header.Get("Authorization"); got != "" {
-		t.Fatalf("expected no header after expired-token refresh failure, got %q", got)
-	}
 }
 
 func TestOAuth2ClientCredentialsBasicAuth(t *testing.T) {
@@ -649,7 +657,7 @@ func TestOAuth2TokenEndpointErrors(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{name: "bad status", status: http.StatusBadRequest, body: "bad token", want: "token request failed"},
+		{name: "bad status", status: http.StatusBadRequest, body: "bad token", want: "credential request failed"},
 		{name: "malformed json", status: http.StatusOK, body: "{broken", want: "invalid OAuth endpoint response"},
 		{name: "empty token", status: http.StatusOK, body: `{"expires_in":3600}`, want: "empty access token"},
 	}
@@ -719,36 +727,6 @@ func TestOAuth2DefaultExpiry(t *testing.T) {
 		if got := parseExpiresIn([]byte(raw)); got != 0 {
 			t.Fatalf("invalid lifetime %q accepted: %s", raw, got)
 		}
-	}
-}
-
-func TestOAuth2TokenRefreshTime(t *testing.T) {
-	now := time.Unix(1000, 0)
-
-	if got := tokenRefreshTime(now, now.Add(-time.Second)); !got.Equal(now) {
-		t.Fatalf("expired token should refresh now, got %s", got)
-	}
-	if got := tokenRefreshTime(now, now.Add(time.Nanosecond)); !got.Equal(now.Add(time.Nanosecond)) {
-		t.Fatalf("sub-nanosecond skew should refresh at expiry, got %s", got)
-	}
-	if got := tokenRefreshTime(now, now.Add(30*time.Second)); !got.Equal(now.Add(27 * time.Second)) {
-		t.Fatalf("short-lived token refreshAt should use proportional skew, got %s", got)
-	}
-	if got := tokenRefreshTime(now, now.Add(time.Hour)); !got.Equal(now.Add(59 * time.Minute)) {
-		t.Fatalf("long-lived token refreshAt should cap skew, got %s", got)
-	}
-}
-
-func TestOAuth2TokenUsable(t *testing.T) {
-	now := time.Now()
-	if tokenUsable(cachedToken{}, now) {
-		t.Fatal("empty token should not be usable")
-	}
-	if tokenUsable(cachedToken{accessToken: "tok", exp: now}, now) {
-		t.Fatal("token at expiry should not be usable")
-	}
-	if !tokenUsable(cachedToken{accessToken: "tok", exp: now.Add(time.Second)}, now) {
-		t.Fatal("unexpired token should be usable")
 	}
 }
 
@@ -1032,7 +1010,7 @@ func TestOAuth2EndpointBoundaries(t *testing.T) {
 	for _, body := range []string{
 		`{"error":"never-log-this","access_token":"invalid"}`, `{"access_token":"invalid","token_type":"DPoP"}`,
 		`{"access_token":"header\r\ninjection"}`, `{"access_token":"invalid","expires_in":0}`, `{"access_token":"invalid","expires_in":-5}`,
-		`{"access_token":"never-log-this"}{}`, strings.Repeat(" ", maxEndpointResponse) + `{"access_token":"too-large"}`,
+		`{"access_token":"never-log-this"}{}`, strings.Repeat(" ", 1<<20) + `{"access_token":"too-large"}`,
 		"redirect", "provider error",
 	} {
 		response = oauthResponse(body)
@@ -1111,105 +1089,6 @@ func TestOAuth2RotationAcrossReloads(t *testing.T) {
 	<-before.rotation.gate
 }
 
-func TestOAuth2CacheWaiters(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var cache accessCache
-		started, release := make(chan struct{}), make(chan struct{})
-		failure := errors.New("unavailable")
-		fetch := func() (cachedToken, error) {
-			close(started)
-			<-release
-			return cachedToken{}, failure
-		}
-		get := func(ctx context.Context) <-chan error {
-			done := make(chan error, 1)
-			go func() { _, err := cache.get(ctx, fetch); done <- err }()
-			return done
-		}
-		first := get(t.Context())
-		<-started
-		other := get(t.Context())
-		ctx, cancel := context.WithCancel(t.Context())
-		waiter := get(ctx)
-		synctest.Wait()
-		cancel()
-		if err := <-waiter; err != context.Canceled {
-			t.Fatal("waiter remained blocked", err)
-		}
-		if err := <-get(ctx); err != context.Canceled {
-			t.Fatal("canceled context initiated a fetch", err)
-		}
-		close(release)
-		if <-first != failure || <-other != failure {
-			t.Fatal("concurrent callers did not share the refresh error")
-		}
-	})
-}
-
-func TestInvalidationDuringRefresh(t *testing.T) {
-	p := OAuth2{}
-	r := &http.Request{Header: http.Header{"Authorization": {"Bearer old"}}}
-	p.Invalidate(r, nil)
-	cfg := &oauth2Params{Header: "Authorization", Prefix: "Bearer "}
-	cfg.cache.token = cachedToken{accessToken: "new", exp: time.Now().Add(time.Minute)}
-	p.Invalidate(r, cfg)
-	if cfg.cache.token.accessToken != "new" {
-		t.Fatal("delayed response removed newer credential")
-	}
-	ready, release := make(chan struct{}), make(chan struct{})
-	done := make(chan error, 1)
-	failure := errors.New("provider unavailable")
-	go func() {
-		_, err := cfg.cache.get(t.Context(), func() (cachedToken, error) {
-			close(ready)
-			<-release
-			return cachedToken{}, failure
-		})
-		done <- err
-	}()
-	<-ready
-	r.Header.Set("Authorization", "Bearer new")
-	p.Invalidate(r, cfg)
-	close(release)
-	if err := <-done; err != failure || cfg.cache.token.accessToken != "" {
-		t.Fatal("fallback resurrected a rejected credential", err)
-	}
-}
-
-func TestRefreshLeaderCancellationIsLocal(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var cache accessCache
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		started := make(chan struct{})
-		first := make(chan error, 1)
-		go func() {
-			_, err := cache.get(ctx, func() (cachedToken, error) {
-				close(started)
-				<-ctx.Done()
-				return cachedToken{}, errors.New("unable to resolve credential")
-			})
-			first <- err
-		}()
-		<-started
-		waiting := make(chan string, 1)
-		go func() {
-			got, err := cache.get(t.Context(), func() (cachedToken, error) {
-				return cachedToken{accessToken: "fresh", exp: time.Now().Add(time.Hour), refreshAt: time.Now().Add(time.Minute)}, nil
-			})
-			if err != nil {
-				t.Error(err)
-			}
-			waiting <- got
-		}()
-		synctest.Wait()
-		cancel()
-		if <-first != context.Canceled || <-waiting != "fresh" {
-			t.Fatal("canceled request disrupted a live caller")
-		}
-	})
-}
-
 func TestSlowRotatingProvider(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		resetCache()
@@ -1283,5 +1162,29 @@ func TestRotationIndependentOfAccessTokenValidation(t *testing.T) {
 	}
 	if !slices.Equal(inputs, []string{"original", "original", "one", "two", "three"}) {
 		t.Fatalf("unexpected refresh progression %v", inputs)
+	}
+}
+
+func TestOAuth2Invalidation(t *testing.T) {
+	resetCache()
+	p := OAuth2{}
+	r := &http.Request{Header: http.Header{}}
+	p.Invalidate(r, nil)
+	p.Invalidate(r, &oauth2Params{SubjectTokenFromCaller: true})
+	t.Setenv("TOKEN_INVALIDATION", "secret")
+	var hits int
+	useTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		fmt.Fprintf(w, `{"access_token":"token-%d","expires_in":120}`, hits)
+	})
+	cfg, err := p.ParseParams(map[string]any{"client_id": "client", "client_secret": "env:TOKEN_INVALIDATION", "token_url": "https://auth.example/token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Bearer token-1", "Bearer token-2"} {
+		if err := p.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("Authorization") != want {
+			t.Fatal("unexpected token", err)
+		}
+		p.Invalidate(r, cfg)
 	}
 }

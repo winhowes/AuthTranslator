@@ -49,6 +49,14 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 
 Use [OAuth 2.0](oauth2.md) to verify incoming tokens using introspection, acquire credentials with a client secret or signed assertion, rotate refresh tokens, or delegate a verified caller. Start with [service grants](../examples/oauth-grants.yaml) or the [delegated orders API](../examples/delegated.yaml).
 
+### Metadata credentials
+
+Outbound `google_oidc` and `azure_managed_identity` integrations fetch credentials from their platform metadata services. Configure an `audience` for Google, or a `resource` and optional `client_id` for Azure. Both default to the `Authorization` header and `Bearer ` prefix. A custom `header` with `prefix: ""` sends just the token.
+
+Each configured plugin shares one in-flight refresh among its callers, including WebSocket handshakes. Reloading the configuration starts a new cache. A rejected credential is retired on a 401 without repeating the request. Short-lived tokens refresh during the last 10% of their remaining lifetime, capped at one minute. An early refresh failure can use a still-valid token until its original expiry.
+
+The metadata clients reject redirects, responses over 1 MiB and invalid or expired credentials. Google metadata must return an ID token with a usable expiry. Azure accepts numeric and quoted Unix timestamps and App Service date strings for `expires_on`, or a positive `expires_in` in seconds. A response without either Azure expiry field is cached for at most a minute.
+
 ### Inbound `google_oidc`
 
 Set `audience` to the client ID or service URL that should receive this [Google ID token](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token). AuthTranslator checks the RS256 signature against Google's signing keys, the Google issuer, the configured audience, and a required expiry and subject. It checks `iat` and `nbf` when present. The caller ID comes from the verified `sub`. Empty, wildcard, whitespace-padded or control-character identities are rejected across Google, JWT and OAuth verification.

@@ -8,94 +8,12 @@ import (
 	"weak"
 )
 
-const refreshSkew = time.Minute
-
-type cachedToken struct {
+// Only refresh grants need to keep a replacement refresh credential, even
+// if the accompanying access token was unusable.
+type issuedToken struct {
 	accessToken  string
 	refreshToken string
 	exp          time.Time
-	refreshAt    time.Time
-}
-
-func tokenUsable(ct cachedToken, now time.Time) bool {
-	return ct.accessToken != "" && now.Before(ct.exp)
-}
-
-func tokenRefreshTime(now, exp time.Time) time.Time {
-	ttl := exp.Sub(now)
-	if ttl <= 0 {
-		return now
-	}
-	return exp.Add(-min(ttl/10, refreshSkew))
-}
-
-// Access tokens belong to the parsed plugin, never to a global credential
-// map. A fresh configuration starts with no cached access token.
-type accessCache struct {
-	mu      sync.Mutex
-	token   cachedToken
-	refresh *refreshCall
-}
-
-type refreshCall struct {
-	done chan struct{}
-	err  error
-}
-
-func (c *accessCache) get(ctx context.Context, fetch func() (cachedToken, error)) (string, error) {
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		c.mu.Lock()
-		now := time.Now()
-		old := c.token
-		if tokenUsable(old, now) && now.Before(old.refreshAt) {
-			c.mu.Unlock()
-			return old.accessToken, nil
-		}
-		if pending := c.refresh; pending != nil {
-			c.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-pending.done:
-				if pending.err != nil && pending.err != context.Canceled && pending.err != context.DeadlineExceeded {
-					return "", pending.err
-				}
-				continue
-			}
-		}
-		call := &refreshCall{done: make(chan struct{})}
-		c.refresh = call
-		c.mu.Unlock()
-
-		next, err := fetch()
-		c.mu.Lock()
-		if err == nil {
-			// Only the rotation state below needs the refresh token.
-			next.refreshToken = ""
-			c.token = next
-		} else if ctx.Err() != nil {
-			// A credential provider may wrap or redact a cancellation. Keep
-			// it local to the initiating request so other callers can retry.
-			err = ctx.Err()
-		} else if tokenUsable(c.token, time.Now()) {
-			// A 401 may have invalidated the token while fetch was running.
-			// Only fall back to a still-current token. Never extend exp.
-			old.refreshAt = time.Now().Add(time.Second)
-			c.token = old
-			next, err = old, nil
-		}
-		call.err = err
-		c.refresh = nil
-		close(call.done)
-		c.mu.Unlock()
-		if err != nil {
-			return "", err
-		}
-		return next.accessToken, nil
-	}
 }
 
 // A rotating refresh token is single-use. Integrations (and overlapping
@@ -136,17 +54,17 @@ func rotationFor(key rotationKey) *rotation {
 	}
 }
 
-func (p *oauth2Params) refreshToken(ctx context.Context) (cachedToken, error) {
+func (p *oauth2Params) refreshToken(ctx context.Context) (issuedToken, error) {
 	state := p.rotation
 	select {
 	case state.gate <- struct{}{}:
 		defer func() { <-state.gate }()
 	case <-ctx.Done():
-		return cachedToken{}, ctx.Err()
+		return issuedToken{}, ctx.Err()
 	}
 	seed, err := credential(ctx, p.RefreshToken, "refresh_token")
 	if err != nil {
-		return cachedToken{}, err
+		return issuedToken{}, err
 	}
 	if seed != state.seed {
 		state.seed, state.current = seed, seed

@@ -5,14 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/winhowes/AuthTranslator/app/auth"
+	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/auth/internal/credentials"
 )
 
 // googleOIDCParams holds configuration for the Google OIDC plugin.
@@ -20,6 +19,7 @@ type googleOIDCParams struct {
 	Audience string `json:"audience"`
 	Header   string `json:"header"`
 	Prefix   string `json:"prefix"`
+	cache    credentials.Cache
 }
 
 // GoogleOIDC obtains an identity token from the GCP metadata server and sets it
@@ -31,16 +31,6 @@ var MetadataHost = "http://metadata.google.internal"
 
 // HTTPClient is used for metadata requests and can be overridden in tests.
 var HTTPClient = &http.Client{Timeout: 5 * time.Second}
-
-type cachedToken struct {
-	token string
-	exp   time.Time
-}
-
-var tokenCache = struct {
-	sync.Mutex
-	m map[string]cachedToken
-}{m: make(map[string]cachedToken)}
 
 func (g *GoogleOIDC) Name() string { return "google_oidc" }
 
@@ -58,88 +48,71 @@ func (g *GoogleOIDC) ParseParams(m map[string]interface{}) (interface{}, error) 
 	if p.Audience == "" {
 		return nil, fmt.Errorf("missing audience")
 	}
-	if p.Header == "" {
-		p.Header = "Authorization"
-	}
-	if p.Prefix == "" {
-		p.Prefix = "Bearer "
+	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
+		return nil, err
 	}
 	return p, nil
 }
 
 func (g *GoogleOIDC) AddAuth(ctx context.Context, r *http.Request, params interface{}) error {
 	cfg, ok := params.(*googleOIDCParams)
-	if !ok {
+	if !ok || cfg == nil {
 		return fmt.Errorf("invalid config")
 	}
-	tok, exp := getCachedToken(cfg.Audience)
-	if tok == "" || time.Now().After(exp.Add(-1*time.Minute)) {
-		var err error
-		tok, exp, err = fetchToken(cfg.Audience)
-		if err != nil {
-			return err
-		}
-		setCachedToken(cfg.Audience, tok, exp)
+	tok, err := cfg.cache.Get(ctx, func() (string, time.Time, error) {
+		return fetchToken(ctx, cfg.Audience)
+	})
+	if err != nil {
+		return err
 	}
 	r.Header.Set(cfg.Header, cfg.Prefix+tok)
 	return nil
 }
 
-func fetchToken(aud string) (string, time.Time, error) {
+// Invalidate drops only the identity token rejected by the upstream.
+func (*GoogleOIDC) Invalidate(r *http.Request, params any) {
+	if cfg, ok := params.(*googleOIDCParams); ok && cfg != nil {
+		cfg.cache.Invalidate(r.Header.Get(cfg.Header), cfg.Prefix)
+	}
+}
+
+func fetchToken(ctx context.Context, aud string) (string, time.Time, error) {
 	metaURL := fmt.Sprintf("%s/computeMetadata/v1/instance/service-accounts/default/identity?audience=%s", MetadataHost, url.QueryEscape(aud))
-	req, err := http.NewRequest("GET", metaURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", time.Time{}, fmt.Errorf("invalid metadata endpoint")
 	}
 	req.Header.Set("Metadata-Flavor", "Google")
-	resp, err := HTTPClient.Do(req)
+	body, _, err := credentials.Request(HTTPClient, req)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", time.Time{}, fmt.Errorf("status %s", resp.Status)
-	}
-	tokenBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	tok := string(tokenBytes)
+	tok := string(body)
 	return tok, parseExpiry(tok), nil
 }
 
+// parseExpiry only schedules refresh of an outbound metadata token. No
+// caller identity or authorization decision is derived from this payload.
 func parseExpiry(tok string) time.Time {
-	parts := strings.Split(tok, ".")
-	if len(parts) < 2 {
-		return time.Now().Add(time.Minute)
+	header, tail, ok := strings.Cut(tok, ".")
+	if !ok || header == "" {
+		return time.Time{}
 	}
-	data, err := base64.RawURLEncoding.DecodeString(parts[1])
+	payload, signature, ok := strings.Cut(tail, ".")
+	if !ok || signature == "" || strings.Contains(signature, ".") {
+		return time.Time{}
+	}
+	data, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
-		return time.Now().Add(time.Minute)
+		return time.Time{}
 	}
-	var c struct {
+	var claims struct {
 		Exp int64 `json:"exp"`
 	}
-	if err := json.Unmarshal(data, &c); err != nil || c.Exp == 0 {
-		return time.Now().Add(time.Minute)
+	if json.Unmarshal(data, &claims) != nil || claims.Exp <= 0 {
+		return time.Time{}
 	}
-	return time.Unix(c.Exp, 0)
-}
-
-func getCachedToken(aud string) (string, time.Time) {
-	tokenCache.Lock()
-	defer tokenCache.Unlock()
-	ct, ok := tokenCache.m[aud]
-	if !ok {
-		return "", time.Time{}
-	}
-	return ct.token, ct.exp
-}
-
-func setCachedToken(aud, tok string, exp time.Time) {
-	tokenCache.Lock()
-	tokenCache.m[aud] = cachedToken{token: tok, exp: exp}
-	tokenCache.Unlock()
+	return time.Unix(claims.Exp, 0)
 }
 
 func init() { authplugins.RegisterOutgoing(&GoogleOIDC{}) }
