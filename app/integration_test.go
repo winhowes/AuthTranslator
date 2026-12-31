@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"reflect"
 	"strings"
@@ -424,46 +425,6 @@ func TestResolveRequestDestinationStatic(t *testing.T) {
 	}
 }
 
-func TestContextWithResolvedDestination(t *testing.T) {
-	dest, err := url.Parse("https://foo.example.com/base")
-	if err != nil {
-		t.Fatalf("failed to parse destination: %v", err)
-	}
-
-	ctx := contextWithResolvedDestination(context.Background(), dest)
-
-	got, ok := resolvedDestinationFromContext(ctx)
-	if !ok {
-		t.Fatal("expected destination in context")
-	}
-	if got != dest {
-		t.Fatalf("unexpected destination pointer: %p != %p", got, dest)
-	}
-	if resolvedDestinationApplied(ctx) {
-		t.Fatal("destination should not be marked applied by default")
-	}
-
-	markResolvedDestinationApplied(ctx)
-	if !resolvedDestinationApplied(ctx) {
-		t.Fatal("expected destination to be marked applied")
-	}
-
-	got2, ok := resolvedDestinationFromContext(ctx)
-	if !ok || got2 != dest {
-		t.Fatal("resolved destination should remain available after marking applied")
-	}
-}
-
-func TestResolvedDestinationMissing(t *testing.T) {
-	ctx := context.Background()
-	if dest, ok := resolvedDestinationFromContext(ctx); ok || dest != nil {
-		t.Fatalf("expected no destination in empty context, got %v", dest)
-	}
-	if resolvedDestinationApplied(ctx) {
-		t.Fatal("destination should not be marked applied when absent")
-	}
-}
-
 func TestApplyResolvedDestination(t *testing.T) {
 	dest, err := url.Parse("https://backend.example.com:8443/base?token=1")
 	if err != nil {
@@ -471,7 +432,6 @@ func TestApplyResolvedDestination(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "http://incoming/request?user=alice", nil)
-	req = req.WithContext(contextWithResolvedDestination(req.Context(), dest))
 
 	applyResolvedDestination(req, dest)
 
@@ -490,48 +450,37 @@ func TestApplyResolvedDestination(t *testing.T) {
 	if got := req.URL.RawQuery; got != "token=1&user=alice" {
 		t.Fatalf("unexpected query %q", got)
 	}
-	if !resolvedDestinationApplied(req.Context()) {
-		t.Fatal("expected destination to be marked applied")
-	}
-
-	got, ok := resolvedDestinationFromContext(req.Context())
-	if !ok || got != dest {
-		t.Fatal("expected destination to remain in context after application")
-	}
 }
 
-func TestPrepareIntegrationWildcardDirector(t *testing.T) {
-	integ := &Integration{Name: "wilddir", Destination: "https://*.example.com/base"}
+func TestProxyRewritePreservesSignedTarget(t *testing.T) {
+	integ := &Integration{Name: "wilddir", Destination: "https://*.example.com/base?scope=one"}
 	if err := prepareIntegration(integ); err != nil {
-		t.Fatalf("prepareIntegration: %v", err)
+		t.Fatal(err)
 	}
-
-	req := httptest.NewRequest(http.MethodGet, "http://wilddir/original", nil)
-	integ.proxy.Director(req)
-	if req.Host != integ.destinationURL.Host {
-		t.Fatalf("expected host to be %q, got %q", integ.destinationURL.Host, req.Host)
-	}
-
-	dest, err := url.Parse("https://foo.example.com/newbase")
+	req := httptest.NewRequest("GET", "http://wilddir/a%2Fb?b=two", nil)
+	req.Header.Set("X-AT-Destination", "https://foo.example.com")
+	dest, err := integ.resolveRequestDestination(req)
 	if err != nil {
-		t.Fatalf("parse dest: %v", err)
+		t.Fatal(err)
 	}
-	req = httptest.NewRequest(http.MethodGet, "http://wilddir/target", nil)
-	req = req.WithContext(contextWithResolvedDestination(req.Context(), dest))
-	integ.proxy.Director(req)
-	if req.Host != "foo.example.com" || req.URL.Path != "/newbase/target" {
-		t.Fatalf("destination not applied: host=%s path=%s", req.Host, req.URL.Path)
+	applyResolvedDestination(req, dest)
+	req.Header.Set("Authorization", "Bearer signed")
+	req.Header.Set("X-Real-IP", "192.0.2.5")
+	req.Header.Set("X-Forwarded-Custom", "caller")
+	for _, remote := range []string{"[2001:db8::1]:4567", "without-port"} {
+		req.RemoteAddr = remote
+		out := req.Clone(req.Context())
+		integ.proxy.Rewrite(&httputil.ProxyRequest{In: req, Out: out})
+		if out.Host != "foo.example.com" || out.URL.String() != "https://foo.example.com/base/a%2Fb?scope=one&b=two" || out.Header.Get("Authorization") != "Bearer signed" {
+			t.Fatalf("rewrite changed signed request: %#v", out.URL)
+		}
+		if out.Header.Get("X-Real-IP") != "" || out.Header.Get("X-Forwarded-Custom") != "" {
+			t.Fatal("forwarded untrusted metadata")
+		}
+		if (remote == "without-port" && out.Header.Get("X-Forwarded-For") != "") || (remote != "without-port" && out.Header.Get("X-Forwarded-For") != "2001:db8::1") {
+			t.Error("wrong direct peer")
+		}
 	}
-
-	appliedCtx := contextWithResolvedDestination(context.Background(), dest)
-	markResolvedDestinationApplied(appliedCtx)
-	req = httptest.NewRequest(http.MethodGet, "http://wilddir/skip", nil)
-	req = req.WithContext(appliedCtx)
-	integ.proxy.Director(req)
-	if req.Host == "foo.example.com" {
-		t.Fatalf("director should skip already-applied destination")
-	}
-
 	resp := &http.Response{StatusCode: http.StatusInternalServerError, Header: http.Header{}, Request: req}
 	if err := integ.proxy.ModifyResponse(resp); err != nil {
 		t.Fatalf("modify response: %v", err)
@@ -577,14 +526,8 @@ func TestPrepareIntegrationWildcardFlags(t *testing.T) {
 
 func TestPrepareIntegrationWildcardCatchAll(t *testing.T) {
 	integ := &Integration{Name: "catchall", Destination: "https://*/"}
-	if err := prepareIntegration(integ); err != nil {
-		t.Fatalf("prepareIntegration: %v", err)
-	}
-	if !integ.requiresDestinationHeader {
-		t.Fatal("expected wildcard integration to require destination header")
-	}
-	if integ.wildcardHostPattern != "*" {
-		t.Fatalf("unexpected wildcard host pattern: %q", integ.wildcardHostPattern)
+	if err := prepareIntegration(integ); err == nil {
+		t.Fatal("unscoped destination was accepted")
 	}
 }
 
@@ -1265,6 +1208,74 @@ func TestOAuthGrantExamples(t *testing.T) {
 		}
 		if err := prepareIntegration(i); err != nil {
 			t.Errorf("%s: %v", i.Name, err)
+		}
+	}
+}
+
+func TestDestinationAuthorityValidation(t *testing.T) {
+	for _, raw := range []string{
+		"https://api.example.org:0", "https://api.example.org:65536", "https://api.example.org:",
+		"https://[example.org]", "https://a..example.org", "https://-a.example.org",
+		"https://" + strings.Repeat("a", 254), "https://*.com", "https://*.co.uk", "https://*example.com", "https://foo.*",
+		"https://*.example.org/b/../a", "https://api.example.org/b%5Cpart", "https://example.org/?invalid=%zz",
+	} {
+		i := Integration{Name: "invalid", Destination: raw}
+		if err := prepareIntegration(&i); err == nil {
+			t.Errorf("accepted destination %q", raw)
+		}
+		if err := validateConfig(&Config{Integrations: []Integration{i}}); err == nil {
+			t.Errorf("accepted config %q", raw)
+		}
+	}
+	for _, raw := range []string{"https://[2001:db8::1]:443", "http://localhost:8000", "https://team-*.example.org", "wss://*.sub.example.co.uk/v2?fixed=1"} {
+		i := Integration{Name: "valid", Destination: raw}
+		if err := prepareIntegration(&i); err != nil {
+			t.Errorf("rejected valid destination %s: %v", raw, err)
+		}
+	}
+}
+
+func TestDestinationRequiresOneOrigin(t *testing.T) {
+	i := Integration{Name: "wild", Destination: "https://*.example.org"}
+	if err := prepareIntegration(&i); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range [][]string{
+		{"https://a.example.org", "https://b.example.org"},
+		{"https://a.example.org,https://b.example.org"},
+		{"https://a.example.org/path"}, {"https://a.example.org/?"}, {"https://a.example.org/#"},
+		{"https://a.example.org/?token=sensitive"}, {"https://a.example.org:"},
+		{"https://a..example.org"}, {"https://a.example.org#sensitive"},
+		{"https://%zzsensitive.example.org"}, {"https://sensitive@a.example.org"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		for _, value := range v {
+			r.Header.Add("X-AT-Destination", value)
+		}
+		if _, err := i.resolveRequestDestination(r); err == nil || strings.Contains(err.Error(), "sensitive") {
+			t.Errorf("unexpected result %v", err)
+		}
+	}
+}
+
+func TestDestinationQueryCannotBeOverridden(t *testing.T) {
+	i := Integration{Name: "query", Destination: "https://api.example.org/base?channel=team"}
+	if err := prepareIntegration(&i); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		raw string
+		ok  bool
+	}{
+		{"", true}, {"tag=one&tag=two", true}, {"q=a%3Bb", true},
+		{"channel=team", false}, {"c%68annel=other", false}, {"bad=%zy", false},
+		{"raw=unescaped;semi", false}, {strings.Repeat("x&", 9999) + "y", false},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.URL.RawQuery = tc.raw
+		check := requestCheck{r: r}
+		if i.acceptsQuery(&check) != tc.ok {
+			t.Errorf("unexpected result for %.60q", tc.raw)
 		}
 	}
 }

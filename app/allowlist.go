@@ -183,21 +183,52 @@ func validateRequestReason(r *http.Request, c RequestConstraint) (bool, string) 
 // requestCheck lazily decodes a request once, even if it matches many rules.
 // Keep this local to the policy check: outgoing plugins may change the body.
 type requestCheck struct {
-	r         *http.Request
-	segments  []string
-	query     url.Values
-	queryErr  error
-	bodyRead  bool
-	bodyError string
-	jsonBody  map[string]any
-	form      url.Values
+	r               *http.Request
+	segments        []string
+	escapedSegments []string
+	query           url.Values
+	queryErr        error
+	bodyRead        bool
+	bodyError       string
+	jsonBody        map[string]any
+	form            url.Values
 }
 
 func (check *requestCheck) path(p string) []string {
 	if check.segments == nil {
 		check.segments = splitPath(p)
+		// Some upstream routers split segments before decoding escaped
+		// slashes, others after. Check both interpretations on such paths.
+		if check.r != nil && check.r.URL != nil && check.r.URL.RawPath != "" {
+			raw := check.r.URL.EscapedPath()
+			if strings.Contains(raw, "%2F") || strings.Contains(raw, "%2f") {
+				check.escapedSegments = strings.Split(strings.Trim(raw, "/"), "/")
+				for i, part := range check.escapedSegments {
+					// EscapedPath always produces a valid escape sequence.
+					check.escapedSegments[i], _ = url.PathUnescape(part)
+				}
+			}
+		}
 	}
 	return check.segments
+}
+
+func (check *requestCheck) matchesPath(pattern, segments []string, mode constraintMode) bool {
+	matched := matchSegments(pattern, segments)
+	if check.escapedSegments == nil {
+		return matched
+	}
+	if mode == denyMode {
+		return matched || matchSegments(pattern, check.escapedSegments)
+	}
+	return matched && matchSegments(pattern, check.escapedSegments)
+}
+
+func (check *requestCheck) parseQuery() error {
+	if check.query == nil {
+		check.query, check.queryErr = url.ParseQuery(check.r.URL.RawQuery)
+	}
+	return check.queryErr
 }
 
 type constraintMode uint8
@@ -263,12 +294,9 @@ func (check *requestCheck) matches(c RequestConstraint, mode constraintMode) (bo
 		}
 	}
 	if len(c.Query) > 0 {
-		if check.query == nil {
-			check.query, check.queryErr = url.ParseQuery(r.URL.RawQuery)
-		}
 		// A failed parse can return partial results. Never use those for
 		// authorization, including subsequent rules on the same request.
-		if check.queryErr != nil {
+		if check.parseQuery() != nil {
 			return mode == denyMode, "invalid query encoding"
 		}
 		if ok, reason := mode.matchQuery(check.query, c.Query); !ok {
@@ -458,7 +486,7 @@ func (check *requestCheck) allowed(integration string, callers map[string]Caller
 	firstReason := ""
 	for _, rule := range c.Rules {
 		cons, ok := rule.Methods[method]
-		if !ok || !matchSegments(rule.Segments, segments) {
+		if !ok || !check.matchesPath(rule.Segments, segments, allowMode) {
 			continue
 		}
 		if check.r == nil {

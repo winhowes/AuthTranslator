@@ -400,3 +400,27 @@ func TestPolicyRepeatedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestEscapedSegmentPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		target, pattern string
+		allow, deny     bool
+	}{
+		{"/events/a%2Fb", "/events/**", true, true},
+		{"/events/a%2fb", "/events/*", false, true},
+		{"/events/a%2Fb", "/events/a/b", false, true},
+		{"/events/a%2fb", "/events/a/*", false, true},
+		{"/events/x%2Fy", "/events/a/*", false, false},
+		{"/events/%61", "/events/a", true, true},
+	} {
+		r := httptest.NewRequest("GET", tc.target, nil)
+		rule := CallRule{Path: tc.pattern, Methods: map[string]RequestConstraint{"GET": {}}}
+		normalizeRule(&rule)
+		check := requestCheck{r: r}
+		denied, _ := check.denied(map[string][]CallRule{"*": {rule}}, "alice")
+		_, allowed, _ := check.allowed("test", map[string]CallerConfig{"*": {Rules: []CallRule{rule}}}, "alice", r.URL.Path, "GET")
+		if allowed != tc.allow || denied != tc.deny {
+			t.Errorf("%s vs %s got allow %t deny %t", tc.target, tc.pattern, allowed, denied)
+		}
+	}
+}

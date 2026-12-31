@@ -2383,3 +2383,30 @@ func TestMainTCPListenError(t *testing.T) {
 		t.Fatalf("expected TCP listener failure: %v, %s", err, out)
 	}
 }
+
+func TestListenerLimits(t *testing.T) {
+	oldRead, oldHeader, oldIdle := *readTimeout, *readHeaderTimeout, *idleTimeout
+	t.Cleanup(func() { *readTimeout, *readHeaderTimeout, *idleTimeout = oldRead, oldHeader, oldIdle })
+	*readTimeout = 0
+	srv := newHTTPServer(":0")
+	if srv.ReadHeaderTimeout != 10*time.Second || srv.IdleTimeout != 90*time.Second {
+		t.Error("missing default limits")
+	}
+	*readHeaderTimeout = 4 * time.Second
+	*idleTimeout = time.Minute
+	srv = newHTTPServer(":0")
+	if srv.ReadHeaderTimeout != 4*time.Second || srv.IdleTimeout != time.Minute {
+		t.Error("ignored listener limits")
+	}
+	*readTimeout = 2 * time.Second
+	srv = newHTTPServer(":0")
+	if srv.ReadHeaderTimeout != 2*time.Second || srv.IdleTimeout != 2*time.Second {
+		t.Error("overrode shorter read timeout")
+	}
+	for _, flag := range []string{"-read-header-timeout=0", "-idle-timeout=-1s"} {
+		out, err := runMainCmd(flag, "-version").CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "must be positive") {
+			t.Fatalf("invalid %s: %v %s", flag, err, out)
+		}
+	}
+}

@@ -107,6 +107,8 @@ var redisTimeout = flag.Duration("redis-timeout", 5*time.Second, "timeout for Re
 var redisCA = flag.String("redis-ca", "", "path to CA certificate for Redis TLS")
 var maxBodySizeFlag = flag.Int64("max_body_size", authplugins.MaxBodySize, "maximum bytes buffered from request bodies (0 to disable)")
 var secretRefresh = flag.Duration("secret-refresh", 0, "refresh interval for cached secrets (0 disables)")
+var readHeaderTimeout = flag.Duration("read-header-timeout", 10*time.Second, "time to receive HTTP request headers")
+var idleTimeout = flag.Duration("idle-timeout", 90*time.Second, "idle keep-alive timeout")
 var readTimeout = flag.Duration("read-timeout", 0, "HTTP server read timeout")
 var writeTimeout = flag.Duration("write-timeout", 0, "HTTP server write timeout")
 var showVersion = flag.Bool("version", false, "print version and exit")
@@ -1155,10 +1157,18 @@ const (
 	internalReasonNoAllowlistMatch       = "no_allowlist_match"
 	internalReasonConstraintFailure      = "constraint_failure"
 	internalReasonInvalidDestination     = "invalid_destination"
+	internalReasonInvalidRoute           = "invalid_request_target"
 	internalReasonInvalidUpgrade         = "invalid_websocket_upgrade"
 	internalReasonOutgoingAuthFailure    = "outgoing_auth_failure"
 	internalReasonNoProxyConfigured      = "no_proxy_configured"
 )
+
+func rejectTarget(w http.ResponseWriter, integration string) {
+	metrics.IncInternalResponse(integration, http.StatusBadRequest, internalReasonInvalidRoute)
+	w.Header().Set("X-AT-Upstream-Error", "false")
+	w.Header().Set("X-AT-Error-Reason", "invalid request target")
+	http.Error(w, "Bad Request: invalid request target", http.StatusBadRequest)
+}
 
 // proxyHandler handles incoming requests and proxies them according to the integration.
 func proxyHandler(w http.ResponseWriter, r *http.Request) {
@@ -1178,11 +1188,16 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 			host = name
 		}
 	}
-	if !*disableXATInt {
-		hdr := r.Header.Get("X-AT-Int")
-		if hdr != "" && (*xAtIntHost == "" || strings.EqualFold(r.Host, *xAtIntHost)) {
-			host = hdr
-		}
+	route := r.Header.Values("X-AT-Int")
+	useRoute := !*disableXATInt && (*xAtIntHost == "" || strings.EqualFold(r.Host, *xAtIntHost)) && len(route) > 0
+	if useRoute && (len(route) != 1 || !nameRegexp.MatchString(route[0])) ||
+		r.Method == http.MethodConnect || r.URL.User != nil || r.URL.Opaque != "" || !validProxyPath(r.URL.Path) {
+		metrics.IncRequest("unknown")
+		rejectTarget(w, "unknown")
+		return
+	}
+	if useRoute {
+		host = route[0]
 	}
 	cfg := configForRequest(host)
 	integ := cfg.integration
@@ -1265,6 +1280,9 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stripConnectionHeaders(r.Header)
+	// Inbound authentication may explicitly consume a trusted gateway header.
+	// Policies must not treat arbitrary client forwarding claims as verified.
+	stripForwardingHeaders(r.Header)
 	check := requestCheck{r: r}
 	if blocked, reason := check.denied(cfg.deny, callerID); blocked {
 		logger.Warn("request denied by denylist", "integration", integ.Name, "caller_id", callerID, "reason", reason)
@@ -1305,6 +1323,10 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		metricsURL = &u
 	}
 
+	if !integ.acceptsQuery(&check) {
+		rejectTarget(w, integ.Name)
+		return
+	}
 	resolvedDest, err := integ.resolveRequestDestination(r)
 	if err != nil {
 		logger.Warn("invalid destination header", "integration", integ.Name, "error", err)
@@ -1312,7 +1334,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-AT-Upstream-Error", "false")
 		w.Header().Set("X-AT-Error-Reason", "invalid destination")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.Error(w, fmt.Sprintf("Bad Request: %s", err.Error()), http.StatusBadRequest)
+		http.Error(w, "Bad Request: invalid destination", http.StatusBadRequest)
 		return
 	}
 	isWebSocket, status := webSocketHandshake(r, resolvedDest.Scheme)
@@ -1328,7 +1350,6 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "WebSocket upgrade required", status)
 		return
 	}
-	r = r.WithContext(contextWithResolvedDestination(r.Context(), resolvedDest))
 	applyResolvedDestination(r, resolvedDest)
 	r.Header.Del("X-AT-Destination")
 	r.Header.Del("X-AT-Int")
@@ -1453,7 +1474,13 @@ func closeHTTP3Server(s closer) {
 }
 
 func newHTTPServer(addr string) *http.Server {
+	header, idle := *readHeaderTimeout, *idleTimeout
+	if *readTimeout > 0 {
+		header = min(header, *readTimeout)
+		idle = min(idle, *readTimeout)
+	}
 	return &http.Server{
+		ReadHeaderTimeout: header, IdleTimeout: idle,
 		Addr:         addr,
 		ReadTimeout:  *readTimeout,
 		WriteTimeout: *writeTimeout,
@@ -1464,6 +1491,9 @@ func main() {
 	flag.Usage = usage
 	flag.Parse()
 
+	if *readHeaderTimeout <= 0 || *idleTimeout <= 0 {
+		log.Fatal("-read-header-timeout and -idle-timeout must be positive")
+	}
 	if *remoteFetchTimeout <= 0 {
 		log.Fatal("-remote-fetch-timeout must be positive")
 	}
@@ -1526,7 +1556,7 @@ func main() {
 		// ListenAndServeTLS constructs its own configuration, discarding
 		// client verification. Serve the preloaded config and reject early data.
 		h3srv = &http3.Server{Addr: *addr, Handler: http.DefaultServeMux, TLSConfig: tlsConfig,
-			QUICConfig: &quic.Config{Allow0RTT: false}}
+			ReadHeaderTimeout: srv.ReadHeaderTimeout, IdleTimeout: srv.IdleTimeout, QUICConfig: &quic.Config{Allow0RTT: false}}
 		go func() {
 			if err := h3srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Fatalf("listen http3: %v", err)

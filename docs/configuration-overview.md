@@ -65,7 +65,7 @@ See [Secret Back-Ends](secret-backends.md) for all supported URI schemes.
 | `max_idle_conns` | int            | `100`        | Total idle connections to keep open. |
 | `max_idle_conns_per_host` | int     | `2`          | Idle connection limit per upstream host. |
 
-When the configured destination host contains a `*`, each request **must** include an `X-AT-Destination` header whose scheme and host match the configured pattern. The proxy validates the header, strips it before forwarding, and uses the configured base path/query when building the upstream URL. Missing or invalid headers trigger a `400 Bad Request` response with `X-AT-Error-Reason: invalid destination`.
+Wildcard destinations require exactly one `X-AT-Destination` origin under a fixed domain. The proxy validates and removes the header. See [destination and query requirements](config-yaml.md). Malformed destinations return `400 Bad Request` with `X-AT-Error-Reason: invalid destination`.
 
 #### `PluginSpec`
 

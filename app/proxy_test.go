@@ -1600,3 +1600,68 @@ func TestOAuthUnauthorizedRefreshesOnNextRequestWithoutReplay(t *testing.T) {
 		t.Fatalf("provider calls %d", exchanges.Load())
 	}
 }
+
+func TestProxyRoutingBoundaries(t *testing.T) {
+	var calls atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.RequestURI() != "/base/a%2Fb?fixed=one&tag=2&tag=1" {
+			t.Errorf("unexpected request target %s", r.URL.RequestURI())
+		}
+		if r.Header.Get("X-Forwarded-For") != "192.0.2.7" || len(r.Header.Values("X-Forwarded-For")) != 1 {
+			t.Error("wrong forwarded peer")
+		}
+		for _, key := range []string{"Forwarded", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Client-Cert", "X-Real-IP", "X-Forwarded-Port", "X-AT-Int", "X-AT-Destination"} {
+			if r.Header.Get(key) != "" {
+				t.Errorf("forwarded %s", key)
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	i := &Integration{Name: "route-boundary", Destination: backend.URL + "/base?fixed=one", InRateLimit: 100, OutRateLimit: 100}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	for _, tc := range []struct {
+		name string
+		edit func(*http.Request)
+	}{
+		{"two routes", func(r *http.Request) { r.Header.Add("X-AT-Int", i.Name) }},
+		{"comma routes", func(r *http.Request) { r.Header.Set("X-AT-Int", "a,b") }},
+		{"empty route", func(r *http.Request) { r.Header.Set("X-AT-Int", "") }},
+		{"CONNECT", func(r *http.Request) { r.Method = "CONNECT" }},
+		{"userinfo", func(r *http.Request) { r.URL.User = url.UserPassword("sample", "sensitive") }},
+		{"opaque", func(r *http.Request) { r.URL.Opaque = "//other.example" }},
+		{"dot", func(r *http.Request) { r.URL.Path = "/x/../y" }},
+		{"encoded dot", func(r *http.Request) { r.URL, _ = url.Parse("/%2E%2e/y") }},
+		{"backslash", func(r *http.Request) { r.URL.Path = "/x\\y" }},
+		{"control", func(r *http.Request) { r.URL.Path = "/x\x00y" }},
+		{"query collision", func(r *http.Request) { r.URL.RawQuery = "fix%65d=sensitive" }},
+		{"invalid encoding", func(r *http.Request) { r.URL.RawQuery = "x=%zz" }},
+		{"valid", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "http://gateway/a%2Fb?tag=2&tag=1", nil)
+			r.RemoteAddr = "192.0.2.7:1423"
+			r.Header.Set("X-AT-Int", i.Name)
+			for _, key := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Client-Cert", "X-Forwarded-Proto", "X-Forwarded-Host", "X-Forwarded-Port", "X-Real-IP", "X-AT-Destination"} {
+				r.Header.Set(key, "caller")
+			}
+			want := http.StatusNoContent
+			if tc.edit != nil {
+				tc.edit(r)
+				want = http.StatusBadRequest
+			}
+			rec := httptest.NewRecorder()
+			proxyHandler(rec, r)
+			if rec.Code != want || strings.Contains(rec.Body.String(), "sensitive") {
+				t.Errorf("got status %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+	if calls.Load() != 1 {
+		t.Errorf("unexpected upstream calls %d", calls.Load())
+	}
+}

@@ -351,7 +351,7 @@ func TestReloadPrepareIntegrationFailureRollsBack(t *testing.T) {
 	defer func() { parseURL = oldParseURL }()
 
 	err = reload()
-	if err == nil || !strings.Contains(err.Error(), "parse boom") {
+	if err == nil || !strings.Contains(err.Error(), "invalid destination URL") || strings.Contains(err.Error(), "parse boom") {
 		t.Fatalf("expected prepareIntegration error, got %v", err)
 	}
 
