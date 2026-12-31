@@ -61,7 +61,7 @@ func TestProxyHandlerWebSocket(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("add integration: %v", err)
 	}
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	proxy := httptest.NewServer(http.HandlerFunc(proxyHandler))
 	defer proxy.Close()
@@ -134,7 +134,7 @@ func TestProxyHandlerWebSocketEcho(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("add integration: %v", err)
 	}
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	proxy := httptest.NewServer(http.HandlerFunc(proxyHandler))
 	defer proxy.Close()
