@@ -103,6 +103,8 @@ When header-based routing is enabled for the host, send at most one `X-AT-Int` w
 
 A trusted gateway plugin may consume an inbound identity header during authentication. Before checking request policies the proxy discards `Forwarded`, `X-Real-IP` and `X-Forwarded-*`. The outbound request gets an `X-Forwarded-For` derived only from the direct peer. Do not use forwarded headers as authorization constraints.
 
+The proxy removes standard hop-by-hop fields from responses, including early hints, upgrades and trailers. It also removes fields named in the upstream `Connection` options visible to the transport. Keep private metadata out of response headers and trailers. When an HTTP/1.1 response includes `close` among those options, [Go's HTTP reader](https://go.dev/src/net/http/transfer.go) consumes the entire list before the proxy can identify custom field names.
+
 The header and idle timers apply to HTTP/1.1, HTTP/2 and HTTP/3. A shorter positive `-read-timeout` caps both. The timers do not set a deadline on an active response stream or an upgraded WebSocket.
 
 ---

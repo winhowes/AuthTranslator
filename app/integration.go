@@ -68,16 +68,38 @@ func stripErrorMarkers(h http.Header) {
 	h.Del(upstreamErrorHeader)
 }
 
-// ReverseProxy closes the body before forwarding trailers. At that point
-// the transport has populated both announced and late trailer fields.
-type upstreamTrailerBody struct {
-	io.ReadCloser
-	response *http.Response
+// Capture Connection options before ReverseProxy removes them. They apply
+// to trailers too, including fields that arrive only after reading the body.
+// Embedding the transport keeps its idle-connection cleanup on reload.
+type upstreamTransport struct{ *http.Transport }
+
+func (t upstreamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.Transport.RoundTrip(req)
+	if err == nil && resp.StatusCode != http.StatusSwitchingProtocols &&
+		(resp.Trailer != nil || len(resp.TransferEncoding) > 0 || resp.ProtoMajor >= 2) {
+		body := &upstreamTrailerBody{ReadCloser: resp.Body, response: resp, connection: resp.Header.Values("Connection")}
+		body.stripTrailers()
+		resp.Body = body
+	}
+	return resp, err
 }
 
+type upstreamTrailerBody struct {
+	io.ReadCloser
+	response   *http.Response
+	connection []string
+}
+
+func (b *upstreamTrailerBody) stripTrailers() {
+	stripResponseHopHeaders(b.response.Trailer, b.connection)
+	stripErrorMarkers(b.response.Trailer)
+}
+
+// ReverseProxy closes the body before forwarding trailers. At that point
+// the transport has populated both announced and late trailer fields.
 func (b *upstreamTrailerBody) Close() error {
 	err := b.ReadCloser.Close()
-	stripErrorMarkers(b.response.Trailer)
+	b.stripTrailers()
 	return err
 }
 
@@ -287,7 +309,7 @@ func prepareIntegration(i *Integration) error {
 		if t, ok := metrics.UpstreamRoundtripStart(resp.Request.Context()); ok {
 			metrics.RecordUpstreamRoundtripDuration(i.Name, time.Since(t))
 		}
-		if resp.StatusCode == http.StatusSwitchingProtocols && !validWebSocketResponse(resp) {
+		if resp.StatusCode == http.StatusSwitchingProtocols && !prepareWebSocketResponse(resp) {
 			return errWebSocketResponse
 		}
 		stripErrorMarkers(resp.Header)
@@ -300,13 +322,6 @@ func prepareIntegration(i *Integration) error {
 		}
 		caller := metrics.Caller(resp.Request.Context())
 		metrics.OnResponse(i.Name, caller, resp.Request, resp)
-		// Remove declarations before headers are sent and values after EOF.
-		// Keep the bidirectional body of a 101 intact. Fixed-length HTTP/1
-		// responses cannot carry trailers and need no wrapper.
-		if resp.StatusCode != http.StatusSwitchingProtocols && (resp.Trailer != nil || len(resp.TransferEncoding) > 0 || resp.ProtoMajor >= 2) {
-			stripErrorMarkers(resp.Trailer)
-			resp.Body = &upstreamTrailerBody{ReadCloser: resp.Body, response: resp}
-		}
 		if resp.StatusCode != http.StatusSwitchingProtocols && (resp.StatusCode < http.StatusOK || resp.StatusCode >= 300) {
 			resp.Header.Set(upstreamErrorHeader, "true")
 		}
@@ -441,7 +456,7 @@ func prepareIntegration(i *Integration) error {
 		tr.TLSClientConfig.RootCAs = roots
 	}
 
-	i.proxy.Transport = tr
+	i.proxy.Transport = upstreamTransport{tr}
 	i.webSocketProxy = nil
 	if transportScheme(u.Scheme) == "https" {
 		i.webSocketProxy = newWebSocketProxy(i.proxy, tr)

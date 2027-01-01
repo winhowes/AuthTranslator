@@ -1874,8 +1874,20 @@ func TestErrorMarkersOnInterimResponsesAndTrailers(t *testing.T) {
 				h.Set(origin, "false")
 				h.Set(reason, "untrusted-hint")
 				h.Set("Link", "</style.css>; rel=preload")
+				h.Set("Proxy-Authenticate", "private")
+				if proto == 1 {
+					h.Set("Connection", "keep-alive, X-Private-Hint")
+					h.Set("X-Private-Hint", "internal")
+					h.Set("Keep-Alive", "timeout=15")
+				}
 				w.WriteHeader(http.StatusEarlyHints)
 				clear(h)
+				if proto == 1 {
+					h.Set("Connection", "X-Hop-Trailer")
+					if r.URL.Path != "/late" {
+						h.Add("Trailer", "X-Hop-Trailer")
+					}
+				}
 				if r.URL.Path != "/late" {
 					h.Add("Trailer", "Grpc-Status, X-AT-Upstream-Error")
 				}
@@ -1893,6 +1905,13 @@ func TestErrorMarkersOnInterimResponsesAndTrailers(t *testing.T) {
 					h.Set("Grpc-Status", "0")
 					h.Set(origin, "false")
 				}
+				if proto == 1 {
+					if r.URL.Path == "/late" {
+						h.Set(http.TrailerPrefix+"X-Hop-Trailer", "private")
+					} else {
+						h.Set("X-Hop-Trailer", "private")
+					}
+				}
 				h.Set(http.TrailerPrefix+reason, "untrusted-trailer")
 				h.Set(http.TrailerPrefix+"X-Late", "end")
 			})
@@ -1901,7 +1920,7 @@ func TestErrorMarkersOnInterimResponsesAndTrailers(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { DeleteIntegration(i.Name) })
-			i.proxy.Transport = backend.Client().Transport
+			i.proxy.Transport = upstreamTransport{backend.Client().Transport.(*http.Transport)}
 			front := start(serveRequest)
 			for _, tc := range []struct {
 				path   string
@@ -1931,6 +1950,11 @@ func TestErrorMarkersOnInterimResponsesAndTrailers(t *testing.T) {
 				}
 				select {
 				case early := <-hints:
+					for _, name := range []string{"Connection", "X-Private-Hint", "Keep-Alive", "Proxy-Authenticate"} {
+						if early.Get(name) != "" {
+							t.Errorf("forwarded private early hint field %s", name)
+						}
+					}
 					if early.Get("Link") == "" || early.Get(origin) != "" || early.Get(reason) != "" {
 						t.Errorf("wrong early hints %v", early)
 					}
