@@ -9,6 +9,7 @@ import (
 )
 
 type params struct {
+	authplugins.WebSocketSource
 	Secrets  []string `json:"secrets"`
 	Header   string   `json:"header"`
 	Prefix   string   `json:"prefix"`

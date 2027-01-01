@@ -18,6 +18,7 @@ import (
 type Introspection struct{}
 
 type incomingParams struct {
+	authplugins.WebSocketSource
 	clientParams
 	IntrospectionURL          string   `json:"introspection_url"`
 	Header                    string   `json:"header"`
@@ -33,7 +34,7 @@ type incomingParams struct {
 
 func (p *incomingParams) IncomingFields() authplugins.IncomingFields {
 	return authplugins.IncomingFields{
-		Headers: []string{p.Header}, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true,
+		Headers: []string{p.Header}, Cookie: p.WebSocketCookie, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true,
 		RequiresClientCertificate: p.RequireCertificateBinding,
 	}
 }
@@ -41,7 +42,7 @@ func (p *incomingParams) IncomingFields() authplugins.IncomingFields {
 func (*Introspection) Name() string             { return "oauth2" }
 func (*Introspection) RequiredParams() []string { return []string{"introspection_url"} }
 func (*Introspection) OptionalParams() []string {
-	return []string{"client_id", "client_secret", "client_auth", "client_assertion", "tls_ca", "tls_cert", "tls_key", "header", "prefix", "issuer", "audience", "caller_claim", "require_certificate_binding", "required_scopes"}
+	return []string{"client_id", "client_secret", "client_auth", "client_assertion", "tls_ca", "tls_cert", "tls_key", "header", "prefix", "websocket_cookie", "websocket_origins", "issuer", "audience", "caller_claim", "require_certificate_binding", "required_scopes"}
 }
 
 func (*Introspection) ParseParams(m map[string]any) (any, error) {
@@ -53,6 +54,9 @@ func (*Introspection) ParseParams(m map[string]any) (any, error) {
 		return nil, errors.New("invalid introspection_url: HTTPS required outside loopback")
 	}
 	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
+		return nil, err
+	}
+	if err := p.PrepareWebSocket(m, p.Header); err != nil {
 		return nil, err
 	}
 	p.defaultAuth("basic")
@@ -91,7 +95,7 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 	if !ok || p == nil {
 		return false
 	}
-	token, ok := authplugins.Credential(r, p.Header, p.Prefix)
+	token, ok := p.Credential(r, p.Header, p.Prefix)
 	if !ok || !credentials.ValidToken(token) {
 		return false
 	}
@@ -156,7 +160,7 @@ func (*Introspection) Identify(r *http.Request, params any) (string, bool) {
 	if !ok || p == nil {
 		return "", false
 	}
-	token, ok := authplugins.Credential(r, p.Header, p.Prefix)
+	token, ok := p.Credential(r, p.Header, p.Prefix)
 	if !ok {
 		return "", false
 	}

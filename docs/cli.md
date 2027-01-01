@@ -57,6 +57,7 @@ Put `-file PATH` **before** the command to select another file. The default is `
 | `-caller-issuer URL -caller-audience NAME` | Check the caller JWT’s issuer and intended audience. |
 | `-caller-header X-Auth` | Read a raw token or JWT from a specific header. |
 | `-caller-prefix 'Token '` | Set the exact prefix. Use `-caller-prefix=` for a raw value. |
+| `-websocket-cookie NAME -websocket-origin URL` | Also accept the caller token or JWT from a [browser session](config-yaml.md#browser-sessions). |
 
 For signed webhooks, replace caller credentials with `-signing-secret` on Slack or `-webhook-secret` on GitHub and GitHub Enterprise. Other presets allow outbound credentials alone, for example behind an authenticated gateway. [Check the configuration](runtime.md#check-configuration-before-starting) for routes with no incoming authentication.
 

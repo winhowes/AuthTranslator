@@ -13,10 +13,11 @@ import (
 // options from explicit empty values such as -caller-prefix="".
 type presetFlags struct {
 	*flag.FlagSet
-	name        string
-	secretFlags []string
-	webhookFlag string
-	caller      []AuthPluginConfig
+	name             string
+	secretFlags      []string
+	webhookFlag      string
+	webSocketOrigins []string
+	caller           []AuthPluginConfig
 }
 
 func newPresetFlags(name string) *presetFlags {

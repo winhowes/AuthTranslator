@@ -89,10 +89,37 @@ func TestTokenIncomingPrefixMismatch(t *testing.T) {
 	}
 }
 
+func TestWebSocketCookieDirection(t *testing.T) {
+	m := map[string]any{"secrets": []string{"env:KEY"}, "websocket_cookie": "session"}
+	if _, err := (&TokenAuth{}).ParseParams(m); err == nil {
+		t.Fatal("accepted unscoped cookie")
+	}
+	m["websocket_origins"] = []string{"https://app.example"}
+	if _, err := (&TokenAuthOut{}).ParseParams(m); err == nil {
+		t.Fatal("accepted outgoing cookie")
+	}
+	t.Setenv("KEY", "client")
+	plugin := &TokenAuth{}
+	cfg, err := plugin.ParseParams(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &http.Request{Method: "GET", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{
+		"Upgrade": {"WebSocket"}, "Origin": {"https://app.example"}, "Cookie": {"site=blue; session=client"},
+	}}
+	if !plugin.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("expected authenticated session")
+	}
+	plugin.StripAuth(r, cfg)
+	if r.Header.Get("Cookie") != "site=blue" || plugin.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("failed to remove cookie")
+	}
+}
+
 func TestTokenPluginOptionalParams(t *testing.T) {
 	in := TokenAuth{}
 	out := TokenAuthOut{}
-	if got := in.OptionalParams(); !slices.Equal(got, []string{"header", "prefix", "caller_id"}) {
+	if got := in.OptionalParams(); !slices.Equal(got, []string{"header", "prefix", "websocket_cookie", "websocket_origins", "caller_id"}) {
 		t.Fatalf("unexpected optional params: %v", got)
 	}
 	if got := out.OptionalParams(); !slices.Equal(got, []string{"header", "prefix"}) {

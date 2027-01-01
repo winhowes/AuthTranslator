@@ -8,6 +8,7 @@ import (
 	"net/http/httputil"
 	"strings"
 
+	"github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/internal/cryptopolicy"
 	"github.com/winhowes/AuthTranslator/app/internal/tlsconfig"
 	"golang.org/x/net/http/httpguts"
@@ -28,13 +29,6 @@ func newWebSocketProxy(proxy *httputil.ReverseProxy, tr *http.Transport) *httput
 	ws := *proxy
 	ws.Transport = upstreamTransport{tlsconfig.ForOrigin(transport)}
 	return &ws
-}
-
-// Identify WebSocket attempts before authentication. The full handshake
-// is validated only after the route and caller have been checked.
-func wantsWebSocket(r *http.Request) bool {
-	return r.Method == http.MethodGet && r.ProtoMajor == 1 && r.ProtoMinor == 1 &&
-		strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 }
 
 // A non-101 reply ends this WebSocket attempt. Some clients wait for
@@ -101,7 +95,7 @@ func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
 		}
 		return false, 0
 	}
-	if !wantsWebSocket(r) || len(r.Header.Values("Upgrade")) != 1 ||
+	if !authplugins.WantsWebSocket(r) || len(r.Header.Values("Upgrade")) != 1 ||
 		!httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") ||
 		len(r.Header.Values("Sec-Websocket-Key")) != 1 || len(r.Header.Values("Origin")) > 1 ||
 		strings.Contains(r.Header.Get("Origin"), ",") ||

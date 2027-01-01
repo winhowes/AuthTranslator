@@ -894,7 +894,7 @@ func TestDelegatedRouteUpdate(t *testing.T) {
 	if _, err := os.Stat(*file); !os.IsNotExist(err) {
 		t.Fatal("invalid integration written")
 	}
-	route := build("-caller-jwt-key", "file:/old.pem", "-caller-algorithm", "RS256", "-caller-issuer", "original", "-caller-audience", "proxy", "-caller-header", "X-Auth", "-caller-prefix", "JWT ")
+	route := build("-caller-jwt-key", "file:/old.pem", "-caller-algorithm", "RS256", "-caller-issuer", "original", "-caller-audience", "proxy", "-caller-header", "X-Auth", "-caller-prefix", "JWT ", "-websocket-cookie", "__Host-auth", "-websocket-origin", "https://orders.example")
 	params := route.IncomingAuth[0].Params
 	params["require_exp"] = false
 	params["require_certificate_binding"] = true
@@ -916,6 +916,7 @@ func TestDelegatedRouteUpdate(t *testing.T) {
 		want := map[string]any{
 			"secrets": []any{"file:/" + tc.key + ".pem"}, "algorithm": "RS256", "issuer": tc.issuer, "audience": "proxy",
 			"require_exp": false, "require_certificate_binding": true, "leeway": "10s", "header": tc.header, "prefix": tc.prefix,
+			"websocket_cookie": "__Host-auth", "websocket_origins": []any{"https://orders.example"},
 		}
 		if got := list[0].IncomingAuth[0]; got.Type != "jwt" || !reflect.DeepEqual(got.Params, want) {
 			t.Fatalf("wrong verification settings: %#v", got)

@@ -361,7 +361,7 @@ func TestCallerJWTAndExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{"token_url": "https://id.example/token", "grant_type": "token_exchange", "subject_token_from_caller": true, "subject_token_type": "urn:ietf:params:oauth:token-type:jwt", "client_id": "proxy", "client_auth": "basic", "client_secret": "env:OAUTH", "audience": "upstream"}
-	if !reflect.DeepEqual(route.OutgoingAuth, []AuthPluginConfig{{Type: "oauth2", Params: want}}) || ValidateDelegation(route) != nil {
+	if !reflect.DeepEqual(route.OutgoingAuth, []AuthPluginConfig{{Type: "oauth2", Params: want}}) || ValidateCaller(route) != nil {
 		t.Fatal(route)
 	}
 	if _, err := Get("oauth2")(append(args, "-refresh-token", "env:REFRESH")); err == nil {
@@ -369,7 +369,7 @@ func TestCallerJWTAndExchange(t *testing.T) {
 	}
 }
 
-func TestValidateDelegation(t *testing.T) {
+func TestValidateCaller(t *testing.T) {
 	exchange := AuthPluginConfig{Type: "oauth2", Params: map[string]any{"subject_token_from_caller": true}}
 	signer := AuthPluginConfig{Type: "jwt", Params: map[string]any{"subject_from_caller": true}}
 	token := AuthPluginConfig{Type: "token", Params: map[string]any{"secrets": []string{"env:CALLER"}}}
@@ -380,14 +380,44 @@ func TestValidateDelegation(t *testing.T) {
 		out  AuthPluginConfig
 		hint string
 	}{
-		{nil, token, ""}, {nil, signer, "-subject-from-caller"}, {[]AuthPluginConfig{token}, signer, "-caller-id"},
+		{nil, token, ""}, {[]AuthPluginConfig{token}, token, ""}, {nil, signer, "-subject-from-caller"}, {[]AuthPluginConfig{token}, signer, "-caller-id"},
 		{[]AuthPluginConfig{identified}, signer, ""}, {nil, exchange, "-exchange-caller"}, {[]AuthPluginConfig{identified}, exchange, "-caller-jwt-key"},
 		{[]AuthPluginConfig{introspect}, exchange, ""}, {[]AuthPluginConfig{{Type: "jwt"}}, exchange, "existing jwt"},
 		{[]AuthPluginConfig{{Type: "custom-linked-plugin"}}, exchange, ""},
 	} {
-		err := ValidateDelegation(Integration{IncomingAuth: tc.in, OutgoingAuth: []AuthPluginConfig{tc.out}})
+		err := ValidateCaller(Integration{IncomingAuth: tc.in, OutgoingAuth: []AuthPluginConfig{tc.out}})
 		if (err == nil) != (tc.hint == "") || err != nil && !strings.Contains(err.Error(), tc.hint) {
 			t.Errorf("%v -> %s: %v, expected %q", tc.in, tc.out.Type, err, tc.hint)
 		}
+	}
+}
+
+func TestWebSocketCallerFlags(t *testing.T) {
+	const site = "https://app.example"
+	args := []string{"-destination", "wss://upstream.example", "-token", "env:KEY"}
+	build := func(flags ...string) (Integration, error) {
+		return Get("token")(append(args, flags...))
+	}
+	for _, bad := range [][]string{
+		{"-websocket-cookie", "sid", "-websocket-origin", site},
+		{"-caller-token", "env:CALLER", "-websocket-cookie", "sid"},
+		{"-caller-token", "env:CALLER", "-websocket-origin", site},
+		{"-caller-token", "env:CALLER", "-websocket-cookie", "sid", "-websocket-origin", "*"},
+	} {
+		if _, err := build(bad...); err == nil {
+			t.Fatal("accepted bad flags", bad)
+		}
+	}
+	route, err := build("-caller-token", "env:CALLER", "-websocket-cookie", "sid", "-websocket-origin", site, "-websocket-origin=https://other.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := route.IncomingAuth[0].Params
+	if params["websocket_cookie"] != "sid" || !reflect.DeepEqual(params["websocket_origins"], []string{site, "https://other.example"}) || ValidateCaller(route) != nil {
+		t.Fatal("lost browser settings", params)
+	}
+	params["header"] = "Cookie"
+	if err := ValidateCaller(route); err == nil {
+		t.Fatal("accepted conflict with retained caller header")
 	}
 }

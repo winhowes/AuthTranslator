@@ -23,6 +23,9 @@ func (t *TokenAuthOut) RequiredParams() []string { return []string{"secrets"} }
 func (t *TokenAuthOut) OptionalParams() []string { return []string{"header", "prefix"} }
 
 func (t *TokenAuthOut) ParseParams(m map[string]any) (any, error) {
+	if authplugins.HasParam(m, "websocket_cookie") || authplugins.HasParam(m, "websocket_origins") {
+		return nil, fmt.Errorf("WebSocket cookies apply only to incoming tokens")
+	}
 	if authplugins.HasParam(m, "caller_id") {
 		return nil, fmt.Errorf("caller_id applies only to incoming tokens")
 	}
