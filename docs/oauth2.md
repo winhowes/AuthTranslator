@@ -21,9 +21,20 @@ incoming_auth:
 
 The proxy [introspects](https://www.rfc-editor.org/rfc/rfc7662) once per request or WebSocket handshake, then removes the credential header. Established tunnels keep their original authorization.
 
-- Require `active: true` and a string ID in `caller_claim` (default `sub`). Use `client_id` for a service ID. The selected ID drives caller policy and rate limits.
-- Set `issuer` and `audience` to check both values. All `required_scopes` must appear as individual entries in `scope`. Supplied `exp`, `nbf`, `iat` and bearer token type must be valid.
-- An inactive token or failed introspection returns 401. Policy denial returns 403 before any exchange.
+- The provider must return `active: true` and a string caller ID for policy and rate limits.
+- Set `issuer` and `audience` to check both values. Supplied `exp`, `nbf`, `iat` and bearer token type must be valid.
+- An inactive token, failed introspection or unmet token requirement returns 401. Policy denial returns 403 before any exchange.
+
+### Caller and scope checks
+
+For incoming `oauth2` and [`jwt`](auth-plugins.md#inbound-jwt), add checks under `params`. Choose a stable, issuer-controlled ID suitable for logs and policies.
+
+| Field | Effect |
+| --- | --- |
+| `caller_claim: client_id` | Require the named claim as the caller ID. The default `sub` is optional for JWT unless selected explicitly. |
+| `required_claims: {token_use: access}` | Require every named claim to match its string value exactly. |
+| `required_scopes: [orders.read, orders.list]` | Require every scope. Read `scope` as a space-separated string or an array of names. |
+| `scope_claim: scp` | Read only this claim, for example [Entra](https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference) or [Okta](https://developer.okta.com/docs/api/openapi/okta-oauth/guides/overview/) `scp`. |
 
 ### Certificate-bound tokens
 
@@ -80,7 +91,7 @@ go run ./cmd/integrations oauth2 -name orders -destination https://orders.exampl
 `-exchange-caller` sets `grant_type: token_exchange` and `subject_token_from_caller: true`. The default subject type is an OAuth access token. Use `-subject-token-type` for another type URI. See [the YAML example](../examples/delegated.yaml) for introspection and a separate signed assertion.
 
 1. Authenticate the workload first, if needed. Verify the user's bearer token last with `oauth2`, `jwt` or `google_oidc`.
-2. Trust the exchange endpoint with the original token. The last verified token's ID must match the policy caller (`caller_claim` for introspection, `sub` for JWT or Google). A missing or different identity returns 403 before exchange. Caller-specific tokens are never shared or cached.
+2. Trust the exchange endpoint with the original token. The last verified token's ID must match the policy caller (the selected `caller_claim` or Google `sub`). A missing or different identity returns 403 before exchange. Caller-specific tokens are never shared or cached.
 3. If required, supply a [delegating actor](https://www.rfc-editor.org/rfc/rfc8693.html#section-2.1) via `actor_token: env:WORKLOAD_TOKEN`. This works with either subject source. Client authentication is separate.
 
 `subject_token_type`, `actor_token_type` and `requested_token_type` use absolute URIs and default to `urn:ietf:params:oauth:token-type:access_token`. For a JWT output, request `urn:ietf:params:oauth:token-type:jwt`. The response needs `token_type: Bearer` and a matching [`issued_token_type`](https://www.rfc-editor.org/rfc/rfc8693.html#section-2.2.1). Refresh tokens cannot be requested as bearer credentials.

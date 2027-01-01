@@ -156,6 +156,10 @@ func TestIntrospectionCallerAndRevocation(t *testing.T) {
 		t.Fatal("incorrect delegation after cookie removal")
 	}
 	m["caller_claim"] = "client_id"
+	m["scope_claim"] = "scp"
+	m["required_claims"] = map[string]string{"tenant": "example"}
+	response["tenant"] = "example"
+	response["scp"] = []string{"read", "write"}
 	clientCfg, err := in.ParseParams(m)
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +170,18 @@ func TestIntrospectionCallerAndRevocation(t *testing.T) {
 	}
 	if id, ok := in.Identify(r, clientCfg); !ok || id != "service" {
 		t.Fatal("custom client identity not honored")
+	}
+	response["scp"] = []string{"read"}
+	if in.Authenticate(t.Context(), r, clientCfg) {
+		t.Fatal("used a different scope claim")
+	}
+	response["scp"] = "read write"
+	response["tenant"] = "wrong"
+	if in.Authenticate(t.Context(), r, clientCfg) {
+		t.Fatal("ignored exact claim requirement")
+	}
+	if _, ok := authplugins.VerifiedToken(r.Context(), "service"); ok {
+		t.Fatal("reused identity after failure")
 	}
 	valid := maps.Clone(response)
 	for _, change := range []map[string]any{

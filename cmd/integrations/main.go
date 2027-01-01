@@ -131,9 +131,9 @@ func compatibleAuth(current, replacement []plugins.AuthPluginConfig) bool {
 	})
 }
 
-// Rotation changes the token reference. Keep the service identity and
-// credential format unless the operator explicitly selects a new one.
-// Selecting a header resets its prefix to the raw-token default.
+// Preserve verification requirements by default, including new plugin
+// options. The replacement owns its key source. A new header resets the
+// old prefix unless the operator supplied a new one.
 func preserveCallerOptions(current, replacement []plugins.AuthPluginConfig) {
 	if len(current) != 1 || len(replacement) != 1 ||
 		current[0].Type != replacement[0].Type || (current[0].Type != "token" && current[0].Type != "jwt") || replacement[0].Params == nil {
@@ -142,17 +142,11 @@ func preserveCallerOptions(current, replacement []plugins.AuthPluginConfig) {
 	params := replacement[0].Params
 	newHeader := authplugins.HasParam(params, "header")
 	for key, value := range current[0].Params {
-		if authplugins.HasParam(params, key) {
+		if authplugins.HasParam(params, key) || strings.EqualFold(key, "secrets") || strings.EqualFold(key, "jwks_url") ||
+			newHeader && strings.EqualFold(key, "prefix") {
 			continue
 		}
-		switch strings.ToLower(key) {
-		case "caller_id", "issuer", "audience", "require_exp", "leeway", "require_certificate_binding", "websocket_cookie", "websocket_origins":
-			params[key] = value
-		case "header", "prefix":
-			if !newHeader {
-				params[key] = value
-			}
-		}
+		params[key] = value
 	}
 }
 

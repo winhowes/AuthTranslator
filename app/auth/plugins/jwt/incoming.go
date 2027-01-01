@@ -18,6 +18,7 @@ import (
 
 type inParams struct {
 	authplugins.WebSocketSource
+	authplugins.CallerClaims
 	Secrets                   []string `json:"secrets"`
 	JWKSURL                   string   `json:"jwks_url"`
 	Algorithm                 string   `json:"algorithm"`
@@ -46,7 +47,11 @@ func (p *inParams) IncomingFields() authplugins.IncomingFields {
 func (j *JWTAuth) Name() string             { return "jwt" }
 func (j *JWTAuth) RequiredParams() []string { return []string{"algorithm"} }
 func (j *JWTAuth) OptionalParams() []string {
-	return []string{"secrets", "jwks_url", "audience", "issuer", "header", "prefix", "websocket_cookie", "websocket_origins", "require_certificate_binding", "require_exp", "leeway"}
+	return []string{
+		"secrets", "jwks_url", "issuer", "audience", "require_exp", "leeway",
+		"header", "prefix", "websocket_cookie", "websocket_origins",
+		"caller_claim", "required_claims", "scope_claim", "required_scopes", "require_certificate_binding",
+	}
 }
 
 func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
@@ -62,6 +67,9 @@ func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 	}
 	if methods[p.Algorithm] == nil {
 		return nil, errors.New("an explicit supported JWT algorithm is required")
+	}
+	if err := p.PrepareClaims(m); err != nil {
+		return nil, err
 	}
 	if err := p.prepareKeys(m); err != nil {
 		return nil, err
@@ -88,7 +96,7 @@ func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 }
 
 // A provider may sign tokens for many applications with the same keys.
-// Bind a remote key set to one issuer, recipient and asymmetric method.
+// Bind remote keys to the issuer, a recipient check and one asymmetric method.
 func (p *inParams) prepareKeys(params map[string]any) error {
 	if !authplugins.HasParam(params, "jwks_url") && len(p.Secrets) > 0 {
 		return nil
@@ -99,8 +107,9 @@ func (p *inParams) prepareKeys(params map[string]any) error {
 	if IsHMAC(p.Algorithm) {
 		return errors.New("jwks_url requires an asymmetric JWT algorithm")
 	}
-	if strings.TrimSpace(p.Issuer) == "" || strings.TrimSpace(p.Audience) == "" {
-		return errors.New("set the expected issuer and audience with jwks_url")
+	hasRecipient := strings.TrimSpace(p.Audience) != "" || strings.TrimSpace(p.RequiredClaims["client_id"]) != ""
+	if strings.TrimSpace(p.Issuer) == "" || !hasRecipient {
+		return errors.New("set issuer and audience with jwks_url, or pin required_claims.client_id for tokens without aud")
 	}
 	u, err := url.Parse(p.JWKSURL)
 	if err != nil || !credentials.ValidEndpoint(u) || !endpoint.ValidAuthority(u, strings.TrimSuffix(u.Hostname(), ".")) || strings.Contains(p.JWKSURL, "#") {
@@ -131,12 +140,18 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 	if err != nil || !authplugins.ConfirmCertificate(r, claims.MapClaims, cfg.RequireCertificateBinding) {
 		return false
 	}
-	subject, err := claims.GetSubject()
-	_, hasSubject := claims.MapClaims["sub"]
-	if err != nil || (hasSubject && !authplugins.ValidCallerID(subject)) {
+	// A pinned client ID can identify a grant that has no audience.
+	// It never substitutes for checking an audience the issuer supplied.
+	if cfg.published != nil && cfg.Audience == "" {
+		if _, present := claims.MapClaims["aud"]; present {
+			return false
+		}
+	}
+	caller, ok := cfg.CheckCaller(claims.MapClaims)
+	if !ok {
 		return false
 	}
-	authplugins.SetVerifiedToken(r, cfg, raw, subject)
+	authplugins.SetVerifiedToken(r, cfg, raw, caller)
 	return true
 }
 

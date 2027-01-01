@@ -19,16 +19,14 @@ type Introspection struct{}
 
 type incomingParams struct {
 	authplugins.WebSocketSource
+	authplugins.CallerClaims
 	clientParams
-	IntrospectionURL          string   `json:"introspection_url"`
-	Header                    string   `json:"header"`
-	Prefix                    string   `json:"prefix"`
-	Issuer                    string   `json:"issuer"`
-	Audience                  string   `json:"audience"`
-	CallerClaim               string   `json:"caller_claim"`
-	RequiredScopes            []string `json:"required_scopes"`
-	RequireCertificateBinding bool     `json:"require_certificate_binding"`
-	scopeIndex                map[string]int
+	IntrospectionURL          string `json:"introspection_url"`
+	Header                    string `json:"header"`
+	Prefix                    string `json:"prefix"`
+	Issuer                    string `json:"issuer"`
+	Audience                  string `json:"audience"`
+	RequireCertificateBinding bool   `json:"require_certificate_binding"`
 	validator                 *jose.Validator
 }
 
@@ -42,7 +40,11 @@ func (p *incomingParams) IncomingFields() authplugins.IncomingFields {
 func (*Introspection) Name() string             { return "oauth2" }
 func (*Introspection) RequiredParams() []string { return []string{"introspection_url"} }
 func (*Introspection) OptionalParams() []string {
-	return []string{"client_id", "client_secret", "client_auth", "client_assertion", "tls_ca", "tls_cert", "tls_key", "header", "prefix", "websocket_cookie", "websocket_origins", "issuer", "audience", "caller_claim", "require_certificate_binding", "required_scopes"}
+	return []string{
+		"client_id", "client_secret", "client_auth", "client_assertion", "tls_ca", "tls_cert", "tls_key",
+		"header", "prefix", "websocket_cookie", "websocket_origins", "issuer", "audience",
+		"caller_claim", "required_claims", "scope_claim", "required_scopes", "require_certificate_binding",
+	}
 }
 
 func (*Introspection) ParseParams(m map[string]any) (any, error) {
@@ -66,17 +68,12 @@ func (*Introspection) ParseParams(m map[string]any) (any, error) {
 	if err := p.clientParams.prepare(p.IntrospectionURL); err != nil {
 		return nil, err
 	}
+	if err := p.PrepareClaims(m); err != nil {
+		return nil, err
+	}
+	// Introspection requires an ID even with the default selector.
 	if p.CallerClaim == "" {
 		p.CallerClaim = "sub"
-	}
-	p.scopeIndex = make(map[string]int, len(p.RequiredScopes))
-	for _, scope := range p.RequiredScopes {
-		if !validScope(scope) {
-			return nil, errors.New("invalid required scope")
-		}
-		if _, exists := p.scopeIndex[scope]; !exists {
-			p.scopeIndex[scope] = len(p.scopeIndex)
-		}
 	}
 	opts := []jose.ParserOption{jose.WithIssuedAt()}
 	if p.Issuer != "" {
@@ -124,35 +121,12 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 			return false
 		}
 	}
-	if len(p.scopeIndex) > 0 {
-		scope, _ := claims["scope"].(string)
-		if !p.hasScopes(scope) {
-			return false
-		}
-	}
-	id, ok := claims[p.CallerClaim].(string)
-	if !ok || !authplugins.ValidCallerID(id) {
+	id, ok := p.CheckCaller(claims)
+	if !ok {
 		return false
 	}
 	authplugins.SetVerifiedToken(r, p, token, id)
 	return true
-}
-
-// Scan once, using space proportional only to configured requirements.
-// Repeated grants only count once, even when requirements are duplicated.
-func (p *incomingParams) hasScopes(scope string) bool {
-	remaining := len(p.scopeIndex)
-	seen := make([]bool, remaining)
-	for granted := range strings.SplitSeq(scope, " ") {
-		if index, required := p.scopeIndex[granted]; required && !seen[index] {
-			seen[index] = true
-			remaining--
-			if remaining == 0 {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (*Introspection) Identify(r *http.Request, params any) (string, bool) {

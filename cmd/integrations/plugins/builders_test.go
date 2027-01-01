@@ -388,6 +388,8 @@ func TestValidateCaller(t *testing.T) {
 		{[]AuthPluginConfig{identified}, signer, ""}, {nil, exchange, "-exchange-caller"}, {[]AuthPluginConfig{identified}, exchange, "-caller-jwt-key"},
 		{[]AuthPluginConfig{introspect}, exchange, ""}, {[]AuthPluginConfig{{Type: "jwt"}}, exchange, "existing jwt"},
 		{[]AuthPluginConfig{{Type: "custom-linked-plugin"}}, exchange, ""},
+		{[]AuthPluginConfig{{Type: "mtls"}}, token, ""},
+		{[]AuthPluginConfig{{Type: "token", Params: map[string]any{"secrets": []string{"env:T"}, "unknown_policy": true}}}, token, "existing token"},
 	} {
 		err := ValidateCaller(Integration{IncomingAuth: tc.in, OutgoingAuth: []AuthPluginConfig{tc.out}})
 		if (err == nil) != (tc.hint == "") || err != nil && !strings.Contains(err.Error(), tc.hint) {
@@ -423,5 +425,32 @@ func TestWebSocketCallerFlags(t *testing.T) {
 	params["header"] = "Cookie"
 	if err := ValidateCaller(route); err == nil {
 		t.Fatal("accepted conflict with retained caller header")
+	}
+}
+
+func TestCallerJWTConstraints(t *testing.T) {
+	args := []string{"-destination", "https://api.example", "-token-url", "https://id.example/token", "-client-id", "proxy", "-client-secret", "env:SECRET", "-scope", "backend.write", "-exchange-caller", "-caller-jwks-url", "https://id.example/keys", "-caller-issuer", "https://id.example", "-caller-algorithm", "RS256"}
+	build := func(extra ...string) (Integration, error) { return Get("oauth2")(append(args, extra...)) }
+	route, err := build("-caller-claim", "client_id", "-caller-scope-claim", "scp", "-caller-scope", "api.read api.list", "-caller-scope", "api.write", "-caller-require", "client_id=app", "-caller-require", "tenant=a=b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"jwks_url": "https://id.example/keys", "issuer": "https://id.example", "algorithm": "RS256", "caller_claim": "client_id",
+		"required_claims": map[string]string{"client_id": "app", "tenant": "a=b"},
+		"required_scopes": []string{"api.read", "api.list", "api.write"}, "scope_claim": "scp",
+	}
+	if !reflect.DeepEqual(route.IncomingAuth[0].Params, want) || route.OutgoingAuth[0].Params["scope"] != "backend.write" || ValidateCaller(route) != nil {
+		t.Fatal("caller constraints mixed with grant options", route)
+	}
+	for _, extra := range [][]string{
+		{"-caller-require", "PRIVATE"}, {"-caller-require", "client_id="}, {"-caller-require", "=PRIVATE"},
+		{"-caller-require", "client_id=PRIVATE", "-caller-require", "client_id=B"},
+		{"-caller-require", "tenant=PRIVATE"}, {"-caller-audience", "api", "-caller-claim="},
+		{"-caller-audience", "api", "-caller-scope-claim", "scp"}, {"-caller-audience", "api", "-caller-scope", ""},
+	} {
+		if _, err := build(extra...); err == nil || strings.Contains(err.Error(), "PRIVATE") {
+			t.Error("missing or unredacted validation error")
+		}
 	}
 }

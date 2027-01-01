@@ -94,14 +94,14 @@ func (o *OAuth2) ParseParams(m map[string]any) (any, error) {
 			return nil, errors.New("use either scope or scopes")
 		}
 		for _, s := range p.Scopes {
-			if !validScope(s) {
+			if !authplugins.ValidScope(s) {
 				return nil, errors.New("invalid scope")
 			}
 		}
 		p.Scope = strings.Join(p.Scopes, " ")
 	} else if p.Scope != "" {
 		for s := range strings.SplitSeq(p.Scope, " ") {
-			if !validScope(s) {
+			if !authplugins.ValidScope(s) {
 				return nil, errors.New("invalid scope")
 			}
 		}
@@ -141,18 +141,6 @@ func (o *OAuth2) ParseParams(m map[string]any) (any, error) {
 		p.rotation = rotationFor(rotationKey{p.TokenURL, p.ClientID, p.RefreshToken})
 	}
 	return p, nil
-}
-
-func validScope(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, ch := range s {
-		if ch < '!' || ch > '~' || ch == '"' || ch == '\\' {
-			return false
-		}
-	}
-	return true
 }
 
 func validTokenType(value string) bool {
