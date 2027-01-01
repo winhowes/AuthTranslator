@@ -13,7 +13,7 @@ Choose how callers prove their identity with `incoming_auth` and how the proxy a
 
 All incoming checks must pass. Each runs in order and can remove its credential before the next check. The last verified caller ID selects the policy and rate limit. Without an ID, the proxy uses wildcard policy and the peer address for rate limiting. `passthrough` skips authentication in its direction.
 
-Outgoing steps run after rate limits and policy checks, once per HTTP request or WebSocket handshake. Give each header one writer. Routing, framing, forwarding, WebSocket negotiation and internal fields are reserved. Use lowercase option names. Two spellings of one option fail validation. Names inside `claims` and `extra_params` are case-sensitive.
+Outgoing steps run after rate limits and policy checks, once per HTTP request or WebSocket handshake. See [credential selection](config-yaml.md#multiple-secrets) for key pools. Give each header one writer. Routing, framing, forwarding, WebSocket negotiation and internal fields are reserved. Use lowercase option names. Two spellings of one option fail validation. Names inside `claims` and `extra_params` are case-sensitive.
 
 ## Inbound `token`
 

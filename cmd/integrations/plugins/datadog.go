@@ -32,8 +32,8 @@ func init() { Register("datadog", datadogBuilder) }
 
 func datadogBuilder(args []string) (Integration, error) {
 	f := newPresetFlags("datadog")
-	api := f.secret("api-key", "secret reference for API key")
-	app := f.secret("app-key", "secret reference for application key")
+	api := f.credential(0, "api-key", "secret reference for API key")
+	app := f.credential(1, "app-key", "secret reference for application key")
 	if err := f.parse(args); err != nil {
 		return Integration{}, err
 	}

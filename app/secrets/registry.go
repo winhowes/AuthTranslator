@@ -193,8 +193,8 @@ func LoadRandomSecret(ctx context.Context, refs []string) (string, error) {
 	return PrepareSecret(ctx, refs, func(value string) (string, error) { return value, nil })
 }
 
-// PrepareSecret starts at a random reference and tries each source once
-// until a value loads and passes local validation. The prepare function
+// PrepareSecret follows the outgoing pool selection or starts at a random
+// reference. Each candidate is tried at most once. The prepare function
 // may parse keys and return a redacted error. Sign data, modify requests
 // or contact upstream services only after selection.
 func PrepareSecret[T any](ctx context.Context, refs []string, prepare func(string) (T, error)) (T, error) {
@@ -202,19 +202,29 @@ func PrepareSecret[T any](ctx context.Context, refs []string, prepare func(strin
 	if len(refs) == 0 {
 		return zero, errors.New("no secrets provided")
 	}
-	index := 0
+	index, attempts := 0, len(refs)
 	if len(refs) > 1 {
 		if err := ctx.Err(); err != nil {
 			return zero, err
 		}
-		start, err := rand.Int(rand.Reader, big.NewInt(int64(len(refs))))
-		if err != nil {
-			return zero, fmt.Errorf("rand: %w", err)
+		if pick, ok := ctx.Value(slotKey{}).(*slot); ok {
+			if pick.index >= len(refs) {
+				return zero, errors.New("credential pool does not match secret list")
+			}
+			index = pick.index
+			if !pick.fallback {
+				attempts = 1
+			}
+		} else {
+			start, err := rand.Int(rand.Reader, big.NewInt(int64(len(refs))))
+			if err != nil {
+				return zero, fmt.Errorf("rand: %w", err)
+			}
+			index = int(start.Int64())
 		}
-		index = int(start.Int64())
 	}
 	var invalid error
-	for range refs {
+	for range attempts {
 		value, err := LoadSecret(ctx, refs[index])
 		if err == nil {
 			ready, err := prepare(value)

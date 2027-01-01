@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
 // Check the startup snapshot without publishing it or opening a listener.
@@ -122,6 +123,15 @@ func (route *Integration) checkAuthentication(report *strings.Builder) bool {
 				removed[key] = index
 			}
 		}
+	}
+	if route.CredentialSelection != "" {
+		fmt.Fprintf(report, "    credential_selection=%s\n", route.CredentialSelection)
+	}
+	if route.CredentialSelection == secrets.Sticky && !identifies {
+		fmt.Fprintf(report, "    warning  %s sticky credentials need a caller ID. Verify a named caller or use sticky_header with X-AT-Affinity.\n", name)
+	}
+	if _, stripped := removed[affinityHeader]; stripped && route.CredentialSelection == secrets.StickyHeader {
+		fmt.Fprintf(report, "    warning  %s removes X-AT-Affinity before sticky_header selection. Use a separate authentication header.\n", name)
 	}
 	if !authenticates {
 		fmt.Fprintf(report, "    warning  %s has no incoming authentication\n", name)

@@ -12,7 +12,7 @@ import (
 type HMACSignature struct{}
 
 func (p *signatureParams) OutgoingFields() authplugins.OutgoingFields {
-	return authplugins.OutgoingFields{Headers: []string{p.Header}, SignsBody: true}
+	return authplugins.OutgoingFields{CredentialRefs: p.Secrets, Headers: []string{p.Header}, SignsBody: true}
 }
 
 func (h *HMACSignature) Name() string             { return "hmac_signature" }

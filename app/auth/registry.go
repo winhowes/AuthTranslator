@@ -147,6 +147,9 @@ type OutgoingAuthPlugin interface {
 
 // OutgoingFields describes a plugin's mutations and caller dependencies.
 type OutgoingFields struct {
+	// CredentialRefs opts a step into integration-wide selection. Pass
+	// this ordered list to secrets.PrepareSecret with the AddAuth context.
+	CredentialRefs        []string
 	Headers               []string
 	ChangesBody           bool
 	SignsBody             bool

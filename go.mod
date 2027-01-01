@@ -6,6 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
+	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/go-json-experiment/json v1.27.2
 	github.com/golang-jwt/jwt/v5 v5.4.0

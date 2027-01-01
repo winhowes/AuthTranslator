@@ -1016,3 +1016,43 @@ func TestUpdateIntrospectionProvider(t *testing.T) {
 		t.Fatal("introspection client was not isolated")
 	}
 }
+
+func TestUpdateCredentialSelection(t *testing.T) {
+	old := *file
+	*file = filepath.Join(t.TempDir(), "config.yaml")
+	t.Cleanup(func() { *file = old })
+	build := func(args ...string) plugins.Integration {
+		t.Helper()
+		i, err := plugins.Get("openai")(append([]string{"-token", "env:A", "-token", "env:B"}, args...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return i
+	}
+	check := func(mode, second string) {
+		t.Helper()
+		items, err := readConfig()
+		if err != nil || len(items) != 1 {
+			t.Fatal(err)
+		}
+		r := items[0]
+		if r.CredentialSelection != mode || !reflect.DeepEqual(r.OutgoingAuth[0].Params["secrets"], []any{"env:A", second}) {
+			t.Fatal("selection settings lost")
+		}
+		if err := plugins.ValidateCaller(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addIntegration(build("-caller-token", "env:IN", "-caller-id", "worker", "-credential-selection", "sticky"))
+	check("sticky", "env:B")
+	updateIntegration(build())
+	check("sticky", "env:B")
+	if err := rotate([]string{"-name", "openai", "-from", "env:B", "-to", "env:C"}); err != nil {
+		t.Fatal(err)
+	}
+	check("sticky", "env:C")
+	updateIntegration(build("-credential-selection", "round_robin"))
+	check("round_robin", "env:B")
+	updateIntegration(build("-credential-selection", "random"))
+	check("random", "env:B")
+}

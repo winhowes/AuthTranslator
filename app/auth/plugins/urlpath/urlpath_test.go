@@ -19,6 +19,9 @@ func TestURLPathOutgoingAddAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if refs := cfg.(*outParams).OutgoingFields().CredentialRefs; len(refs) != 1 || refs[0] != "env:URL_SEC1" {
+		t.Fatal("outgoing URL credential missing from the selection pool")
+	}
 	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
 		t.Fatal(err)
 	}

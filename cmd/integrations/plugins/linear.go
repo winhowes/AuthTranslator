@@ -11,8 +11,8 @@ func init() { Register("linear", linearBuilder) }
 
 func linearBuilder(args []string) (Integration, error) {
 	f := newPresetFlags("linear")
-	token := f.secret("token", "secret reference for OAuth access token")
-	apiKey := f.secret("api-key", "secret reference for personal API key")
+	token := f.credential(0, "token", "secret reference for OAuth access token")
+	apiKey := f.credential(0, "api-key", "secret reference for personal API key")
 	if err := f.parse(args); err != nil {
 		return Integration{}, err
 	}

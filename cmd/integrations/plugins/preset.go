@@ -15,6 +15,8 @@ type presetFlags struct {
 	*flag.FlagSet
 	name               string
 	secretFlags        []string
+	credentials        []*credentialFlag
+	selection          string
 	webhookFlag        string
 	webSocketOrigins   []string
 	callerScopes       []string
@@ -36,7 +38,14 @@ func (f *presetFlags) secret(name, usage string) *string {
 }
 
 func (f *presetFlags) apiToken() *string {
-	return f.secret("token", "upstream API token reference, e.g. env:API_TOKEN")
+	return f.credential(0, "token", "upstream API token reference, e.g. env:API_TOKEN")
+}
+
+func checkReference(name, ref string) error {
+	if err := secrets.ValidateSecret(ref); err != nil {
+		return fmt.Errorf("-%s requires a secret reference such as env:NAME (%w)", name, err)
+	}
+	return nil
 }
 
 func (f *presetFlags) webhook(name string) *string {
@@ -52,12 +61,23 @@ func (f *presetFlags) parse(args []string) error {
 	f.Visit(func(opt *flag.Flag) { values[opt.Name] = opt.Value.String() })
 	for _, name := range f.secretFlags {
 		if ref, set := values[name]; set {
-			if err := secrets.ValidateSecret(ref); err != nil {
-				return fmt.Errorf("-%s requires a secret reference such as env:NAME (%w)", name, err)
+			if err := checkReference(name, ref); err != nil {
+				return err
 			}
 		}
 	}
 
+	// Validate after parsing. flag.Func errors include the raw argument.
+	for _, option := range f.credentials {
+		for _, ref := range option.refs {
+			if err := checkReference(option.name, ref); err != nil {
+				return err
+			}
+		}
+	}
+	if _, set := values["credential-selection"]; set && !secrets.ValidSelection(f.selection) {
+		return errors.New("-credential-selection must be random, round_robin, sticky or sticky_header")
+	}
 	return f.configureCaller(values)
 }
 
@@ -69,6 +89,12 @@ func (f *presetFlags) build(i Integration, err error) (Integration, error) {
 	}
 	if f.caller != nil {
 		i.IncomingAuth = f.caller
+	}
+	i.CredentialSelection = f.selection
+	for _, option := range f.credentials {
+		if len(option.refs) > 1 {
+			i.OutgoingAuth[option.step].Params["secrets"] = option.refs
+		}
 	}
 	return i, nil
 }

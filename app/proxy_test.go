@@ -2897,3 +2897,176 @@ func BenchmarkProxyWithCredentials(b *testing.B) {
 		})
 	}
 }
+
+// All five consumers of outgoing secret lists must select the same row.
+// JWT signing remains per request, even when the signing key is sticky.
+func TestPairedCredentials(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	keys := []string{strings.Repeat("a", 32), strings.Repeat("b", 32)}
+	t.Setenv("POOL_KEY_A", keys[0])
+	t.Setenv("POOL_KEY_B", keys[1])
+	refs := []string{"env:POOL_KEY_A", "env:POOL_KEY_B"}
+	for _, mode := range []string{secrets.RoundRobin, secrets.Sticky} {
+		i := &Integration{Name: "paired", Destination: "https://example.org", CredentialSelection: mode,
+			OutgoingAuth: []AuthPluginConfig{
+				{Type: "token", Params: map[string]any{"header": "X-Key", "secrets": []string{"dangerousLiteral:a", "dangerousLiteral:b"}}},
+				{Type: "basic", Params: map[string]any{"secrets": []string{"dangerousLiteral:a:password", "dangerousLiteral:b:password"}}},
+				{Type: "jwt", Params: map[string]any{"header": "X-JWT", "secrets": refs, "subject_from_caller": true}},
+				{Type: "url_path", Params: map[string]any{"secrets": []string{"dangerousLiteral:a", "dangerousLiteral:b"}}},
+				{Type: "hmac_signature", Params: map[string]any{"secrets": refs}},
+				{Type: "token", Params: map[string]any{"header": "X-Shared", "secrets": []string{"dangerousLiteral:one"}}},
+			}}
+		if err := prepareIntegration(i); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(i.stop)
+		var first string
+		ids := map[string]bool{}
+		for n := range 6 {
+			r := httptest.NewRequestWithContext(metrics.WithCaller(t.Context(), "worker"), "POST", "https://example.org/run", strings.NewReader("signed"))
+			if step, err := i.addCredentials(r); err != nil {
+				t.Fatal(step, err)
+			}
+			key := r.Header.Get("X-Key")
+			if n == 0 {
+				first = key
+			}
+			if (mode == secrets.RoundRobin && key != []string{"a", "b"}[n%2]) || (mode == secrets.Sticky && key != first) {
+				t.Fatal("wrong row", n, mode, key)
+			}
+			user, pass, ok := r.BasicAuth()
+			if !ok || user != key || pass != "password" || r.URL.Path != "/run/"+key || r.Header.Get("X-Shared") != "one" {
+				t.Fatal("mixed credentials")
+			}
+			signingKey := []byte(strings.Repeat(key, 32))
+			mac := hmac.New(sha256.New, signingKey)
+			mac.Write([]byte("signed"))
+			if r.Header.Get("X-Signature") != hex.EncodeToString(mac.Sum(nil)) {
+				t.Fatal("HMAC row mismatch")
+			}
+			raw := strings.TrimPrefix(r.Header.Get("X-JWT"), "Bearer ")
+			claims := jose.RegisteredClaims{}
+			_, err := jose.ParseWithClaims(raw, &claims, func(*jose.Token) (any, error) { return signingKey, nil }, jose.WithValidMethods([]string{"HS256"}), jose.WithSubject("worker"))
+			if err != nil || claims.ID == "" || ids[claims.ID] {
+				t.Fatal("invalid or reused JWT", err)
+			}
+			ids[claims.ID] = true
+		}
+	}
+}
+
+func TestProxyCredentialAffinity(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	name := "affinity-service"
+	for _, key := range []string{"a", "b", "c"} {
+		t.Setenv("STATEFUL_"+key, key)
+	}
+	refs := []string{"env:STATEFUL_a", "env:STATEFUL_b", "env:STATEFUL_c"}
+	basic := AuthPluginConfig{Type: "basic", Params: map[string]any{"secrets": []string{"dangerousLiteral:alice:pass", "dangerousLiteral:bob:pass"}}}
+	token := AuthPluginConfig{Type: "token", Params: map[string]any{"secrets": []string{"dangerousLiteral:shared"}}}
+	var hits int
+	var received string
+	install := func(mode string, in AuthPluginConfig) {
+		t.Helper()
+		i := &Integration{Name: name, Destination: "https://api.example.org", CredentialSelection: mode,
+			IncomingAuth: []AuthPluginConfig{in},
+			OutgoingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{"secrets": slices.Clone(refs)}}}}
+		if err := UpdateIntegration(i); err != nil {
+			t.Fatal(err)
+		}
+		i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			hits++
+			received = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if len(r.Header.Values(affinityHeader)) != 0 || !slices.Contains([]string{"a", "b", "c"}, received) {
+				t.Fatal("leaked control field or wrong upstream credential")
+			}
+			status := 204
+			if r.URL.Path == "/reject" {
+				status = 401
+			}
+			return &http.Response{Request: r, StatusCode: status, Header: http.Header{}, Body: http.NoBody}, nil
+		})
+	}
+	t.Cleanup(func() { DeleteIntegration(name) })
+	call := func(user, path string, status int, affinity ...string) string {
+		t.Helper()
+		r := httptest.NewRequest("GET", "http://"+name+path, nil)
+		if user != "" {
+			r.SetBasicAuth(user, "pass")
+		} else {
+			r.Header.Set("Authorization", "Bearer shared")
+		}
+		for _, v := range affinity {
+			r.Header.Add(affinityHeader, v)
+		}
+		w := httptest.NewRecorder()
+		before := hits
+		proxyHandler(w, r)
+		if w.Code != status {
+			t.Fatalf("want %d got %d %s", status, w.Code, w.Body.String())
+		}
+		if status == 204 || path == "/reject" {
+			if hits != before+1 {
+				t.Fatal("wrong upstream request count")
+			}
+			return received
+		}
+		if hits != before {
+			t.Fatal("invalid request reached upstream")
+		}
+		if status == 400 {
+			checkLocalError(t, w, errAffinityHeader.Error())
+		}
+		if status == 403 {
+			checkLocalError(t, w, errAffinityCaller.Error())
+		}
+		if status == 502 {
+			checkLocalError(t, w, "outgoing authentication failed")
+		}
+		return ""
+	}
+	install(secrets.Sticky, basic)
+	call("unknown", "/", 401)
+	first := call("alice", "/start", 204)
+	call("bob", "/start", 204)
+	slices.Reverse(refs)
+	install(secrets.Sticky, basic)
+	if call("alice", "/resume", 204, "ignored") != first || call("alice", "/reject", 401) != first {
+		t.Fatal("caller changed credential")
+	}
+	for _, bad := range []string{"", "invalid\nheader"} {
+		t.Setenv("STATEFUL_"+first, bad)
+		secrets.ClearCache()
+		call("alice", "/resume", 502)
+	}
+	t.Setenv("STATEFUL_"+first, first)
+	secrets.ClearCache()
+	if call("alice", "/resume", 204) != first {
+		t.Fatal("credential changed after recovery")
+	}
+
+	install(secrets.Sticky, token)
+	call("", "/", 403, "not-an-identity")
+	install(secrets.StickyHeader, token)
+	for _, values := range [][]string{nil, {""}, {"   "}, {"a", "a"}, {"a, b"}} {
+		call("", "/", 400, values...)
+	}
+	seen := map[string]bool{}
+	for n := range 24 {
+		id := strconv.Itoa(n)
+		start := call("", "/start", 204, id)
+		seen[start] = true
+		if call("", "/resume", 204, id) != start {
+			t.Fatal("session changed credential")
+		}
+	}
+	if len(seen) != len(refs) {
+		t.Fatal("unbalanced sessions", seen)
+	}
+	install(secrets.RoundRobin, token)
+	if call("", "/", 204, "ignored") != "c" || call("", "/", 204) != "b" {
+		t.Fatal("round robin skipped a slot")
+	}
+}

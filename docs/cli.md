@@ -41,6 +41,19 @@ go run ./app -check
 - **OAuth** supports `-refresh-token env:REFRESH_TOKEN`, [`-exchange-caller`](oauth2.md#delegate-a-verified-caller) and [token endpoint TLS](oauth2.md#private-cas-and-mutual-tls) via `-tls-ca` or `-tls-cert` and `-tls-key`.
 - Repeat `-audience` for multiple JWT or OAuth recipients. OAuth also accepts repeated `-resource` and `-scope` flags.
 
+## Stateful APIs
+
+For clients sharing a login, send the same `X-AT-Affinity` value on related requests and WebSocket handshakes.
+
+```sh
+go run ./cmd/integrations token -name jobs -destination https://jobs.example.org \
+  -caller-token env:JOBS_CALLER -credential-selection sticky_header \
+  -token env:JOBS_KEY_A -token env:JOBS_KEY_B
+go run ./app -check
+```
+
+For separate verified caller IDs, use `-credential-selection sticky` without the header. A fixed `-caller-id` groups all users of that token. Repeat `-token`, `-signing-key`, `-api-key` or `-app-key` to supply the full [key list](config-yaml.md#multiple-secrets). Updates keep the mode unless you change it.
+
 ## Integration presets
 
 ```sh

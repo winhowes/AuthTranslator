@@ -35,6 +35,7 @@ For Docker, curl or a real integration, see [Getting started](docs/getting-start
 | Obtain or refresh an OAuth token | [Service grants](examples/oauth-grants.yaml) and [OAuth guide](docs/oauth2.md) |
 | Exchange a verified caller token | [Verify and exchange a JWT](docs/oauth2.md#delegate-a-verified-caller) or [introspect an access token](examples/delegated.yaml) |
 | Authenticate WebSocket connections | [Signed handshake](examples/signed-websocket.yaml) or [browser session](docs/config-yaml.md#browser-sessions) |
+| Keep the same upstream key for a stateful client | [Credential selection](docs/config-yaml.md#multiple-secrets) and [CLI example](docs/cli.md#stateful-apis) |
 | Restrict API actions by caller | [Capabilities](docs/capabilities.md) and [request rules](docs/allowlist-yaml.md) |
 
 ## Configure and check

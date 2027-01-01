@@ -7,8 +7,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -313,5 +315,193 @@ func TestPrepareSecret(t *testing.T) {
 	}
 	if v, err := secrets.LoadRandomSecret(t.Context(), []string{"file:" + filepath.Join(t.TempDir(), "private-key")}); v != "" || err == nil || strings.Contains(err.Error(), "private-key") {
 		t.Fatal("returned provider error details")
+	}
+}
+
+func testPool(t testing.TB, name, mode string, lists ...[]string) *secrets.Pool {
+	t.Helper()
+	p, err := secrets.NewPool(name, mode, lists)
+	if err != nil || p == nil {
+		t.Fatalf("create %s pool: %v", mode, err)
+	}
+	return p
+}
+
+func TestStickyCredentials(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	refs := []string{"env:AFFINITY_A", "env:AFFINITY_B", "env:AFFINITY_C"}
+	for _, name := range []string{"A", "B", "C", "D"} {
+		t.Setenv("AFFINITY_"+name, name)
+	}
+	// Each proxy compiles its own pool. A shared single key must not affect
+	// the decision. Reordering rows must preserve the actual credential.
+	resolve := func(route string, pool []string) func(string, string) string {
+		p := testPool(t, route, secrets.Sticky, []string{"env:SHARED"}, pool)
+		return func(caller, session string) string {
+			t.Helper()
+			got, err := secrets.LoadRandomSecret(p.Select(t.Context(), caller, session), pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+	}
+	a := resolve("reports", refs)
+	b := resolve("reports", []string{refs[1], refs[2], refs[0]})
+	expanded := resolve("reports", []string{refs[1], "env:AFFINITY_D", refs[0], refs[2]})
+	other := resolve("events", refs)
+	// Fixed vectors guard the assignment across versions and replicas.
+	if a("carol", "") != "A" || a("bob", "") != "B" || other("alice", "") != "C" ||
+		a("alice", "one") != "C" || a("bob", "one") != "B" || a("alice", "three") != "A" {
+		t.Fatal("client, session or route affinity changed")
+	}
+	seen := make(map[string]int)
+	for i := range 1024 {
+		id := strconv.Itoa(i)
+		key := a(id, "")
+		if key != b(id, "") {
+			t.Fatalf("client %d moved after reordering", i)
+		}
+		next := expanded(id, "")
+		if key != next && next != "D" {
+			t.Fatalf("unrelated client %d moved", i)
+		}
+		seen[next]++
+	}
+	for _, key := range []string{"A", "B", "C", "D"} {
+		if seen[key] < 180 || seen[key] > 340 {
+			t.Fatalf("unexpected distribution %v", seen)
+		}
+	}
+	t.Setenv("AFFINITY_A", "rotated")
+	secrets.ClearCache()
+	if a("carol", "") != "rotated" || a("bob", "") != "B" {
+		t.Fatal("rotation changed the assignment or cached the old credential")
+	}
+}
+
+func TestCredentialPoolFailures(t *testing.T) {
+	refs := []string{"test-rotation:one", "test-rotation:two", "test-rotation:three"}
+	for _, mode := range []string{"", secrets.Random} {
+		if p, err := secrets.NewPool("route", mode, nil); p != nil || err != nil {
+			t.Fatal("unexpected pool for default selection")
+		}
+	}
+	for _, tc := range []struct {
+		mode  string
+		lists [][]string
+	}{
+		{"typo", [][]string{refs}}, {secrets.Sticky, nil}, {secrets.RoundRobin, [][]string{refs, refs[:2]}},
+	} {
+		if _, err := secrets.NewPool("route", tc.mode, tc.lists); err == nil {
+			t.Fatal("accepted invalid pool")
+		}
+	}
+	t.Cleanup(secrets.ClearCache)
+	for _, tc := range []struct {
+		mode     string
+		lists    [][]string
+		fallback bool
+	}{
+		{secrets.Sticky, [][]string{refs}, false},
+		{secrets.StickyHeader, [][]string{refs}, false},
+		{secrets.RoundRobin, [][]string{refs, refs}, false},
+		{secrets.RoundRobin, [][]string{refs}, true},
+	} {
+		p := testPool(t, "reports", tc.mode, tc.lists...)
+		wantAttempts := 1
+		if tc.fallback {
+			wantAttempts = len(refs)
+		}
+		for _, first := range []int{1, 2} {
+			secrets.ClearCache()
+			source := &rotationSource{succeedAt: first}
+			secrets.Register(source)
+			ctx := p.Select(t.Context(), "caller", "session")
+			_, err := secrets.PrepareSecret(ctx, refs, func(string) (string, error) { return "", errors.New("malformed credential") })
+			if err == nil || len(source.seen) != wantAttempts {
+				t.Fatal(tc.mode, source.seen, err)
+			}
+		}
+		secrets.ClearCache()
+		source := &rotationSource{succeedAt: 2}
+		secrets.Register(source)
+		got, err := secrets.LoadRandomSecret(p.Select(t.Context(), "caller", "session"), refs)
+		if tc.fallback {
+			if err != nil || got != "active" || len(source.seen) != 2 {
+				t.Fatal("usable fallback was skipped")
+			}
+		} else if err == nil || got != "" || len(source.seen) != 1 {
+			t.Fatalf("%s selection loaded %v: %v", tc.mode, source.seen, err)
+		}
+	}
+	p := testPool(t, "reports", secrets.RoundRobin, refs)
+	for range 2 {
+		p.Select(t.Context(), "", "")
+	}
+	if _, err := secrets.LoadRandomSecret(p.Select(t.Context(), "", ""), refs[:2]); err == nil {
+		t.Fatal("out-of-range selection accepted")
+	}
+}
+
+func TestRoundRobinCredentials(t *testing.T) {
+	refs := []string{"dangerousLiteral:red", "dangerousLiteral:green", "dangerousLiteral:blue"}
+	p := testPool(t, "reports", secrets.RoundRobin, refs)
+	ctx := t.Context()
+	for _, want := range []string{"red", "green", "blue", "red"} {
+		if got, err := secrets.LoadRandomSecret(p.Select(ctx, "", ""), refs); err != nil || got != want {
+			t.Fatalf("want %s got %s err %v", want, got, err)
+		}
+	}
+	var wg sync.WaitGroup
+	results := make(chan string, 300)
+	for range cap(results) {
+		wg.Go(func() {
+			got, err := secrets.LoadRandomSecret(p.Select(ctx, "", ""), refs)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- got
+		})
+	}
+	wg.Wait()
+	close(results)
+	counts := map[string]int{}
+	for value := range results {
+		counts[value]++
+	}
+	for _, color := range []string{"red", "green", "blue"} {
+		if counts[color] != 100 {
+			t.Fatal(counts)
+		}
+	}
+}
+
+func BenchmarkCredentialSelection(b *testing.B) {
+	for _, size := range []int{2, 8, 64, 256} {
+		refs := make([]string, size)
+		for i := range refs {
+			refs[i] = "dangerousLiteral:service-" + strconv.Itoa(i)
+		}
+		for _, mode := range []string{secrets.Random, secrets.RoundRobin, secrets.Sticky} {
+			b.Run(fmt.Sprintf("%s/%d", mode, size), func(b *testing.B) {
+				var pool *secrets.Pool
+				if mode != secrets.Random {
+					pool = testPool(b, "reports", mode, refs)
+				}
+				base := b.Context()
+				b.ReportAllocs()
+				for b.Loop() {
+					ctx := base
+					if pool != nil {
+						ctx = pool.Select(ctx, "service-client", "")
+					}
+					if _, err := secrets.LoadRandomSecret(ctx, refs); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
 	}
 }

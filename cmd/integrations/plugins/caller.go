@@ -3,6 +3,7 @@ package plugins
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
@@ -10,6 +11,7 @@ import (
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/oauth2"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/token"
+	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
 const callerCredentials = "-caller-token, -caller-jwt-key, -caller-jwks-url or -caller-introspection-url"
@@ -209,14 +211,18 @@ func (f *presetFlags) configureCaller(values map[string]string) error {
 // an update with any retained caller options. Use the same declarations as
 // the proxy, without loading credentials or contacting a provider.
 func ValidateCaller(route Integration) error {
-	var needID, needToken bool
+	needID := route.CredentialSelection == secrets.Sticky
+	var needToken bool
+	if err := route.validateSelection(); err != nil {
+		return err
+	}
 	for _, out := range route.OutgoingAuth {
 		needID = needID || out.Type == "jwt" && out.Params["subject_from_caller"] == true
 		needToken = needToken || out.Type == "oauth2" && out.Params["subject_token_from_caller"] == true
 	}
 	for _, step := range route.IncomingAuth {
 		managed := step.Type == "jwt" || step.Type == "token" || step.Type == "oauth2" || authplugins.HasParam(step.Params, "websocket_cookie")
-		if !needID && !needToken && !managed {
+		if !needID && !needToken && !managed && route.CredentialSelection != secrets.StickyHeader {
 			continue
 		}
 		plugin := authplugins.GetIncoming(step.Type)
@@ -231,14 +237,23 @@ func ValidateCaller(route Integration) error {
 		if authplugins.CanIdentify(plugin, cfg) {
 			needID = false
 		}
-		if reader, ok := cfg.(authplugins.FieldReader); ok && reader.IncomingFields().ProvidesVerifiedToken {
-			needToken = false
+		if reader, ok := cfg.(authplugins.FieldReader); ok {
+			fields := reader.IncomingFields()
+			if fields.ProvidesVerifiedToken {
+				needToken = false
+			}
+			if route.CredentialSelection == secrets.StickyHeader && slices.ContainsFunc(fields.Headers, func(name string) bool { return strings.EqualFold(name, "X-AT-Affinity") }) {
+				return errors.New("sticky_header needs X-AT-Affinity, choose a different caller header")
+			}
 		}
 	}
 	if needToken {
 		return errors.New("-exchange-caller requires a verified caller token, use -caller-jwt-key, -caller-jwks-url or -caller-introspection-url")
 	}
 	if needID {
+		if route.CredentialSelection == secrets.Sticky {
+			return errors.New("sticky credentials require a caller ID, verify a JWT or OAuth token, set -caller-id or use sticky_header for a shared login")
+		}
 		return errors.New("-subject-from-caller requires a caller ID, use -caller-id with -caller-token or verify a JWT or OAuth token")
 	}
 	return nil

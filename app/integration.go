@@ -52,6 +52,7 @@ func (p *proxyBufferPool) Put(b []byte) { p.Pool.Put((*[proxyBufferSize]byte)(b)
 // and removals don't allocate copies of these names.
 const (
 	integrationHeader   = "X-At-Int"
+	affinityHeader      = "X-At-Affinity"
 	destinationHeader   = "X-At-Destination"
 	upstreamErrorHeader = "X-At-Upstream-Error"
 	errorReasonHeader   = "X-At-Error-Reason"
@@ -233,6 +234,7 @@ type AuthPluginConfig struct {
 	Params map[string]interface{} `json:"params" yaml:"params"`
 
 	parsed interface{}
+	pooled bool
 }
 
 // CallerConfig defines allowed paths and methods for a specific caller
@@ -243,14 +245,15 @@ type RequestConstraint = integrationplugins.RequestConstraint
 
 // Integration represents a configured proxy integration.
 type Integration struct {
-	Name              string             `json:"name" yaml:"name"`
-	Destination       string             `json:"destination" yaml:"destination"`
-	InRateLimit       int                `json:"in_rate_limit" yaml:"in_rate_limit"`
-	OutRateLimit      int                `json:"out_rate_limit" yaml:"out_rate_limit"`
-	IncomingAuth      []AuthPluginConfig `json:"incoming_auth" yaml:"incoming_auth"`
-	OutgoingAuth      []AuthPluginConfig `json:"outgoing_auth" yaml:"outgoing_auth"`
-	RateLimitWindow   string             `json:"rate_limit_window" yaml:"rate_limit_window,omitempty"`
-	RateLimitStrategy string             `json:"rate_limit_strategy,omitempty" yaml:"rate_limit_strategy,omitempty"`
+	Name                string             `json:"name" yaml:"name"`
+	Destination         string             `json:"destination" yaml:"destination"`
+	InRateLimit         int                `json:"in_rate_limit" yaml:"in_rate_limit"`
+	OutRateLimit        int                `json:"out_rate_limit" yaml:"out_rate_limit"`
+	IncomingAuth        []AuthPluginConfig `json:"incoming_auth" yaml:"incoming_auth"`
+	OutgoingAuth        []AuthPluginConfig `json:"outgoing_auth" yaml:"outgoing_auth"`
+	CredentialSelection string             `json:"credential_selection,omitempty" yaml:"credential_selection,omitempty"`
+	RateLimitWindow     string             `json:"rate_limit_window" yaml:"rate_limit_window,omitempty"`
+	RateLimitStrategy   string             `json:"rate_limit_strategy,omitempty" yaml:"rate_limit_strategy,omitempty"`
 
 	rateLimitDur time.Duration `json:"-" yaml:"-"`
 
@@ -262,8 +265,9 @@ type Integration struct {
 	MaxIdleConns          int    `json:"max_idle_conns,omitempty" yaml:"max_idle_conns,omitempty"`
 	MaxIdleConnsPerHost   int    `json:"max_idle_conns_per_host,omitempty" yaml:"max_idle_conns_per_host,omitempty"`
 
-	inLimiter  *RateLimiter
-	outLimiter *RateLimiter
+	inLimiter   *RateLimiter
+	outLimiter  *RateLimiter
+	credentials *secrets.Pool
 
 	destinationURL *url.URL               `json:"-" yaml:"-"`
 	proxy          *httputil.ReverseProxy `json:"-" yaml:"-"`
@@ -378,6 +382,7 @@ func prepareIntegration(i *Integration) error {
 		i.IncomingAuth[idx].parsed = cfg
 	}
 
+	var lists [][]string
 	written := make(map[string]bool)
 	bodySigned := false
 	for idx, a := range i.OutgoingAuth {
@@ -392,8 +397,13 @@ func prepareIntegration(i *Integration) error {
 		if err != nil {
 			return fmt.Errorf("outgoing_auth[%d] (%s): %w", idx, a.Type, err)
 		}
+		i.OutgoingAuth[idx].pooled = false
 		if writer, ok := cfg.(authplugins.FieldWriter); ok {
 			fields := writer.OutgoingFields()
+			if len(fields.CredentialRefs) > 0 {
+				lists = append(lists, fields.CredentialRefs)
+				i.OutgoingAuth[idx].pooled = len(fields.CredentialRefs) > 1
+			}
 			for _, name := range fields.Headers {
 				header := http.CanonicalHeaderKey(name)
 				if !authplugins.ValidOutgoingHeader(header) {
@@ -421,6 +431,11 @@ func prepareIntegration(i *Integration) error {
 				i.proxy.Transport = t
 			}
 		}
+	}
+
+	i.credentials, err = secrets.NewPool(i.Name, i.CredentialSelection, lists)
+	if err != nil {
+		return err
 	}
 
 	base := i.proxy.Transport

@@ -99,7 +99,7 @@ func tokenAPI(args []string) (Integration, error) {
 
 func jwtAPI(args []string) (Integration, error) {
 	f := newAPIFlags(&jwt.JWTAuthOut{})
-	key := f.secret("signing-key", "signing key reference, e.g. file:/run/secrets/key.pem")
+	key := f.credential(0, "signing-key", "signing key reference, e.g. file:/run/secrets/key.pem")
 	f.option("algorithm", "JWT signing algorithm (default HS256)")
 	f.option("key-id", "key ID for the signed header")
 	f.option("issuer", "issuer claim")

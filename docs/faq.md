@@ -6,6 +6,7 @@ Check `X-AT-Upstream-Error`. A value of `true` means the destination returned th
 
 | Symptom | First check |
 | --- | --- |
+| 400, expected one `X-AT-Affinity` header | Send one stable session ID on every request to a [`sticky_header` route](config-yaml.md#multiple-secrets). |
 | 404, integration not found | Match the integration name with `Host` or [`X-AT-Int`](runtime.md#integration-routing). |
 | 401, authentication failed | Check the caller header, prefix and credential. All incoming checks must succeed. |
 | 403, no allowlist match | Check the caller ID, method and path before adding the upstream base path. A named grant overrides the wildcard. |
