@@ -19,7 +19,7 @@ incoming_auth:
       caller_claim: sub
 ```
 
-The proxy posts the bearer token and `token_type_hint=access_token` to an authenticated [introspection endpoint](https://www.rfc-editor.org/rfc/rfc7662). A response must have `active: true` and a nonempty string identity. Use `caller_claim: client_id` if the issuer returns a service ID instead of a subject. When supplied, the token type must be bearer and `exp`, `nbf` and `iat` must be valid.
+The proxy posts the bearer token and `token_type_hint=access_token` to an authenticated [introspection endpoint](https://www.rfc-editor.org/rfc/rfc7662). A response must have `active: true` and a nonempty string identity. Token and introspection responses must each contain one UTF-8 JSON object with unique, case-sensitive top-level parameter names. Use `caller_claim: client_id` if the issuer returns a service ID instead of a subject. When supplied, the token type must be bearer and `exp`, `nbf` and `iat` must be valid.
 
 Set `issuer` and `audience` to the values issued for this proxy. When configured, each must be present and match. All configured `required_scopes` must be present as individual entries in the space-delimited `scope` response. The selected ID drives rate limiting and caller policies. The original header is stripped.
 
@@ -67,7 +67,9 @@ outgoing_auth:
       scopes: [orders.read]
 ```
 
-Only the last bearer token verified by `oauth2`, `jwt` or `google_oidc` in the incoming chain can be delegated. An arbitrary header or an identity alone is insufficient. Only enable delegation to a provider trusted to receive the incoming credential. Set `subject_token_type` to the issuer's required URN for other inputs such as ID tokens. It defaults to the access-token URN. `requested_token_type` is optional. Caller-specific exchanges never share or cache access tokens.
+Only the last bearer token verified by `oauth2`, `jwt` or `google_oidc` in the incoming chain can be delegated. An arbitrary header or an identity alone is insufficient. Only enable delegation to a provider trusted to receive the incoming credential. Set `subject_token_type` to the issuer's required URN for other inputs such as ID tokens. It defaults to the access-token URN. Caller-specific exchanges never share or cache access tokens.
+
+The exchange endpoint must return `token_type: Bearer` and an `issued_token_type` that matches the expected representation, as described in [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#section-2.2.1). By default AuthTranslator expects `urn:ietf:params:oauth:token-type:access_token`. Configure `requested_token_type` to request another bearer-compatible representation such as `urn:ietf:params:oauth:token-type:jwt`. Both type settings must be absolute URIs. The proxy rejects a refresh token as the requested output type.
 
 ## Client authentication
 
@@ -89,4 +91,5 @@ Use these options for either endpoint. `client_secret` and all signing `secrets`
 - The proxy expects a bearer access token. Both directions default to `Authorization` with `prefix: "Bearer "`. A custom `header` with `prefix: ""` sends or reads a raw token.
 - Service tokens are cached per configured plugin. A single caller refreshes while others wait or cancel. Refresh starts on demand during the last 10% of the lifetime, capped at one minute before expiry. Missing `expires_in` defaults to 60 seconds. Invalid or expired lifetimes fail. When an access token fails validation or expires in transit, the proxy keeps any replacement refresh token from the successful grant for the next attempt.
 - If an early refresh fails, a still-valid cached token can be used until expiry. An upstream 401 retires the matching token. The next request obtains a new one. The proxy never retries the original request automatically.
+- A caller can cancel while waiting to refresh. Once the proxy submits a [rotating refresh grant](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14), it gives the issuer up to five seconds to return the replacement even if the caller disconnects. A canceled caller receives no credential. If the issuer retires the grant and its response never arrives, provision a fresh source token.
 - A returned refresh token replaces the preceding one **in memory**. Matching endpoint, client ID and refresh-token reference share the rotation state across overlapping reloads. Changing the source secret starts a new rotation. The proxy does not write rotated secrets back to storage or synchronize them across processes. For single-use refresh tokens, plan for restarts and use a separate grant per replica or a shared token service.

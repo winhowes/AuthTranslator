@@ -15,7 +15,6 @@ import (
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
-	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -44,14 +43,6 @@ type oauth2Params struct {
 	grantSigner *jwt.Signer
 	cache       credentials.Cache
 	rotation    *rotation
-}
-
-type tokenResponse struct {
-	AccessToken  string          `json:"access_token"`
-	TokenType    string          `json:"token_type"`
-	ExpiresIn    json.RawMessage `json:"expires_in"`
-	RefreshToken string          `json:"refresh_token"`
-	Error        string          `json:"error"`
 }
 
 // OAuth2 obtains access tokens to attach to requests to a configured upstream.
@@ -142,6 +133,11 @@ func validScope(s string) bool {
 	return true
 }
 
+func validTokenType(value string) bool {
+	u, err := url.Parse(value)
+	return err == nil && u.IsAbs() && u.User == nil && !strings.ContainsAny(value, " \t\r\n")
+}
+
 func (p *oauth2Params) prepareGrant() error {
 	switch p.GrantType {
 	case "client_credentials":
@@ -173,6 +169,12 @@ func (p *oauth2Params) prepareGrant() error {
 		}
 		if p.SubjectTokenType == "" {
 			p.SubjectTokenType = accessTokenType
+		}
+		if !validTokenType(p.SubjectTokenType) || p.RequestedTokenType != "" && !validTokenType(p.RequestedTokenType) {
+			return errors.New("token exchange types must be absolute URIs")
+		}
+		if p.RequestedTokenType == "urn:ietf:params:oauth:token-type:refresh_token" {
+			return errors.New("cannot request a refresh token as a bearer credential")
 		}
 	default:
 		return errors.New("unsupported grant_type")
@@ -231,6 +233,11 @@ func (o *OAuth2) AddAuth(ctx context.Context, r *http.Request, params any) error
 			return err
 		}
 	}
+	// A single-use refresh may have finished for other callers after this
+	// request was canceled. Never attach a token to a canceled request.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.Header.Set(cfg.Header, cfg.Prefix+access)
 	return nil
 }
@@ -287,40 +294,63 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 			form.Set("requested_token_type", cfg.RequestedTokenType)
 		}
 	}
-	var tr tokenResponse
 	now := time.Now()
-	if err := cfg.post(ctx, cfg.TokenURL, form, &tr); err != nil {
+	fields, err := cfg.post(ctx, cfg.TokenURL, form)
+	if err != nil {
 		return issuedToken{}, err
 	}
-	if tr.Error != "" {
+	if _, failed := fields["error"]; failed {
 		return issuedToken{}, errors.New("OAuth token request failed")
 	}
 	// A successful grant can consume a single-use refresh token before
 	// we discover that its accompanying access token is unusable.
-	rotated := issuedToken{refreshToken: tr.RefreshToken}
-	if tr.AccessToken == "" {
+	rawRefresh, hasRefresh := fields["refresh_token"]
+	refresh, ok := rawRefresh.(string)
+	if hasRefresh && !ok {
+		return issuedToken{}, errors.New("invalid OAuth refresh token")
+	}
+	rotated := issuedToken{refreshToken: refresh}
+	access, _ := fields["access_token"].(string)
+	if access == "" {
 		return rotated, errors.New("empty access token")
 	}
-	if (tr.TokenType != "" && !strings.EqualFold(tr.TokenType, "Bearer")) || !httpguts.ValidHeaderFieldValue(tr.AccessToken) || strings.ContainsAny(tr.AccessToken, " \t") {
+	rawKind, hasKind := fields["token_type"]
+	kind, _ := rawKind.(string)
+	if !credentials.ValidToken(access) || (hasKind || cfg.GrantType == exchangeGrant) && !strings.EqualFold(kind, "Bearer") {
 		return rotated, errors.New("expected a bearer access token")
 	}
-	exp := now.Add(parseExpiresIn(tr.ExpiresIn))
+	if cfg.GrantType == exchangeGrant {
+		want := cfg.RequestedTokenType
+		if want == "" {
+			want = accessTokenType
+		}
+		if issued, _ := fields["issued_token_type"].(string); issued != want {
+			return issuedToken{}, errors.New("invalid OAuth exchange token type")
+		}
+	}
+	exp := now.Add(parseExpiresIn(fields))
 	if !time.Now().Before(exp) {
 		return rotated, errors.New("invalid or expired OAuth token lifetime")
 	}
-	return issuedToken{accessToken: tr.AccessToken, refreshToken: tr.RefreshToken, exp: exp}, nil
+	return issuedToken{accessToken: access, refreshToken: refresh, exp: exp}, nil
 }
 
-func parseExpiresIn(raw json.RawMessage) time.Duration {
-	if len(raw) == 0 {
+func parseExpiresIn(fields map[string]any) time.Duration {
+	raw, ok := fields["expires_in"]
+	if !ok {
 		return time.Minute
 	}
-	var n json.Number
-	if json.Unmarshal(raw, &n) != nil {
+	var value string
+	switch n := raw.(type) {
+	case json.Number:
+		value = n.String()
+	case string:
+		value = n
+	default:
 		return 0
 	}
-	seconds, err := strconv.ParseInt(n.String(), 10, 64)
-	if err != nil || seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {
+	seconds, err := strconv.ParseUint(value, 10, 63)
+	if err != nil || seconds == 0 || seconds > math.MaxInt64/uint64(time.Second) {
 		return 0
 	}
 	return time.Duration(seconds) * time.Second

@@ -723,11 +723,15 @@ func TestOAuth2DefaultExpiry(t *testing.T) {
 	if got := parseExpiresIn(nil); got != time.Minute {
 		t.Fatalf("unexpected default expiry: %s", got)
 	}
-	if got := parseExpiresIn([]byte(`"120"`)); got != 120*time.Second {
+	if got := parseExpiresIn(map[string]any{"expires_in": "120"}); got != 120*time.Second {
 		t.Fatalf("unexpected string expiry: %s", got)
 	}
 	for _, raw := range []string{"-1", "0", "null", "{}", "\"nope\"", "9223372036854775807", "1.5"} {
-		if got := parseExpiresIn([]byte(raw)); got != 0 {
+		fields, err := oauthObject([]byte(`{"expires_in":` + raw + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := parseExpiresIn(fields); got != 0 {
 			t.Fatalf("invalid lifetime %q accepted: %s", raw, got)
 		}
 	}
@@ -829,6 +833,9 @@ func TestOAuth2GrantValidation(t *testing.T) {
 		{"grant_type": "client_credentials", "refresh_token": "env:TOKEN"},
 		{"grant_type": "jwt_bearer"}, {"grant_type": "jwt_bearer", "assertion": map[string]any{"issuer": "svc", "subject": "app"}},
 		{"assertion": map[string]any{}}, {"grant_type": "token_exchange"}, {"grant_type": exchangeGrant, "subject_token": "env:KEY", "subject_token_from_caller": true},
+		{"grant_type": "token_exchange", "subject_token": "env:KEY", "requested_token_type": "not a uri"},
+		{"grant_type": "token_exchange", "subject_token": "env:KEY", "subject_token_type": "invalid"},
+		{"grant_type": "token_exchange", "subject_token": "env:KEY", "requested_token_type": "urn:ietf:params:oauth:token-type:refresh_token"},
 		{"subject_token_type": "unexpected"}, {"client_assertion": map[string]any{}},
 		{"grant_type": "refresh_token", "refresh_token": "env:R", "client_auth": "private_key_jwt", "client_id": ""},
 		{"client_auth": "private_key_jwt", "client_secret": ""},
@@ -959,7 +966,7 @@ func TestOAuth2TokenExchangeIsolation(t *testing.T) {
 		assertForm(t, r, "subject_token_type", accessTokenType)
 		assertForm(t, r, "requested_token_type", accessTokenType)
 		assertForm(t, r, "audience", "api")
-		return oauthResponse(fmt.Sprintf(`{"access_token":"for-%s","expires_in":60}`, r.Form.Get("subject_token"))), nil
+		return oauthResponse(fmt.Sprintf(`{"access_token":"for-%s","expires_in":60,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`, r.Form.Get("subject_token"))), nil
 	})})
 	p := OAuth2{}
 	m := map[string]any{"token_url": "https://auth.example/token", "grant_type": "token_exchange", "subject_token_from_caller": true, "requested_token_type": accessTokenType, "audience": "api"}
@@ -1011,7 +1018,11 @@ func TestOAuth2EndpointBoundaries(t *testing.T) {
 		return response, nil
 	})})
 	for _, body := range []string{
-		`{"error":"never-log-this","access_token":"invalid"}`, `{"access_token":"invalid","token_type":"DPoP"}`,
+		`{"error":"never-log-this","access_token":"invalid"}`,
+		`{"access_token":"one","access_token":"two"}`, `{"ACCESS_TOKEN":"wrong-case"}`,
+		`{"access_token":"valid","refresh_token":123}`, `{"access_token":"valid","token_type":null}`,
+		`{"access_token":"one,two"}`, `{"access_token":"x","expires_in":"+1"}`,
+		`{"a":1,"a":2}`, `{"a":0,1}`, `{"access_token":}`, `{"a":0`, `[]`, `null`, "\xff", `{"access_token":"invalid","token_type":"DPoP"}`,
 		`{"access_token":"header\r\ninjection"}`, `{"access_token":"invalid","expires_in":0}`, `{"access_token":"invalid","expires_in":-5}`,
 		`{"access_token":"never-log-this"}{}`, strings.Repeat(" ", 1<<20) + `{"access_token":"too-large"}`,
 		"redirect", "provider error",
@@ -1036,7 +1047,7 @@ func TestOAuth2EndpointBoundaries(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := (&clientParams{}).post(ctx, "https://auth.example/token", nil, nil); !errors.Is(err, context.Canceled) {
+	if _, err := (&clientParams{}).post(ctx, "https://auth.example/token", nil); !errors.Is(err, context.Canceled) {
 		t.Fatal("did not propagate cancellation", err)
 	}
 }
@@ -1189,5 +1200,158 @@ func TestOAuth2Invalidation(t *testing.T) {
 			t.Fatal("unexpected token", err)
 		}
 		p.Invalidate(r, cfg)
+	}
+}
+
+func TestOAuth2RotationSurvivesCallerCancellation(t *testing.T) {
+	resetCache()
+	t.Setenv("RENEW_SEED", "first")
+	caller, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var received []string
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if err := r.ParseForm(); err != nil {
+			return nil, err
+		}
+		received = append(received, r.Form.Get("refresh_token"))
+		if len(received) == 1 {
+			// Simulate a disconnect once the issuer accepts a single-use token.
+			cancel()
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
+			return oauthResponse(`{"access_token":"access","refresh_token":"second","expires_in":120}`), nil
+		}
+		if r.Form.Get("refresh_token") != "second" {
+			return oauthResponse(`{"error":"invalid_grant"}`), nil
+		}
+		return oauthResponse(`{"access_token":"replacement","expires_in":120}`), nil
+	})})
+	p := OAuth2{}
+	cfg, err := p.ParseParams(map[string]any{"token_url": "https://auth.example/renew", "refresh_token": "env:RENEW_SEED"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled := &http.Request{Header: http.Header{}}
+	if err := p.AddAuth(caller, canceled, cfg); !errors.Is(err, context.Canceled) || canceled.Header.Get("Authorization") != "" {
+		t.Fatalf("canceled caller received a credential or incorrect error: %v", err)
+	}
+	next := &http.Request{Header: http.Header{}}
+	if err := p.AddAuth(t.Context(), next, cfg); err != nil || next.Header.Get("Authorization") != "Bearer access" || len(received) != 1 {
+		t.Fatalf("lost issued credential across cancellation: %v, grants %v", err, received)
+	}
+	p.Invalidate(next, cfg)
+	if err := p.AddAuth(t.Context(), next, cfg); err != nil || next.Header.Get("Authorization") != "Bearer replacement" || !slices.Equal(received, []string{"first", "second"}) {
+		t.Fatalf("lost replacement refresh token: %v, grants %v", err, received)
+	}
+}
+
+func TestOAuth2RotationIsBoundedAndQueuedCallsCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resetCache()
+		t.Setenv("TIMED_SEED", "seed")
+		var calls atomic.Int32
+		started := make(chan struct{})
+		withTestClient(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if calls.Add(1) != 1 {
+				return nil, errors.New("unexpected second refresh")
+			}
+			close(started)
+			if _, ok := r.Context().Deadline(); !ok {
+				return nil, errors.New("unbounded provider call")
+			}
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})})
+		p := OAuth2{}
+		cfg, err := p.ParseParams(map[string]any{"token_url": "https://auth.example/timed", "refresh_token": "env:TIMED_SEED"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		submit := func(ctx context.Context) error {
+			return p.AddAuth(ctx, &http.Request{Header: http.Header{}}, cfg)
+		}
+		alreadyCanceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := submit(alreadyCanceled); !errors.Is(err, context.Canceled) || calls.Load() != 0 {
+			t.Fatal("sent a previously canceled request")
+		}
+		start := time.Now()
+		result := make(chan error, 1)
+		go func() { result <- submit(t.Context()) }()
+		<-started
+		queued, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		if err := submit(queued); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != time.Millisecond {
+			t.Fatalf("queued caller failed to cancel promptly: %v", err)
+		}
+		if err := <-result; !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 5*time.Second || calls.Load() != 1 {
+			t.Fatalf("expected a single bounded refresh: %v", err)
+		}
+	})
+}
+
+func TestOAuth2OtherGrantsHonorCancellation(t *testing.T) {
+	resetCache()
+	t.Setenv("REVOKABLE_SECRET", "secret")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		cancel()
+		if r.Context().Err() == nil {
+			t.Error("client credentials grant detached from request")
+		}
+		return nil, r.Context().Err()
+	})})
+	p := OAuth2{}
+	cfg, err := p.ParseParams(map[string]any{"token_url": "https://auth.example/cancel", "client_id": "reader", "client_secret": "env:REVOKABLE_SECRET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &http.Request{Header: http.Header{}}
+	if err := p.AddAuth(ctx, r, cfg); !errors.Is(err, context.Canceled) || r.Header.Get("Authorization") != "" {
+		t.Fatalf("canceled grant: %v", err)
+	}
+}
+
+func TestOAuth2ExchangeChecksIssuedType(t *testing.T) {
+	resetCache()
+	const jwtType = "urn:ietf:params:oauth:token-type:jwt"
+	var body string
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return oauthResponse(body), nil
+	})})
+	p := OAuth2{}
+	for _, test := range []struct {
+		want, issued, kind, token string
+		valid                     bool
+	}{
+		{"", accessTokenType, "Bearer", "access", true},
+		{"", jwtType, "Bearer", "access", false},
+		{"", accessTokenType, "", "access", false},
+		{"", accessTokenType, "Bearer", "one,two", false},
+		{"", "", "Bearer", "access", false},
+		{jwtType, jwtType, "bEaReR", "access", true},
+		{jwtType, accessTokenType, "Bearer", "access", false},
+		{jwtType, jwtType, "N_A", "access", false},
+	} {
+		cfg, err := p.ParseParams(map[string]any{"token_url": "https://auth.example/exchange", "grant_type": "token_exchange", "subject_token_from_caller": true, "requested_token_type": test.want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = fmt.Sprintf(`{"access_token":%q`, test.token)
+		if test.issued != "" {
+			body += fmt.Sprintf(`,"issued_token_type":%q`, test.issued)
+		}
+		if test.kind != "" {
+			body += fmt.Sprintf(`,"token_type":%q`, test.kind)
+		}
+		body += "}"
+		r := &http.Request{Header: http.Header{}}
+		authplugins.SetVerifiedToken(r, cfg.(*oauth2Params), "inbound", "subject")
+		err = p.AddAuth(r.Context(), r, cfg)
+		if (err == nil) != test.valid || !test.valid && r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected exchange for %+v: %v", test, err)
+		}
 	}
 }

@@ -130,3 +130,41 @@ func TestIntrospectionCallerAndRevocation(t *testing.T) {
 		}
 	}
 }
+
+func TestIntrospectionRequiresSingleUnambiguousResponse(t *testing.T) {
+	resetCache()
+	t.Setenv("INTROSPECT_PASSWORD", "secret")
+	p := Introspection{}
+	cfg, err := p.ParseParams(map[string]any{"introspection_url": "https://issuer.example/check", "client_id": "rs", "client_secret": "env:INTROSPECT_PASSWORD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	var body string
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		calls++
+		return oauthResponse(body), nil
+	})})
+	r := &http.Request{Header: http.Header{"Authorization": {"Bearer one,two"}}}
+	body = `{"active":true,"sub":"user"}`
+	if p.Authenticate(t.Context(), r, cfg) || calls != 0 {
+		t.Fatal("ambiguous bearer sent to issuer")
+	}
+	r.Header.Set("Authorization", "Bearer single")
+	if !p.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("legitimate response rejected")
+	}
+	for _, v := range []string{
+		`{"active":false,"active":true,"sub":"user"}`, `{"active":true,"sub":"user","s\u0075b":"other"}`,
+		`{"active":true,"sub":"user","error":null}`, `{"active":true,"sub":"user"}{}`,
+		"{\"active\":true,\"sub\":\"in\xffvalid\"}",
+	} {
+		body = v
+		if p.Authenticate(t.Context(), r, cfg) {
+			t.Errorf("accepted response %q", v)
+		}
+		if _, ok := authplugins.VerifiedToken(r.Context()); ok {
+			t.Error("verified token survived failure")
+		}
+	}
+}
