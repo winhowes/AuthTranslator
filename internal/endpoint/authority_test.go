@@ -2,9 +2,22 @@ package endpoint
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+func FuzzDNSLabel(f *testing.F) {
+	grammar := regexp.MustCompile(`^[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?$`)
+	for _, seed := range []string{"", "a", "Z9", "_", "_A-2_", "-foo", "foo-", "a--b", "a.b", "é", strings.Repeat("a", 63), strings.Repeat("a", 64)} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, label string) {
+		if validDNSLabel(label) != grammar.MatchString(label) {
+			t.Errorf("label %q disagrees with the route grammar", label)
+		}
+	})
+}
 
 func TestValidAuthority(t *testing.T) {
 	for _, host := range []string{"tenant.example.org", "cluster_1:443", "127.0.0.1", "[::1]:8443"} {

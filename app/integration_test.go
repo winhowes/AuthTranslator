@@ -519,11 +519,15 @@ func TestPrepareIntegrationWildcardFlags(t *testing.T) {
 	if err := prepareIntegration(integ); err != nil {
 		t.Fatalf("prepareIntegration: %v", err)
 	}
-	if !integ.requiresDestinationHeader {
-		t.Fatal("expected wildcard integration to require destination header")
+	if !integ.wildcardHost.matches("Team.example.com") || integ.wildcardHost.matches("example.com") {
+		t.Fatal("expected a case-insensitive wildcard requiring a subdomain")
 	}
-	if integ.wildcardHostPattern != "*.example.com" {
-		t.Fatalf("unexpected wildcard host pattern: %q", integ.wildcardHostPattern)
+	integ.Destination = "https://static.example.com"
+	if err := prepareIntegration(integ); err != nil {
+		t.Fatal(err)
+	}
+	if integ.wildcardHost != nil {
+		t.Fatal("static destination retained a wildcard")
 	}
 }
 
@@ -574,8 +578,8 @@ func TestMatchWildcardHost(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := matchWildcardHost(tc.pattern, tc.host); got != tc.expected {
-				t.Fatalf("matchWildcardHost(%q, %q) = %v, want %v", tc.pattern, tc.host, got, tc.expected)
+			if got := compileHostPattern(tc.pattern).matches(tc.host); got != tc.expected {
+				t.Fatalf("host pattern %q matched %q = %v, want %v", tc.pattern, tc.host, got, tc.expected)
 			}
 		})
 	}
@@ -1550,5 +1554,44 @@ func TestIntegrationNameIsValidatedBeforeLowercasing(t *testing.T) {
 	}
 	if _, ok := GetIntegration(lookalike); ok {
 		t.Fatal("returned the wrong route")
+	}
+}
+
+func TestWildcardOriginPortEquivalence(t *testing.T) {
+	for _, tc := range []struct {
+		base, origin, want string
+	}{
+		{"https://*.example.org", "https://tenant.example.org:443", "tenant.example.org"},
+		{"https://*.example.org", "//tenant.example.org:00443/", "tenant.example.org"},
+		{"http://*.example.org", "http://tenant.example.org:80", "tenant.example.org"},
+		{"ws://*.example.org", "ws://tenant.example.org:80", "tenant.example.org"},
+		{"wss://*.example.org", "wss://tenant.example.org:443", "tenant.example.org"},
+		{"wss://*.example.org:0443", "wss://tenant.example.org:443", "tenant.example.org:0443"},
+		{"https://*.example.org:8443", "https://tenant.example.org:08443", "tenant.example.org:8443"},
+		{"https://*.example.org:8443", "https://tenant.example.org:443", ""},
+		{"https://*.example.org", "https://tenant.example.org:80", ""},
+		{"wss://*.example.org", "wss://tenant.example.org:0", ""},
+		{"http://*.example.org", "http://tenant.example.org:443", ""},
+		{"wss://*.example.org", "https://tenant.example.org:443", ""},
+		{"ws://*.example.org", "ws://tenant.example.org:443", ""},
+		{"https://*.example.org", "https://tenant.example.org.other:443", ""},
+	} {
+		i := &Integration{Name: "wild", Destination: tc.base + "/base?key=1"}
+		if err := prepareIntegration(i); err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set(destinationHeader, tc.origin)
+		u, err := i.resolveRequestDestination(r)
+		if tc.want == "" {
+			if err == nil || u != nil {
+				t.Errorf("%s accepted %s", tc.base, tc.origin)
+			}
+		} else if err != nil || u.Host != tc.want || u.Scheme != i.destinationURL.Scheme || u.Path != "/base" || u.RawQuery != "key=1" {
+			t.Errorf("%s with %s produced %v, %v", tc.base, tc.origin, u, err)
+		}
+		if i.destinationURL.String() != i.Destination {
+			t.Fatal("mutated shared destination")
+		}
 	}
 }

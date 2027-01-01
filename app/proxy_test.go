@@ -1165,7 +1165,7 @@ func TestProxyHandlerWildcardAddAuthSeesResolvedDestination(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "http://wild-auth/test?foo=bar", nil)
 	req.Host = "wild-auth"
-	req.Header.Set("X-AT-Destination", "http://foo.example.com")
+	req.Header.Set("X-AT-Destination", "http://foo.example.com:80")
 	rr := httptest.NewRecorder()
 
 	proxyHandler(rr, req)
@@ -2592,5 +2592,25 @@ func TestOutgoingFailureResponses(t *testing.T) {
 	}
 	if grants.Load() != 1 {
 		t.Fatalf("got %d token requests", grants.Load())
+	}
+}
+
+func BenchmarkWildcardOrigin(b *testing.B) {
+	for _, pattern := range []string{"*.example.org", "tenant-*.api.*.example.org"} {
+		b.Run(pattern, func(b *testing.B) {
+			i := &Integration{Name: "tenant", Destination: "https://" + pattern + "/v1"}
+			if err := prepareIntegration(i); err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(i.stop)
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Header.Set(destinationHeader, "https://tenant-west.api.us.example.org")
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := i.resolveRequestDestination(r); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

@@ -21,7 +21,7 @@ Select the integration with `Host: reports` or `X-AT-Int: reports`. Route names 
 - **Path.** A request for `/daily` on this route reaches `/v1/daily`. Rules check `/daily`. The proxy preserves path escapes and rejects dot segments, backslashes and control characters.
 - **Query.** Fixed query parameters come first. Callers may add keys and repeat values but cannot supply a configured key, even with different escaping. Order, bare keys and percent escapes survive forwarding.
 - **Validation.** Encode literal semicolons as `%3B`. Invalid escapes and raw semicolons are rejected. Go’s default 10,000-field limit applies to the combined query, including empty fields. The proxy respects `GODEBUG=urlmaxqueryparams=...` when set at startup.
-- **Wildcards.** For `https://*.example.org` send one `X-AT-Destination: https://team.example.org`. Match the configured scheme. Omit the port to inherit it. The header accepts an origin with an optional trailing slash. Paths, query strings, credentials and fragments are rejected.
+- **Wildcards.** For `https://*.example.org` send one `X-AT-Destination: https://team.example.org`. Match the configured scheme. Omit the port to inherit it or specify the same numeric port. With no configured port, HTTP and WS accept 80, HTTPS and WSS accept 443. The header accepts an origin with an optional trailing slash. Paths, query strings, credentials and fragments are rejected.
 
 Use ASCII hostnames or Punycode. A wildcard requires a fixed registrable domain after the last `*`. Only use it when you control **every matching host**. Any of them can receive the outgoing credential.
 
