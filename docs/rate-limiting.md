@@ -56,7 +56,9 @@ Set `-redis-timeout` to a positive duration, default five seconds. One deadline 
 
 Earlier versions use unprefixed keys. This upgrade begins a fresh window and leaves old keys to expire. Coordinate the rollout when strict shared limits matter. Replicas running different key formats or rate settings use independent budgets. Restoring an earlier configuration can resume an unexpired Redis window for those settings.
 
-**Redis permissions.** All strategies use `EVAL`. Fixed windows also require `INCR`, `PTTL` and `PEXPIRE`. Bucket strategies use `GET`, `SET` and `PEXPIRE`. Grant these commands for the proxy's counter keys and ensure the account can run scripts before upgrading.
+**Redis permissions.** All strategies use `EVAL`. Fixed windows require `INCR`, `PTTL` and `PEXPIRE`. Bucket strategies require `GET`, `SET` with `PX` and [`TIME`](https://redis.io/docs/latest/commands/time/). Grant `TIME` before upgrading bucket users. A denied Redis command causes the same per-instance fallback as a connection failure. Test the Redis account in staging and check logs for fallback messages.
+
+Replicas calculate refill and drain times from the Redis server clock. Use [script effects replication](https://redis.io/docs/latest/develop/programmability/eval-intro/), the default since Redis 5 and the only mode since Redis 7. A request consumes one script call per active limiter. The script returns the wait along with a rejection, so `Retry-After` uses the same decision. A rejected bucket request leaves its balance and expiry untouched.
 
 ---
 

@@ -557,13 +557,20 @@ func (rl *RateLimiter) redisKey(key string) string {
 }
 
 func (rl *RateLimiter) Allow(key string) bool {
+	allowed, _ := rl.allowWithRetry(key)
+	return allowed
+}
+
+// Return the delay from the same backend and decision that consumed the
+// request. A denied request must not issue a second Redis command.
+func (rl *RateLimiter) allowWithRetry(key string) (bool, time.Duration) {
 	if rl.limit <= 0 {
-		return true
+		return true, 0
 	}
 	if rl.redis != nil {
-		ok, err := rl.allowRedis(rl.redisKey(key))
+		ok, wait, err := rl.allowRedis(rl.redisKey(key))
 		if err == nil {
-			return ok
+			return ok, wait
 		}
 		logger.Error("redis limiter failed, falling back to memory")
 	}
@@ -573,18 +580,19 @@ func (rl *RateLimiter) Allow(key string) bool {
 
 	switch rl.strategy {
 	case "fixed_window":
-		rl.advanceWindow(time.Now())
+		now := time.Now()
+		rl.advanceWindow(now)
 		if rl.requests[key] >= rl.limit {
-			return false
+			return false, max(0, rl.window-now.Sub(rl.resetTime))
 		}
 		rl.requests[key]++
-		return true
+		return true, 0
 	case "token_bucket":
 		b := rl.buckets[key]
 		now := time.Now()
 		if b == nil {
 			rl.buckets[key] = &tokenBucket{tokens: float64(rl.limit - 1), last: now}
-			return true
+			return true, 0
 		}
 		refill := now.Sub(b.last).Seconds() * float64(rl.limit) / rl.window.Seconds()
 		if refill > 0 {
@@ -595,16 +603,16 @@ func (rl *RateLimiter) Allow(key string) bool {
 			b.last = now
 		}
 		if b.tokens < 1 {
-			return false
+			return false, rl.bucketWait(1-b.tokens, 0)
 		}
 		b.tokens--
-		return true
+		return true, 0
 	case "leaky_bucket":
 		l := rl.leaky[key]
 		now := time.Now()
 		if l == nil {
 			rl.leaky[key] = &leakyBucket{level: 1, last: now}
-			return true
+			return true, 0
 		}
 		leaked := now.Sub(l.last).Seconds() * float64(rl.limit) / rl.window.Seconds()
 		level := l.level - leaked
@@ -614,13 +622,13 @@ func (rl *RateLimiter) Allow(key string) bool {
 		if level+1 > float64(rl.limit) {
 			l.level = level
 			l.last = now
-			return false
+			return false, rl.bucketWait(level+1-float64(rl.limit), 0)
 		}
 		l.level = level + 1
 		l.last = now
-		return true
+		return true, 0
 	default:
-		return true
+		return true, 0
 	}
 }
 
@@ -739,143 +747,95 @@ func (rl *RateLimiter) releaseRedis(conn net.Conn, err error) {
 	conn.Close()
 }
 
-// A disconnect between INCR and PEXPIRE used to leave a permanent
-// counter. Expire a new or orphaned key without sliding an active window.
+// Redis scripts return 1 for an accepted request or the negative wait in
+// milliseconds for a rejection. Reuse the same snapshot for Retry-After.
 const redisFixedWindow = `local n = redis.call("INCR", KEYS[1])
-if n == 1 or redis.call("PTTL", KEYS[1]) == -1 then
+if n == 1 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+  return 1
+end
+local ttl = redis.call("PTTL", KEYS[1])
+if ttl == -1 then
+  ttl = tonumber(ARGV[1])
   redis.call("PEXPIRE", KEYS[1], ARGV[1])
 end
-return n`
+if n <= tonumber(ARGV[2]) then return 1 end
+return -math.max(1, ttl)`
 
-func (rl *RateLimiter) allowRedis(key string) (bool, error) {
+// Use Redis time for both kinds of bucket. The stored amount is available
+// tokens or the current leaky-bucket level. Keep the v1 timestamp in Unix
+// nanoseconds but do the arithmetic in exact whole microseconds. Denied
+// requests and read-only checks leave the state and expiry untouched.
+const redisBucket = `local limit = tonumber(ARGV[1])
+local window = tonumber(ARGV[2]) / 1000
+local leaky = ARGV[3] == "leaky_bucket"
+local ttl = tonumber(ARGV[4])
+local take = ARGV[5] == "take"
+if window <= 0 then return 1 end
+local clock = redis.call("TIME")
+local now = tonumber(clock[1]) * 1000000 + tonumber(clock[2])
+local tokens = limit
+local elapsed = 0
+local state = redis.call("GET", KEYS[1])
+if state then
+  local amount, stamp = string.match(state, "^([^ ]+) ([^ ]+)$")
+  amount, stamp = tonumber(amount), tonumber(stamp)
+  if not (amount and amount >= 0 and amount <= limit and stamp and stamp > 0 and stamp < 9223372036854775807) then
+    return redis.error_reply("invalid Redis bucket")
+  end
+  tokens = leaky and (limit - amount) or amount
+  elapsed = math.max(0, now - math.floor(stamp / 1000 + 0.5))
+end
+local wait = (1 - tokens) * window / limit - elapsed
+if wait > 0 then return -math.ceil(wait / 1000) end
+if take then
+  tokens = math.max(0, math.min(limit, tokens + elapsed * limit / window) - 1)
+  local amount = leaky and (limit - tokens) or tokens
+  local nextState = string.format("%.17g %.0f000", amount, now)
+  redis.call("SET", KEYS[1], nextState, "PX", ttl)
+end
+return 1`
+
+func redisDecision(conn net.Conn, args ...string) (bool, time.Duration, error) {
+	reply, err := redisCmdString(conn, args...)
+	if err != nil {
+		return false, 0, err
+	}
+	code, err := strconv.ParseInt(reply, 10, 64)
+	if err != nil || code == 0 || code > 1 || code < -(math.MaxInt64/int64(time.Millisecond)+1) {
+		return false, 0, errors.New("invalid Redis rate decision")
+	}
+	if code == 1 {
+		return true, 0, nil
+	}
+	return false, redisDelay(-code), nil
+}
+
+func redisDelay(ms int64) time.Duration {
+	if ms > math.MaxInt64/int64(time.Millisecond) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(max(0, ms)) * time.Millisecond
+}
+
+func (rl *RateLimiter) allowRedis(key string) (bool, time.Duration, error) {
 	conn, err := rl.redisConn()
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	var allowed bool
-	switch rl.strategy {
-	case "token_bucket":
-		allowed, err = rl.allowRedisTokenBucket(conn, key)
-	case "leaky_bucket":
-		allowed, err = rl.allowRedisLeakyBucket(conn, key)
-	default:
-		var n int
-		n, err = redisCmdInt(conn, "EVAL", redisFixedWindow, "1", key, redisWindowMillis(rl.window))
-		allowed = n <= rl.limit
+	var wait time.Duration
+	if rl.strategy == "token_bucket" || rl.strategy == "leaky_bucket" {
+		allowed, wait, err = rl.checkRedisBucket(conn, key, "take")
+	} else {
+		allowed, wait, err = redisDecision(conn, "EVAL", redisFixedWindow, "1", key, redisWindowMillis(rl.window), strconv.Itoa(rl.limit))
 	}
 	rl.releaseRedis(conn, err)
-	return err == nil && allowed, err
+	return allowed, wait, err
 }
 
-func (rl *RateLimiter) allowRedisTokenBucket(conn net.Conn, key string) (bool, error) {
-	const script = `local key = KEYS[1]
-local limit = tonumber(ARGV[1])
-local windowSeconds = tonumber(ARGV[2])
-local now = tonumber(ARGV[3])
-local ttl = tonumber(ARGV[4])
-local val = redis.call("GET", key)
-local tokens = limit
-local last = now
-local updatedLast = now
-if val then
-  local currentTokens, currentLast = string.match(val, "([^ ]+) ([^ ]+)")
-  if currentTokens and currentLast then
-    tokens = tonumber(currentTokens) or limit
-    last = tonumber(currentLast) or now
-    updatedLast = last
-  end
-end
-if windowSeconds > 0 then
-  local refill = ((now - last) / 1000000000.0) * limit / windowSeconds
-  if refill > 0 then
-    tokens = tokens + refill
-    if tokens > limit then
-      tokens = limit
-    end
-    last = now
-    updatedLast = now
-  end
-end
-local allowed = 0
-if tokens >= 1 then
-  tokens = tokens - 1
-  allowed = 1
-  updatedLast = now
-end
-redis.call("SET", key, tostring(tokens) .. " " .. tostring(updatedLast))
-if ttl <= 0 then
-  redis.call("EXPIRE", key, 0)
-else
-  redis.call("PEXPIRE", key, ttl)
-end
-return allowed`
-	n, err := redisCmdInt(
-		conn,
-		"EVAL",
-		script,
-		"1",
-		key,
-		strconv.Itoa(rl.limit),
-		strconv.FormatFloat(rl.window.Seconds(), 'f', -1, 64),
-		strconv.FormatInt(time.Now().UnixNano(), 10),
-		redisWindowMillis(rl.window),
-	)
-	if err != nil {
-		return false, err
-	}
-	return n == 1, nil
-}
-
-func (rl *RateLimiter) allowRedisLeakyBucket(conn net.Conn, key string) (bool, error) {
-	const script = `local key = KEYS[1]
-local limit = tonumber(ARGV[1])
-local windowSeconds = tonumber(ARGV[2])
-local now = tonumber(ARGV[3])
-local ttl = tonumber(ARGV[4])
-local val = redis.call("GET", key)
-local level = 0
-local last = now
-if val then
-  local currentLevel, currentLast = string.match(val, "([^ ]+) ([^ ]+)")
-  if currentLevel and currentLast then
-    level = tonumber(currentLevel) or 0
-    last = tonumber(currentLast) or now
-  end
-end
-if windowSeconds > 0 then
-  local leaked = ((now - last) / 1000000000.0) * limit / windowSeconds
-  level = level - leaked
-  if level < 0 then
-    level = 0
-  end
-end
-local allowed = 0
-if level + 1 <= limit then
-  level = level + 1
-  allowed = 1
-end
-redis.call("SET", key, tostring(level) .. " " .. tostring(now))
-if ttl <= 0 then
-  redis.call("EXPIRE", key, 0)
-else
-  redis.call("PEXPIRE", key, ttl)
-end
-return allowed`
-	n, err := redisCmdInt(
-		conn,
-		"EVAL",
-		script,
-		"1",
-		key,
-		strconv.Itoa(rl.limit),
-		strconv.FormatFloat(rl.window.Seconds(), 'f', -1, 64),
-		strconv.FormatInt(time.Now().UnixNano(), 10),
-		redisWindowMillis(rl.window),
-	)
-	if err != nil {
-		return false, err
-	}
-	return n == 1, nil
+func (rl *RateLimiter) checkRedisBucket(conn net.Conn, key, action string) (bool, time.Duration, error) {
+	return redisDecision(conn, "EVAL", redisBucket, "1", key, strconv.Itoa(rl.limit), strconv.FormatInt(int64(rl.window), 10), rl.strategy, redisWindowMillis(rl.window), action)
 }
 
 func (rl *RateLimiter) retryAfterRedis(key string) (time.Duration, error) {
@@ -884,32 +844,16 @@ func (rl *RateLimiter) retryAfterRedis(key string) (time.Duration, error) {
 		return 0, err
 	}
 	if rl.strategy == "token_bucket" || rl.strategy == "leaky_bucket" {
-		// PTTL is time to eviction, not time to the next available request.
-		state, err := redisCmdString(conn, "GET", key)
+		_, wait, err := rl.checkRedisBucket(conn, key, "peek")
 		rl.releaseRedis(conn, err)
-		if err != nil || state == "" {
-			return 0, err
-		}
-		amount, stamp, _ := strings.Cut(state, " ")
-		n, err := strconv.ParseFloat(amount, 64)
-		last, stampErr := strconv.ParseFloat(stamp, 64)
-		if err != nil || stampErr != nil || math.IsNaN(n) || math.IsNaN(last) || n < 0 || n > float64(rl.limit) || last <= 0 || last >= math.MaxInt64 {
-			return 0, errors.New("invalid Redis bucket")
-		}
-		needed := 1 - n
-		if rl.strategy == "leaky_bucket" {
-			needed = n + 1 - float64(rl.limit)
-		}
-		elapsed := max(0, time.Since(time.Unix(0, int64(last))))
-		return rl.bucketWait(needed, elapsed), nil
+		return wait, err
 	}
 	ttlMS, err := redisCmdInt(conn, "PTTL", key)
 	rl.releaseRedis(conn, err)
-	return time.Duration(max(0, ttlMS)) * time.Millisecond, err
+	return redisDelay(int64(ttlMS)), err
 }
 
-// Rate-limit replies are small integers, simple strings or a pair of bucket
-// numbers. Bound both the reply line and bulk payload before allocation.
+// Bound rate-limit reply lines and bulk payloads before allocation.
 func redisReply(conn net.Conn, bulk bool, args ...string) (string, error) {
 	// Encode one RESP frame without formatting each argument through an
 	// interface. Allocate per request so AUTH values never enter a buffer pool.
@@ -1263,11 +1207,11 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		limiterKey = integrationRateLimitKey(integ.Name, rateKey)
 	}
 
-	if !integ.inLimiter.Allow(limiterKey) {
+	if ok, d := integ.inLimiter.allowWithRetry(limiterKey); !ok {
 		logger.Warn("caller exceeded rate limit", "caller", rateKey, "integration", integ.Name)
 		metrics.IncRateLimit(integ.Name)
 		metrics.IncInternalResponse(integ.Name, http.StatusTooManyRequests, internalReasonCallerRateLimited)
-		if d := integ.inLimiter.RetryAfter(limiterKey); d > 0 {
+		if d > 0 {
 			secs := int(math.Ceil(d.Seconds()))
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 		}
@@ -1277,11 +1221,11 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Too Many Requests: caller %s exceeded rate limit", rateKey), http.StatusTooManyRequests)
 		return
 	}
-	if !integ.outLimiter.Allow(integ.Name) {
+	if ok, d := integ.outLimiter.allowWithRetry(integ.Name); !ok {
 		logger.Warn("integration exceeded rate limit", "integration", integ.Name)
 		metrics.IncRateLimit(integ.Name)
 		metrics.IncInternalResponse(integ.Name, http.StatusTooManyRequests, internalReasonIntegrationRateLimited)
-		if d := integ.outLimiter.RetryAfter(integ.Name); d > 0 {
+		if d > 0 {
 			secs := int(math.Ceil(d.Seconds()))
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 		}

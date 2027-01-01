@@ -209,19 +209,13 @@ func TestProxyHandlerPrefersHeader(t *testing.T) {
 	if err := AddIntegration(&headerInt); err != nil {
 		t.Fatalf("failed to add header integration: %v", err)
 	}
-	t.Cleanup(func() {
-		headerInt.inLimiter.Stop()
-		headerInt.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(headerInt.Name) })
 
 	hostInt := Integration{Name: "host", Destination: srvHost.URL, InRateLimit: 1, OutRateLimit: 1}
 	if err := AddIntegration(&hostInt); err != nil {
 		t.Fatalf("failed to add host integration: %v", err)
 	}
-	t.Cleanup(func() {
-		hostInt.inLimiter.Stop()
-		hostInt.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(hostInt.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://host/example", nil)
 	req.Host = "host"
@@ -255,10 +249,7 @@ func TestProxyHandlerUsesHost(t *testing.T) {
 	if err := AddIntegration(&hostInt); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() {
-		hostInt.inLimiter.Stop()
-		hostInt.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(hostInt.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://hostonly/test", nil)
 	req.Host = "hostonly"
@@ -285,11 +276,7 @@ func TestProxyHandlerLatencyMetricsForProxiedRequest(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() {
-		integ.inLimiter.Stop()
-		integ.outLimiter.Stop()
-		DeleteIntegration(integ.Name)
-	})
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://latency-ok/test", nil)
 	req.Host = "latency-ok"
@@ -339,11 +326,7 @@ func TestProxyHandlerPreProxyIncludesMetricsRequestHooks(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() {
-		integ.inLimiter.Stop()
-		integ.outLimiter.Stop()
-		DeleteIntegration(integ.Name)
-	})
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://hook-latency/test", nil)
 	req.Host = "hook-latency"
@@ -395,11 +378,7 @@ func TestProxyHandlerMetricsBodyReadPreservesUpstreamBody(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() {
-		integ.inLimiter.Stop()
-		integ.outLimiter.Stop()
-		DeleteIntegration(integ.Name)
-	})
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req := httptest.NewRequest(http.MethodPost, "http://body-metrics/submit?foo=bar", strings.NewReader("payload"))
 	req.Host = "body-metrics"
@@ -441,10 +420,7 @@ func TestProxyHandlerHostCaseInsensitive(t *testing.T) {
 	if err := AddIntegration(&hostInt); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() {
-		hostInt.inLimiter.Stop()
-		hostInt.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(hostInt.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://CASEHOST/test", nil)
 	req.Host = "CASEHOST"
@@ -483,19 +459,13 @@ func TestProxyHandlerDisableXAtInt(t *testing.T) {
 	if err := AddIntegration(&headerInt); err != nil {
 		t.Fatalf("failed to add header integration: %v", err)
 	}
-	t.Cleanup(func() {
-		headerInt.inLimiter.Stop()
-		headerInt.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(headerInt.Name) })
 
 	hostInt := Integration{Name: "dis-host", Destination: srvHost.URL, InRateLimit: 1, OutRateLimit: 1}
 	if err := AddIntegration(&hostInt); err != nil {
 		t.Fatalf("failed to add host integration: %v", err)
 	}
-	t.Cleanup(func() {
-		hostInt.inLimiter.Stop()
-		hostInt.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(hostInt.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://dis-host/example", nil)
 	req.Host = "dis-host"
@@ -526,10 +496,7 @@ func TestProxyHandlerDenylistBlocks(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() {
-		integ.inLimiter.Stop()
-		integ.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	if err := SetDenylist("deny", []DenylistCaller{{
 		ID: "*",
@@ -583,19 +550,13 @@ func TestProxyHandlerXAtIntHostAllowed(t *testing.T) {
 	if err := AddIntegration(&headerInt); err != nil {
 		t.Fatalf("failed to add header integration: %v", err)
 	}
-	t.Cleanup(func() {
-		headerInt.inLimiter.Stop()
-		headerInt.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(headerInt.Name) })
 
 	hostInt := Integration{Name: "allowedhost", Destination: srvHost.URL, InRateLimit: 1, OutRateLimit: 1}
 	if err := AddIntegration(&hostInt); err != nil {
 		t.Fatalf("failed to add host integration: %v", err)
 	}
-	t.Cleanup(func() {
-		hostInt.inLimiter.Stop()
-		hostInt.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(hostInt.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://allowedhost/test", nil)
 	req.Host = "allowedhost"
@@ -634,19 +595,13 @@ func TestProxyHandlerXAtIntHostMismatch(t *testing.T) {
 	if err := AddIntegration(&headerInt); err != nil {
 		t.Fatalf("failed to add header integration: %v", err)
 	}
-	t.Cleanup(func() {
-		headerInt.inLimiter.Stop()
-		headerInt.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(headerInt.Name) })
 
 	hostInt := Integration{Name: "otherhost", Destination: srvHost.URL, InRateLimit: 1, OutRateLimit: 1}
 	if err := AddIntegration(&hostInt); err != nil {
 		t.Fatalf("failed to add host integration: %v", err)
 	}
-	t.Cleanup(func() {
-		hostInt.inLimiter.Stop()
-		hostInt.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(hostInt.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://otherhost/test", nil)
 	req.Host = "otherhost"
@@ -673,10 +628,7 @@ func TestProxyHandlerRateLimiterUsesIP(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() {
-		integ.inLimiter.Stop()
-		integ.outLimiter.Stop()
-	})
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req1 := httptest.NewRequest(http.MethodGet, "http://rl-ip/", nil)
 	req1.Host = "rl-ip"
@@ -720,7 +672,7 @@ func TestProxyHandlerRateLimiterNoPort(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req1 := httptest.NewRequest(http.MethodGet, "http://rl-np/", nil)
 	req1.Host = "rl-np"
@@ -751,7 +703,7 @@ func TestProxyHandlerRetryAfterOutLimit(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req1 := httptest.NewRequest(http.MethodGet, "http://rl-out/", nil)
 	req1.Host = "rl-out"
@@ -793,7 +745,7 @@ func TestProxyHandlerRetryAfterMinimumInLimit(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req1 := httptest.NewRequest(http.MethodGet, "http://rl-min-in/", nil)
 	req1.Host = "rl-min-in"
@@ -830,7 +782,7 @@ func TestProxyHandlerRetryAfterMinimumOutLimit(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req1 := httptest.NewRequest(http.MethodGet, "http://rl-min-out/", nil)
 	req1.Host = "rl-min-out"
@@ -899,7 +851,7 @@ func TestProxyHandlerAuthFailure(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://authfail/", nil)
 	req.Host = "authfail"
@@ -1002,7 +954,7 @@ func TestProxyHandlerBadGateway(t *testing.T) {
 	integrations.Lock()
 	integrations.m["badgw"].proxy = nil
 	integrations.Unlock()
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://badgw/", nil)
 	req.Host = "badgw"
@@ -1038,7 +990,7 @@ func TestProxyHandlerRewritesHost(t *testing.T) {
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("failed to add integration: %v", err)
 	}
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://hostrewrite/", nil)
 	req.Host = "hostrewrite"
@@ -2302,5 +2254,38 @@ func TestPresetCapabilityRoutes(t *testing.T) {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+func TestProxyRedisRetrySingleRoundTrip(t *testing.T) {
+	for _, strategy := range []string{"fixed_window", "token_bucket", "leaky_bucket"} {
+		for _, side := range []string{"in", "out"} {
+			t.Run(strategy+"/"+side, func(t *testing.T) {
+				i := &Integration{Name: "redis-retry", Destination: "https://example.org"}
+				if err := AddIntegration(i); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { DeleteIntegration(i.Name) })
+				limiter := testRedisLimiter(t, 1, 5*time.Second, strategy, "127.0.0.1:1", "", time.Second)
+				wire := &decisionWire{reply: ":-1501\r\n"}
+				limiter.conns <- wire
+				if side == "in" {
+					i.inLimiter.Stop()
+					i.inLimiter = limiter
+				} else {
+					i.outLimiter.Stop()
+					i.outLimiter = limiter
+				}
+				i.proxy.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+					t.Fatal("request escaped limiter")
+					return nil, nil
+				})
+				w := httptest.NewRecorder()
+				proxyHandler(w, httptest.NewRequest("GET", "http://"+i.Name+"/", nil))
+				if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "2" || wire.commands != 1 {
+					t.Fatalf("status=%d, retry=%q, redis commands=%d", w.Code, w.Header().Get("Retry-After"), wire.commands)
+				}
+			})
+		}
 	}
 }
