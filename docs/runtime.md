@@ -21,7 +21,7 @@ Restart the process to change the listener certificate, key or client CA bundle.
 
 ## Hot reload
 
-Each reload validates the configuration and both policies before publishing any changes. If a file cannot be read or validated, startup fails. A running server keeps its last successful configuration, policies, rate limits and secret cache. Replace related files together before signalling the server.
+Each reload validates the configuration and both policies before publishing any changes. Successful reloads keep [rate limits](rate-limiting.md) for unchanged budgets. If a file cannot be read or validated, startup fails. A running server keeps its last successful configuration, policies, rate limits and secret cache. Replace related files together before signalling the server.
 
 - An implicit `allowlist.yaml` or `denylist.yaml` may be absent until it is first loaded. Explicit file paths and URLs are required even on first startup. Use `-allowlist=` or `-denylist=` to disable local discovery.
 - Each file must contain one YAML document of at most 16 MiB. Blank files, null entries and additional documents fail validation. To clear a policy use `[]`. To clear all routes use `integrations: []`.

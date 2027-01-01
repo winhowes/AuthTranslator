@@ -1434,3 +1434,64 @@ func TestReloadRequiresClientCAForIncomingMTLS(t *testing.T) {
 		t.Fatalf("expected a client CA error, got %v", err)
 	}
 }
+
+func TestReloadPreservesRateWindows(t *testing.T) {
+	preserveReloadPaths(t)
+	dir := t.TempDir()
+	*configFile = dir + "/config"
+	*allowlistFile = writeEmptyDenylist(t)
+	*denylistFile = writeEmptyDenylist(t)
+	defer DeleteIntegration("quota")
+	load := func(in int, strategy, window string) *Integration {
+		t.Helper()
+		cfg := fmt.Sprintf(`{"integrations":[{"name":"quota","destination":"https://example.org","in_rate_limit":%d,"out_rate_limit":1,"rate_limit_strategy":%q,"rate_limit_window":%q}]}`, in, strategy, window)
+		if err := os.WriteFile(*configFile, []byte(cfg), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := reload(); err != nil {
+			t.Fatal(err)
+		}
+		return configForRequest("quota").integration
+	}
+	for _, strategy := range []string{"fixed_window", "token_bucket", "leaky_bucket"} {
+		t.Run(strategy, func(t *testing.T) {
+			first := load(1, strategy, "1m")
+			if !first.inLimiter.Allow("client") || !first.outLimiter.Allow("quota") {
+				t.Fatal("first request denied")
+			}
+			next := load(1, strategy, "60s")
+			if next == first || next.inLimiter.Allow("client") || next.outLimiter.Allow("quota") {
+				t.Fatal("reload reset active window")
+			}
+			if !next.inLimiter.Allow("another") || first.inLimiter.Allow("another") {
+				t.Fatal("in-flight and new requests must share counters")
+			}
+			if next.inLimiter.RetryAfter("client") <= 0 || next.outLimiter.RetryAfter("quota") <= 0 {
+				t.Fatal("lost retry interval")
+			}
+			changed := load(2, strategy, "60s")
+			if !changed.inLimiter.Allow("client") || !changed.inLimiter.Allow("client") || changed.inLimiter.Allow("client") || changed.outLimiter.Allow("quota") {
+				t.Fatal("only the changed limit should reset")
+			}
+			select {
+			case <-next.inLimiter.done:
+			default:
+				t.Fatal("superseded limiter not stopped")
+			}
+			select {
+			case <-next.outLimiter.done:
+				t.Fatal("active limiter stopped")
+			default:
+			}
+			longer := load(2, strategy, "2m")
+			if !longer.inLimiter.Allow("client") || !longer.outLimiter.Allow("quota") {
+				t.Fatal("changed window ignored")
+			}
+			select {
+			case <-next.outLimiter.done:
+			default:
+				t.Fatal("old window stayed active")
+			}
+		})
+	}
+}

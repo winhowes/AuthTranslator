@@ -1309,3 +1309,56 @@ func TestOutgoingFieldValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateIntegrationSharesInFlightRateLimits(t *testing.T) {
+	const name = "shared-window"
+	const limit = 19
+	fresh := func() *Integration {
+		return &Integration{Name: name, Destination: "https://example.org", InRateLimit: limit, OutRateLimit: limit}
+	}
+	initial := fresh()
+	if err := AddIntegration(initial); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(name) })
+	const requests = 96
+	start := make(chan struct{})
+	results := make(chan [2]bool, requests)
+	for idx := range requests {
+		go func() {
+			<-start
+			captured := initial
+			if idx%2 == 0 {
+				captured, _ = GetIntegration(name)
+			}
+			results <- [2]bool{captured.inLimiter.Allow("caller"), captured.outLimiter.Allow(name)}
+		}()
+	}
+	close(start)
+	for range 12 {
+		if err := UpdateIntegration(fresh()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var accepted [2]int
+	for range requests {
+		for index, allowed := range <-results {
+			if allowed {
+				accepted[index]++
+			}
+		}
+	}
+	current, _ := GetIntegration(name)
+	if accepted != [2]int{limit, limit} || current.inLimiter.Allow("caller") || current.outLimiter.Allow(name) {
+		t.Fatalf("shared windows admitted %v requests, expected %d each", accepted, limit)
+	}
+	// A stopped limiter must never be revived by an update.
+	current.inLimiter.Stop()
+	replacement := fresh()
+	if err := UpdateIntegration(replacement); err != nil {
+		t.Fatal(err)
+	}
+	if !replacement.inLimiter.Allow("caller") || replacement.outLimiter.Allow(name) {
+		t.Fatal("reused a stopped limiter or lost the live limiter")
+	}
+}

@@ -31,7 +31,9 @@ integrations:
 - `token_bucket` allows a burst up to the limit and refills at a constant rate.
 - `leaky_bucket` adds one unit per accepted request and drains at a constant rate. Requests that would exceed capacity are rejected immediately.
 
-Idle buckets are removed after a full window of inactivity during periodic cleanup. For either bucket strategy, `Retry-After` reflects the next available request.
+A successful reload preserves each active budget when the integration name, strategy, limit and window are unchanged. An inbound limit change leaves the outbound budget intact, and vice versa. In-flight requests share these counters with the new configuration. A changed strategy or window uses separate counters.
+
+Idle buckets are removed after a full window of inactivity during periodic cleanup. Short windows use elapsed time for decisions even between cleanup ticks. For either bucket strategy, `Retry-After` reflects the next available request.
 
 ## Choosing a backend
 
@@ -42,6 +44,10 @@ Idle buckets are removed after a full window of inactivity during periodic clean
 
 **Redis address** is configured via the `-redis-addr` flag. This accepts either
 `host:port` or a `redis://`/`rediss://` URL with optional `user:pass@` credentials and a database number such as `rediss://cache.example.com:6379/3`. The default database is 0. Nonzero databases require `SELECT` and a server that supports logical databases. The proxy selects the database once per connection after authentication. The `-redis-timeout` flag bounds dialing, authentication and commands, including on reused connections. The default is five seconds. If Redis fails, the proxy falls back to in-memory limits per instance.
+
+**Redis keys and upgrades.** Use the key pattern `authtranslator:v1:*` for access control. Each key includes the strategy, capacity, window in nanoseconds and the SHA-256 digest of the logical key. Inbound limits use `<integration>:<callerID>` or the peer IP in place of the caller ID. Outbound limits use the integration name alone. Digests keep raw identifiers out of keys. Treat them as stable, potentially identifiable data. Use separate databases for independent installations.
+
+Earlier versions use unprefixed keys. This upgrade begins a fresh window and leaves old keys to expire. Coordinate the rollout when strict shared limits matter. Replicas running different key formats or rate settings use independent budgets. Restoring an earlier configuration can resume an unexpired Redis window for those settings.
 
 **Redis permissions.** All strategies use `EVAL`. Fixed windows also require `INCR`, `PTTL` and `PEXPIRE`. Bucket strategies use `GET`, `SET` and `PEXPIRE`. Grant these commands for the proxy's counter keys and ensure the account can run scripts before upgrading.
 

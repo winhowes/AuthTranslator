@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -441,7 +442,7 @@ func TestRetryAfterRedisPath(t *testing.T) {
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != rl.redisKey("k") {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -623,7 +624,7 @@ func TestRedisSharedWindows(t *testing.T) {
 			if !first.Allow(key) || !second.Allow(key) || first.Allow(key) {
 				t.Fatal("two instances did not share one limit")
 			}
-			if len(s.DB(0).Keys()) != 0 || db.TTL(key) != window {
+			if len(s.DB(0).Keys()) != 0 || db.TTL(first.redisKey(key)) != window {
 				t.Fatal("wrong logical database or key lifetime")
 			}
 			wait := second.RetryAfter(key)
@@ -632,7 +633,7 @@ func TestRedisSharedWindows(t *testing.T) {
 					t.Fatalf("unexpected window wait %v", wait)
 				}
 				s.FastForward(3 * time.Second)
-				if second.Allow(key) || db.TTL(key) != 7*time.Second {
+				if second.Allow(key) || db.TTL(first.redisKey(key)) != 7*time.Second {
 					t.Fatal("a rejection extended the active window")
 				}
 			} else if wait <= 4*time.Second || wait > 5*time.Second {
@@ -648,11 +649,11 @@ func TestRedisSharedWindows(t *testing.T) {
 	// A previous two-command client can leave a counter without an expiry
 	// after a disconnect. Never extend that state indefinitely.
 	const key = "orphan"
-	if err := db.Set(key, "2"); err != nil {
-		t.Fatal(err)
-	}
 	rl := NewRateLimiter(2, window, "fixed_window")
 	t.Cleanup(rl.Stop)
+	if err := db.Set(rl.redisKey(key), "2"); err != nil {
+		t.Fatal(err)
+	}
 	if rl.Allow(key) || rl.RetryAfter(key) != window {
 		t.Fatal("failed to restore missing expiration")
 	}
@@ -688,5 +689,73 @@ func TestRedisConcurrentFixedWindow(t *testing.T) {
 	}
 	if accepted != limit || s.TTL("burst") != time.Second {
 		t.Fatalf("accepted %d requests, TTL %s", accepted, s.TTL("burst"))
+	}
+}
+
+func TestRedisCountersIsolatedByConfiguration(t *testing.T) {
+	s := miniredis.RunT(t)
+	old := *redisAddr
+	*redisAddr = s.Addr()
+	t.Cleanup(func() { *redisAddr = old })
+	const key = "team:service@example.org"
+	if err := s.Set(key, "unrelated value"); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []struct {
+		strategy string
+		limit    int
+		window   time.Duration
+	}{
+		{"fixed_window", 1, time.Hour}, {"token_bucket", 1, time.Hour}, {"leaky_bucket", 1, time.Hour},
+		{"fixed_window", 2, time.Hour}, {"fixed_window", 1, 2 * time.Hour},
+	} {
+		first := NewRateLimiter(cfg.limit, cfg.window, cfg.strategy)
+		second := NewRateLimiter(cfg.limit, cfg.window, cfg.strategy)
+		t.Cleanup(first.Stop)
+		t.Cleanup(second.Stop)
+		for range cfg.limit {
+			if !first.Allow(key) {
+				t.Fatalf("new %v window denied", cfg)
+			}
+		}
+		if second.Allow(key) || second.RetryAfter(key) <= 0 {
+			t.Errorf("lost shared %v limit", cfg)
+		}
+	}
+	if value, err := s.Get(key); err != nil || value != "unrelated value" {
+		t.Fatal("unrelated data overwritten")
+	}
+	for _, k := range s.Keys() {
+		if k != key && (!strings.HasPrefix(k, "authtranslator:v1:") || strings.Contains(k, "team") || strings.Contains(k, "example.org")) {
+			t.Errorf("unexpected key %q", k)
+		}
+	}
+	if len(s.Keys()) != 6 {
+		t.Fatalf("got %d keys for five configurations plus unrelated data", len(s.Keys()))
+	}
+}
+
+func TestVeryShortRateWindows(t *testing.T) {
+	for _, strategy := range []string{"fixed_window", "token_bucket", "leaky_bucket"} {
+		t.Run(strategy, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rl := NewRateLimiter(1, time.Microsecond, strategy)
+				t.Cleanup(rl.Stop)
+				if !rl.Allow("client") || rl.Allow("client") {
+					t.Fatal("wrong initial allowance")
+				}
+				time.Sleep(time.Microsecond)
+				if rl.RetryAfter("client") != 0 || !rl.Allow("client") || rl.Allow("client") {
+					t.Fatal("cleanup frequency limited request resolution")
+				}
+				time.Sleep(20 * time.Millisecond)
+				synctest.Wait()
+				rl.mu.Lock()
+				defer rl.mu.Unlock()
+				if len(rl.requests)+len(rl.buckets)+len(rl.leaky) != 0 {
+					t.Fatal("short-window state retained")
+				}
+			})
+		})
 	}
 }
