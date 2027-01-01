@@ -4,7 +4,7 @@ The [Slack example](../examples/config.yaml) accepts a caller credential in `X-A
 
 ## Run locally
 
-Start at the repository root. Choose either Docker or Go 1.26.12 or later. The following commands bind only to loopback and leave the Slack token empty.
+Start at the repository root. Choose either Docker or Go 1.26.12 or later. The Go command prefers 1.27.5 and can [download it automatically](https://go.dev/doc/toolchain). Set `GOTOOLCHAIN=local` to use an installed, supported version offline. The following commands bind only to loopback and leave the Slack token empty.
 
 ### Docker
 

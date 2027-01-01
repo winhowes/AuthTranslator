@@ -143,7 +143,7 @@ make ci         # check full coverage in the normal build and the example plugin
 make docker     # build container
 ```
 
-* Requires **Go 1.26.12+**.
+* The minimum is **Go 1.26.12**. The [toolchain directive](https://go.dev/doc/toolchain) in `go.mod` selects Go 1.27.5 for CI and release builds.
 * `make vet` checks the default build and example plugins. `make lint` runs [golangci-lint v2](https://golangci-lint.run/docs/welcome/install/local/) when installed.
 
 ---

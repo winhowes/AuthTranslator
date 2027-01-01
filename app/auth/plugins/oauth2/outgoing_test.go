@@ -664,6 +664,7 @@ func TestOAuth2TokenEndpointErrors(t *testing.T) {
 	}{
 		{name: "bad status", status: http.StatusBadRequest, body: "bad token", want: "credential request failed"},
 		{name: "malformed json", status: http.StatusOK, body: "{broken", want: "invalid OAuth endpoint response"},
+		{name: "mismatched closing delimiter", status: http.StatusOK, body: "{]", want: "invalid OAuth endpoint response"},
 		{name: "empty token", status: http.StatusOK, body: `{"expires_in":3600}`, want: "empty access token"},
 	}
 

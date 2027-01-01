@@ -357,6 +357,9 @@ func TestEnvoyXFCCJSONCoverageEdges(t *testing.T) {
 	if uri, ok := extractURIFromJSONObject(json.RawMessage(`{"URI":"spiffe://ok/a"`)); ok || uri != "" {
 		t.Fatalf("expected unterminated JSON object to fail: uri=%q ok=%v", uri, ok)
 	}
+	if uri, ok := extractURIFromJSONObject(json.RawMessage(`{]`)); ok || uri != "" {
+		t.Fatalf("expected mismatched closing delimiter to fail: uri=%q ok=%v", uri, ok)
+	}
 	if uri, ok := extractURIFromJSONObject(json.RawMessage(`{"URI":}`)); ok || uri != "" {
 		t.Fatalf("expected invalid JSON URI value to fail: uri=%q ok=%v", uri, ok)
 	}
