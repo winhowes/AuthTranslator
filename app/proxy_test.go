@@ -1665,3 +1665,36 @@ func TestProxyRoutingBoundaries(t *testing.T) {
 		t.Errorf("unexpected upstream calls %d", calls.Load())
 	}
 }
+
+func TestUpstreamErrorsStayPrivate(t *testing.T) {
+	name := "upstream-errors"
+	i := &Integration{Name: name, Destination: "https://example.org"}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(name) })
+	var output strings.Builder
+	old := logger
+	logger = slog.New(slog.NewTextHandler(&output, nil))
+	t.Cleanup(func() { logger = old })
+	for _, code := range []int{200, 401, 502} {
+		i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if code == 502 {
+				return nil, fmt.Errorf("failed signed URL /sensitive-path?token=sensitive-value")
+			}
+			header := make(http.Header)
+			header.Set("X-AT-Error-Reason", "sensitive-value")
+			header.Set("X-AT-Upstream-Error", "false")
+			return &http.Response{StatusCode: code, Header: header, Body: http.NoBody, Request: r}, nil
+		})
+		w := httptest.NewRecorder()
+		proxyHandler(w, httptest.NewRequest("GET", "http://"+name+"/", nil))
+		if w.Code != code || strings.Contains(w.Body.String()+fmt.Sprint(w.Header())+output.String(), "sensitive-") {
+			t.Fatalf("leaked details or got unexpected status %d", w.Code)
+		}
+		expected := map[int]string{200: "", 401: "true", 502: "false"}
+		if w.Header().Get("X-AT-Upstream-Error") != expected[code] {
+			t.Error("wrong error origin")
+		}
+	}
+}

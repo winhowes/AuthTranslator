@@ -27,6 +27,8 @@ import (
 
 var parseURL = url.Parse
 
+var errWebSocketResponse = errors.New("invalid WebSocket response")
+
 // ReverseProxy otherwise allocates a fresh 32 KiB copy buffer per response.
 const proxyBufferSize = 32 << 10
 
@@ -215,11 +217,28 @@ func prepareIntegration(i *Integration) error {
 	// proxyHandler resolves the destination exactly once, before signing.
 	// Rewrite runs after net/http has removed hop-by-hop and forwarding headers.
 	i.proxy = &httputil.ReverseProxy{Rewrite: rewriteProxyRequest, BufferPool: responseBuffers}
+	i.proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		// Transport errors can include signed URLs, tokens and internal hosts.
+		reason, metric := "upstream request failed", "upstream_request_failed"
+		if errors.Is(err, errWebSocketResponse) {
+			reason, metric = "invalid websocket response", "invalid_websocket_response"
+		}
+		logger.Warn(reason, "integration", i.Name)
+		metrics.IncInternalResponse(i.Name, http.StatusBadGateway, metric)
+		w.Header().Set("X-AT-Upstream-Error", "false")
+		w.Header().Set("X-AT-Error-Reason", reason)
+		http.Error(w, "Bad Gateway: "+reason, http.StatusBadGateway)
+	}
 	i.proxy.ModifyResponse = func(resp *http.Response) error {
 		start := time.Now()
 		if t, ok := metrics.UpstreamRoundtripStart(resp.Request.Context()); ok {
 			metrics.RecordUpstreamRoundtripDuration(i.Name, time.Since(t))
 		}
+		if resp.StatusCode == http.StatusSwitchingProtocols && !validWebSocketResponse(resp) {
+			return errWebSocketResponse
+		}
+		resp.Header.Del("X-AT-Error-Reason")
+		resp.Header.Del("X-AT-Upstream-Error")
 		if resp.StatusCode == http.StatusUnauthorized {
 			for _, cfg := range i.OutgoingAuth {
 				if p, ok := authplugins.GetOutgoing(cfg.Type).(authplugins.CredentialInvalidator); ok {
