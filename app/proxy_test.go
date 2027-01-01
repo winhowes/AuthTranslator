@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,8 +121,6 @@ func (*delayedMetricsPlugin) OnRequest(_ string, r *http.Request) {
 func (*delayedMetricsPlugin) OnResponse(string, string, *http.Request, *http.Response) {}
 
 func (*delayedMetricsPlugin) WriteProm(http.ResponseWriter) {}
-
-var delayedMetricsPluginOnce sync.Once
 
 type bodyReadingMetricsPlugin struct {
 	matchHost string
@@ -315,9 +312,7 @@ func TestProxyHandlerLatencyMetricsForProxiedRequest(t *testing.T) {
 }
 
 func TestProxyHandlerPreProxyIncludesMetricsRequestHooks(t *testing.T) {
-	delayedMetricsPluginOnce.Do(func() {
-		metrics.Register(&delayedMetricsPlugin{})
-	})
+	t.Cleanup(metrics.Register(&delayedMetricsPlugin{}))
 
 	denylists.Lock()
 	denylists.m = make(map[string]map[string][]CallRule)
@@ -369,7 +364,7 @@ func TestProxyHandlerMetricsBodyReadPreservesUpstreamBody(t *testing.T) {
 	denylists.Unlock()
 
 	plugin := &bodyReadingMetricsPlugin{matchHost: "body-metrics"}
-	metrics.Register(plugin)
+	t.Cleanup(metrics.Register(plugin))
 
 	var upstreamBody, upstreamPath, upstreamQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

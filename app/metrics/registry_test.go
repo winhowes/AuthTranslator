@@ -73,3 +73,52 @@ func TestResetClearsPlugins(t *testing.T) {
 		t.Fatal("reset did not call plugin ResetMetrics")
 	}
 }
+
+func TestRemoveOnlyOneRegistration(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	p, other := &testPlugin{}, &testPlugin{}
+	first := Register(p)
+	Register(other)
+	second := Register(p)
+	first()
+	first()
+	OnRequest("one", nil)
+	if p.reqs != 1 || other.reqs != 1 {
+		t.Fatal("removed the wrong registration")
+	}
+	second()
+	OnRequest("two", nil)
+	if p.reqs != 1 || other.reqs != 2 {
+		t.Fatal("unrelated registration did not survive")
+	}
+	Reset()
+	Register(p)
+	second()
+	OnRequest("three", nil)
+	if p.reqs != 2 {
+		t.Fatal("stale cleanup removed a newer registration")
+	}
+}
+
+type removingPlugin struct {
+	testPlugin
+	remove func()
+}
+
+func (p *removingPlugin) OnRequest(string, *http.Request) { p.remove() }
+
+func TestRemoveDuringDispatch(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	p := &removingPlugin{}
+	Register(p)
+	peer := &testPlugin{}
+	p.remove = Register(peer)
+	Register(&testPlugin{})
+	OnRequest("one", nil)
+	OnRequest("two", nil)
+	if peer.reqs != 1 {
+		t.Errorf("in-flight snapshot changed, got %d calls", peer.reqs)
+	}
+}

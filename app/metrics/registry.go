@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"net/http"
+	"slices"
 	"sync"
 )
 
@@ -15,9 +16,11 @@ type Plugin interface {
 // resetter optionally clears a plugin's internal metrics state.
 type resetter interface{ ResetMetrics() }
 
+type registration struct{ Plugin }
+
 var (
 	mu      sync.RWMutex
-	plugins []Plugin
+	plugins []*registration
 )
 
 // Reset removes all registered plugins. Primarily used in tests.
@@ -29,7 +32,7 @@ func Reset() {
 
 	// Allow plugins to clear their own state if they implement ResetMetrics.
 	for _, p := range ps {
-		if r, ok := p.(resetter); ok {
+		if r, ok := p.Plugin.(resetter); ok {
 			r.ResetMetrics()
 		}
 	}
@@ -46,13 +49,22 @@ func Reset() {
 	responseProcessingDurations.Reset()
 }
 
-// Register adds a metrics plugin.
-func Register(p Plugin) {
+// Register adds a plugin and returns an idempotent function that removes
+// just this registration. In-flight callbacks retain their original snapshot.
+func Register(p Plugin) func() {
+	entry := &registration{p}
 	mu.Lock()
 	// Publish a new slice so hot-path readers can take a snapshot without
 	// allocating or holding the lock while invoking third-party plugins.
-	plugins = append(plugins[:len(plugins):len(plugins)], p)
+	plugins = append(plugins[:len(plugins):len(plugins)], entry)
 	mu.Unlock()
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if i := slices.Index(plugins, entry); i >= 0 {
+			plugins = slices.Delete(slices.Clone(plugins), i, i+1)
+		}
+	}
 }
 
 // OnRequest triggers all registered plugins for a new request.

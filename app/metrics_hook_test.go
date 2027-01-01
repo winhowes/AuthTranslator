@@ -27,10 +27,8 @@ func (h *hookPlugin) OnResponse(integ, caller string, r *http.Request, resp *htt
 func (*hookPlugin) WriteProm(http.ResponseWriter) {}
 
 func TestMetricsHooks(t *testing.T) {
-	metrics.Reset()
-	t.Cleanup(metrics.Reset)
 	hp := &hookPlugin{}
-	metrics.Register(hp)
+	t.Cleanup(metrics.Register(hp))
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
@@ -71,10 +69,8 @@ func (h *streamingHook) OnResponse(_ string, _ string, _ *http.Request, resp *ht
 }
 
 func TestMetricsHookPreservesStreaming(t *testing.T) {
-	metrics.Reset()
-	t.Cleanup(metrics.Reset)
 	h := &streamingHook{inspected: make(chan bool, 1)}
-	metrics.Register(h)
+	t.Cleanup(metrics.Register(h))
 
 	release := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })

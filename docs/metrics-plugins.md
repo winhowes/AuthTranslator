@@ -35,7 +35,7 @@ apply per-service logic.
 
 1. Create `app/metrics/plugins/<name>`.
 2. Implement the interface above.
-3. Register it in `init()` with `metrics.Register(&MyPlugin{})`.
+3. Register it in `init()` with `metrics.Register(&MyPlugin{})`. For a temporary hook, keep the function returned by `Register` and call it to remove that registration. In a test use `t.Cleanup(metrics.Register(plugin))`.
 4. Add a blank import for your package in
    `app/metrics/plugins/plugins.go` (or any other file) so the `init()`
    function runs. Optional plugins can guard the import with a build tag
