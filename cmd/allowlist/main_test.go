@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"fmt"
 	yaml "go.yaml.in/yaml/v4"
@@ -73,6 +74,35 @@ func TestAddEntryNewFile(t *testing.T) {
 	}
 	if !reflect.DeepEqual(entries, want) {
 		t.Fatalf("entries mismatch:\n%#v\nwant\n%#v", entries, want)
+	}
+}
+
+func TestEditPreservesPolicyBodyLiterals(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "allowlist.yaml")
+	const policy = `- integration: orders
+  callers:
+  - id: original
+    rules:
+    - path: /
+      methods:
+        POST:
+          body: {id: 900719925474099300001, price: 1.00000000000000001, at: 2027-01-01, fields: [{123: "01"}, null]}
+`
+	if err := os.WriteFile(path, []byte(policy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := *file
+	*file = path
+	t.Cleanup(func() { *file = old })
+	addEntry([]string{"-integration", "github", "-caller", "another", "-capability", "comment", "-params", "repo=org/repo"})
+	entries, err := readEntries(false)
+	if err != nil || len(entries) != 2 {
+		t.Fatal("failed to reload edited rules", err)
+	}
+	body := entries[0].Callers[0].Rules[0].Methods["POST"].Body
+	out, err := json.Marshal(body)
+	if err != nil || string(out) != `{"at":"2027-01-01","fields":[{"123":"01"},null],"id":900719925474099300001,"price":1.00000000000000001}` {
+		t.Fatalf("an unrelated edit changed the predicate: %s, %v", out, err)
 	}
 }
 

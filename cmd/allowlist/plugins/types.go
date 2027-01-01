@@ -1,5 +1,7 @@
 package plugins
 
+import "github.com/winhowes/AuthTranslator/internal/configfile"
+
 // CallerConfig mirrors the server structure for CLI use.
 type CallerConfig struct {
 	ID           string             `json:"id" yaml:"id"`
@@ -24,9 +26,9 @@ type CallRule struct {
 }
 
 type RequestConstraint struct {
-	Headers map[string][]string    `json:"headers,omitempty" yaml:"headers,omitempty"`
-	Query   map[string][]string    `json:"query,omitempty" yaml:"query,omitempty"`
-	Body    map[string]interface{} `json:"body,omitempty" yaml:"body,omitempty"`
+	Headers map[string][]string `json:"headers,omitempty" yaml:"headers,omitempty"`
+	Query   map[string][]string `json:"query,omitempty" yaml:"query,omitempty"`
+	Body    configfile.Body     `json:"body,omitempty" yaml:"body,omitempty"`
 }
 
 type AllowlistEntry struct {

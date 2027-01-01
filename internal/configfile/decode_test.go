@@ -1,11 +1,15 @@
 package configfile
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	yaml "go.yaml.in/yaml/v4"
 )
 
 func TestDecode(t *testing.T) {
@@ -147,4 +151,105 @@ headers: *same
 	if err := Decode(strings.NewReader(doc), &cfg); err == nil || !strings.Contains(err.Error(), "unexpected null") {
 		t.Fatalf("lost the map context on an alias: %v", err)
 	}
+}
+
+func TestBodyLiteralsRoundTrip(t *testing.T) {
+	type rule struct{ Body Body }
+	const input = `body:
+  count: 900719925474099300001
+  decimal: 1.00000000000000001
+  date: 2027-01-01T09:17:33.00+04:00
+  quoted: "1.00000000000000001"
+  explicit: !!str 2017
+  low: -1e-1024
+  high: 1e1024
+  stringHigh: "1e1024"
+  stringLong: ["1e100000", "1e500", "1e-20"]
+  stringDate: "2027-01-01"
+  hex: 0xFF
+  enabled: true
+  anchor: &empty null
+  aliases: [*empty, {item: *empty}]
+  styles: [+.5, -01.20, 1.e2, 1_2.34_567890123456789]
+  item: &item {123: [null, 0.5, false, {true: "a"}]}
+  copy: *item
+  merged: {<<: *item, extra: null}
+  other: [{x: !!binary eQ==}, {}, [], {"null": null, "": false}]
+`
+	var r, edited rule
+	if err := Decode(strings.NewReader(input), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Body["decimal"] != json.Number("1.00000000000000001") ||
+		r.Body["count"] != json.Number("900719925474099300001") ||
+		r.Body["date"] != "2027-01-01T09:17:33.00+04:00" ||
+		r.Body["quoted"] != "1.00000000000000001" || r.Body["explicit"] != "2017" ||
+		r.Body["low"] != json.Number("-1e-1024") || r.Body["high"] != json.Number("1e1024") ||
+		r.Body["enabled"] != true || r.Body["hex"] != 255 {
+		t.Fatalf("wrong literal types %#v", r.Body)
+	}
+	data, err := json.Marshal(r.Body)
+	if err != nil || !strings.Contains(string(data), `"aliases":[null,{"item":null}]`) ||
+		!strings.Contains(string(data), `"styles":[0.5,-1.20,1e2,12.34567890123456789]`) ||
+		!strings.Contains(string(data), `"decimal":1.00000000000000001`) || !strings.Contains(string(data), `"merged":{"123":[null,0.5,false,{"true":"a"}],"extra":null}`) {
+		t.Fatalf("invalid JSON rendering %s: %v", data, err)
+	}
+	out, err := yaml.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Decode(strings.NewReader(string(out)), &edited); err != nil {
+		t.Fatal(err)
+	}
+	after, err := json.Marshal(edited.Body)
+	if err != nil || !bytes.Equal(data, after) {
+		t.Fatalf("YAML edit changed the request predicate\n%s\n%s\n%s", out, data, after)
+	}
+}
+
+func TestInvalidBodyLiterals(t *testing.T) {
+	for _, invalid := range []string{
+		`[1]`, `{x: .nan}`, `{x: .inf}`, `{x: -.inf}`, `{x: 1e1025}`, `{x: -1e-1025}`,
+		"{x: " + strings.Repeat("1", 257) + "}", `{x: 1e1000000}`,
+		`{x: !!float "."}`, `{x: !!binary "?"}`, `{x: [!!binary "?"]}`, `{x: {y: 1, y: 2}}`,
+		`{x: &cycle [*cycle]}`, `{x: {<<: bad}}`, `{x: [1, {y: .inf}]}`,
+		`{x: {1: a, "1": b}}`, `{null: true}`, `{x: {null: true}}`,
+		`{key: 1, !!binary a2V5: 2}`, `{x: &a key, *a: 1, key: 2}`,
+	} {
+		var r struct{ Body Body }
+		if err := Decode(strings.NewReader("body: "+invalid), &r); err == nil {
+			t.Errorf("accepted %s as %#v", invalid, r.Body)
+		}
+	}
+}
+
+func FuzzPolicyNumberRoundTrip(f *testing.F) {
+	for _, value := range []string{"0", "-0", "-0.0", "1.2e+03", "2.3e-1024", "1e1024", "3.1e100000", "2e-50", "900719925474099300001", "1.00000000000000001", strings.Repeat("9", 256)} {
+		f.Add(value)
+	}
+	f.Fuzz(func(t *testing.T, number string) {
+		if len(number) == 0 || len(number) > 300 || number != strings.TrimSpace(number) ||
+			(number[0] != '-' && (number[0] < '0' || number[0] > '9')) || !json.Valid([]byte(number)) {
+			return
+		}
+		type rule struct{ Body Body }
+		var before, after rule
+		err := Decode(strings.NewReader("body: {item: "+number+"}"), &before)
+		if !NumberInRange(number) {
+			if err == nil {
+				t.Fatal("accepted an out-of-range number")
+			}
+			return
+		}
+		if err != nil || before.Body["item"] != json.Number(number) {
+			t.Fatalf("lost %q in YAML: %#v, %v", number, before, err)
+		}
+		out, err := yaml.Marshal(before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Decode(strings.NewReader(string(out)), &after); err != nil || after.Body["item"] != json.Number(number) {
+			t.Fatalf("lost %q after editing: %s, %v", number, out, err)
+		}
+	})
 }

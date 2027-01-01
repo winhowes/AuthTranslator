@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
 // Read each object member before inserting it into a map. Unmarshal into a
@@ -75,23 +77,14 @@ func (d *policyDecoder) value(depth int) (any, bool) {
 		end, err := d.Token()
 		return list, err == nil && end == json.Delim(']')
 	default:
-		if n, ok := t.(json.Number); ok {
-			// Bound the cost of exact decimal comparisons even for a
-			// short number with an extremely large exponent.
-			if len(n) > 256 {
-				return nil, false
-			}
-			if pos := strings.IndexAny(string(n), "eE"); pos != -1 {
-				if exp, err := strconv.ParseInt(string(n)[pos+1:], 10, 16); err != nil || exp < -1024 || exp > 1024 {
-					return nil, false
-				}
-			}
+		if n, ok := t.(json.Number); ok && !configfile.NumberInRange(string(n)) {
+			return nil, false
 		}
 		return t, true
 	}
 }
 
-// Numeric rules are decoded by YAML with their native integer or float type.
+// JSON literals retain their full precision. Generated rules can use Go numbers.
 // Compare the round-trippable decimal representations without reducing both
 // numbers to float64. A quoted numeric identifier remains a string.
 func numericText(v any) (string, bool) {
