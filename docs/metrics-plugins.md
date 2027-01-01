@@ -1,11 +1,13 @@
 # Metrics Plugins
 
-AuthTranslator exposes basic Prometheus metrics out of the box. When you need extra
-counters or histograms, write a small **metrics plugin**. Plugins see every
-request and response but never mutate them. If you need to read the response body,
-use `metrics.GetResponseBody` to copy the bytes and reset `resp.Body` so the proxy
-can still send it upstream. For request bodies, call `authplugins.GetBody(r)` to
-get the bytes while caching and restoring `r.Body`.
+Use metrics plugins to observe proxied requests and responses. Treat both as read-only. A plugin runs in the proxy process and may see credentials. Avoid logging request or response contents, private labels or tokens.
+
+Use `authplugins.GetBody(r)` to inspect a request and `metrics.GetResponseBody(resp)` for an upstream response. The response helper shares one read-only snapshot across hooks and leaves the downstream body available to the client.
+
+* A missing body, a WebSocket upgrade, an unknown length, an event stream or a gRPC stream returns `nil, nil` without reading any bytes.
+* The response inspection limit is 1 MiB. Treat `metrics.ErrResponseTooLarge` as a skipped observation. The proxy can still stream the entire response.
+* A read failure returns an error to the hook. The downstream reader receives the consumed prefix and the read error.
+* Keep the scrape path independent of the request path. Take a snapshot under the lock and release it before writing to a client.
 
 ---
 
@@ -33,11 +35,11 @@ apply per-service logic.
 
 1. Create `app/metrics/plugins/<name>`.
 2. Implement the interface above.
-3. Register it in `init()` with `metrics.Register(&MyPlugin{})`.
+3. Register it in `init()` with `metrics.Register(&MyPlugin{})`. For a temporary hook, keep the function returned by `Register` and call it to remove that registration. In a test use `t.Cleanup(metrics.Register(plugin))`.
 4. Add a blank import for your package in
    `app/metrics/plugins/plugins.go` (or any other file) so the `init()`
    function runs. Optional plugins can guard the import with a build tag
-   like the example plugin does.
+   to keep it out of normal builds.
 5. Build or run the proxy – registered plugins load automatically.
 
 A minimal reference implementation lives in
@@ -47,73 +49,8 @@ A minimal reference implementation lives in
 
 ## Example – counting OpenAI tokens
 
-The OpenAI API responds with a JSON body containing a `usage.total_tokens` field.
-The plugin below keeps a simple in-memory total per caller ID passed in from the
-proxy:
+The [example plugin](../app/metrics/plugins/example/plugin.go) reads `usage.total_tokens` from complete JSON responses. It keeps up to 256 caller labels in memory, plus one aggregate for additional or unusually long identities. It skips malformed, negative and zero counts. It takes a snapshot before writing metrics.
 
-```go
-//go:build example
+The example is a separate package. Run `go test -tags example ./app/metrics/plugins/example` to exercise it. To include it in a custom build, import the package as described above and build with `-tags example`. Review caller label privacy before using it in a shared environment.
 
-package example
-
-import (
-    "encoding/json"
-    "fmt"
-    "net/http"
-    "sync"
-
-    "github.com/winhowes/AuthTranslator/app/metrics"
-)
-
-type tokenCounter struct {
-    mu     sync.Mutex
-    totals map[string]uint64
-}
-
-func (t *tokenCounter) OnRequest(string, *http.Request) {}
-
-func (t *tokenCounter) OnResponse(integ, caller string, r *http.Request, resp *http.Response) {
-    if integ != "openai" {
-        return
-    }
-    data, err := metrics.GetResponseBody(resp)
-    if err != nil {
-        return
-    }
-    var body struct {
-        Usage struct {
-            TotalTokens int `json:"total_tokens"`
-        } `json:"usage"`
-    }
-    if err := json.Unmarshal(data, &body); err != nil {
-        return
-    }
-    t.mu.Lock()
-    if t.totals == nil {
-        t.totals = make(map[string]uint64)
-    }
-    t.totals[caller] += uint64(body.Usage.TotalTokens)
-    t.mu.Unlock()
-}
-
-func (t *tokenCounter) WriteProm(w http.ResponseWriter) {
-    t.mu.Lock()
-    defer t.mu.Unlock()
-    if len(t.totals) == 0 {
-        return
-    }
-    fmt.Fprintln(w, "# TYPE authtranslator_tokens_total counter")
-    for caller, total := range t.totals {
-        fmt.Fprintf(w, "authtranslator_tokens_total{caller=%q} %d\n", caller, total)
-    }
-}
-
-func init() { metrics.Register(&tokenCounter{}) }
-```
-Use the `totals` map to expose custom Prometheus counters or logs as needed.
-`metrics.WriteProm` automatically iterates over all registered plugins and calls
-their `WriteProm` method, so anything printed here will appear in the
-`/_at_internal/metrics` endpoint. The plugin itself is responsible for storing
-any counters; they live in memory and reset on restart.
-`metrics.Reset()` will also call `ResetMetrics()` on any registered plugin
-that implements the method so tests can start from a clean slate.
+`metrics.WriteProm` includes the output of registered hooks in `/_at_internal/metrics`. Counters live in memory and reset on restart. Tests can call `metrics.Reset()` to unregister plugins and invoke their optional `ResetMetrics()` methods.

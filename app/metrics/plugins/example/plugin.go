@@ -5,11 +5,17 @@ package example
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"net/http"
 	"sync"
 
 	"github.com/winhowes/AuthTranslator/app/metrics"
 )
+
+// Keep a bounded number of caller labels. A blank label aggregates
+// unusually long identities and new callers above the limit.
+const maxCallers = 256
 
 type tokenCounter struct {
 	mu     sync.Mutex
@@ -28,28 +34,34 @@ func (t *tokenCounter) OnResponse(integ, caller string, r *http.Request, resp *h
 	}
 	var body struct {
 		Usage struct {
-			TotalTokens int `json:"total_tokens"`
+			TotalTokens uint64 `json:"total_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.Unmarshal(data, &body); err != nil {
+	if err := json.Unmarshal(data, &body); err != nil || body.Usage.TotalTokens == 0 {
 		return
 	}
 	t.mu.Lock()
 	if t.totals == nil {
 		t.totals = make(map[string]uint64)
 	}
-	t.totals[caller] += uint64(body.Usage.TotalTokens)
+	if _, known := t.totals[caller]; !known && (len(t.totals) >= maxCallers || len(caller) > 256) {
+		caller = ""
+	}
+	if value := body.Usage.TotalTokens; value <= math.MaxUint64-t.totals[caller] {
+		t.totals[caller] += value
+	}
 	t.mu.Unlock()
 }
 
 func (t *tokenCounter) WriteProm(w http.ResponseWriter) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if len(t.totals) == 0 {
+	totals := maps.Clone(t.totals)
+	t.mu.Unlock()
+	if len(totals) == 0 {
 		return
 	}
 	fmt.Fprintln(w, "# TYPE authtranslator_tokens_total counter")
-	for caller, total := range t.totals {
+	for caller, total := range totals {
 		fmt.Fprintf(w, "authtranslator_tokens_total{caller=%q} %d\n", caller, total)
 	}
 }
