@@ -99,8 +99,8 @@ Every field you specify must match. You may omit unrelated fields from the rule.
 | ------------ | -------------- |
 | Path | The whole pattern must match. `*` matches one segment and `**` matches zero or more. |
 | Method | Case-insensitive. Each method has its own constraints. |
-| Query, headers and form fields | For each named field, the request must contain exactly the specified values, including repeated occurrences, in any order. An empty list checks only presence. Header names are case-insensitive. `Host` refers to the inbound authority, including any port. |
-| JSON object | Each configured member must match recursively. Arrays use unordered subset matching. Duplicate object member names are rejected, including inside arrays. Numbers compare by decimal value and quoted IDs remain strings. |
+| Query, headers and form fields | For each named field, the request must contain exactly the specified values, including repeated occurrences, in any order. An explicit empty list (`[]`) checks only presence. Null lists or null entries are invalid, including for fields named `body` or `params`. Header names are case-insensitive. `Host` refers to the inbound authority, including any port. |
+| JSON object | Each configured member must match recursively. Use `body: {key: null}` to require a JSON null value. The `body` block itself must be an object. Arrays use unordered subset matching. Duplicate object member names are rejected, including inside arrays. Numbers compare by decimal value and quoted IDs remain strings. |
 
 For example, `query: {scope: [read]}` permits `?scope=read&limit=2` and rejects `?scope=read&scope=write`. To permit two alternatives, write separate rules. A malformed query fails a query constraint.
 

@@ -11,6 +11,8 @@ import (
 func TestDecode(t *testing.T) {
 	type config struct {
 		Params map[string]any
+		Body   map[string]any
+		Query  map[string][]string
 		List   []string
 		More   []string
 	}
@@ -20,6 +22,13 @@ func TestDecode(t *testing.T) {
 	}{
 		{"list: [valid]", true},
 		{"params: null", true},
+		{"body: {item: null}", true},
+		{"body: null", false},
+		{"query: {body: [], params: [value]}", true},
+		{"query: {body: [null]}", false},
+		{"!!binary cXVlcnk=: {body: [null]}", false},
+		{"{params: {source: &q query}, *q: {params: [null]}}", false},
+		{"{params: {source: &q query}, *q: {body: [ok]}}", true},
 		{"params: {alias: &shared [a]}\nlist: *shared\nmore: *shared", true},
 		{"params: {alias: &shared [null]}\nlist: *shared", false},
 		{"list: [null]", false},
@@ -119,5 +128,23 @@ func BenchmarkDecodePolicy(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestAliasRetainsFieldContext(t *testing.T) {
+	type config struct {
+		Params  map[string]any
+		Plugin  struct{ Params map[string]any }
+		Headers map[string][]string
+	}
+	// The first reference is a valid parameterless plugin. Reusing the
+	// same anchor as a header map requires a fresh structural check.
+	var cfg config
+	const doc = `params: {source: &same {params: null}}
+plugin: *same
+headers: *same
+`
+	if err := Decode(strings.NewReader(doc), &cfg); err == nil || !strings.Contains(err.Error(), "unexpected null") {
+		t.Fatalf("lost the map context on an alias: %v", err)
 	}
 }

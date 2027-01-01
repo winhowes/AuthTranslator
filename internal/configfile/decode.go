@@ -42,7 +42,7 @@ func Decode(f io.Reader, dest any) error {
 	if err := yaml.Load(data, &doc, yaml.WithV3Defaults()); err != nil {
 		return documentError("expected one complete YAML document", err)
 	}
-	if err := validateStructure(&doc, make(map[*yaml.Node]bool)); err != nil {
+	if err := validateStructure(&doc, false, make(map[structureVisit]bool)); err != nil {
 		return err
 	}
 
@@ -52,14 +52,48 @@ func Decode(f io.Reader, dest any) error {
 	return nil
 }
 
-// Plugin parameters and body constraints are application data. They can
-// deliberately contain nulls. Configuration structure must be explicit.
-func validateStructure(node *yaml.Node, checked map[*yaml.Node]bool) error {
+// In a methods, query or headers map, keys are arbitrary names. A header
+// called "params" is still a list of strings, even when inherited via YAML
+// merge. The same anchor can be referenced in either context.
+type structureVisit struct {
+	node      *yaml.Node
+	namedKeys bool
+}
+
+func fieldName(key *yaml.Node) string {
+	if key.Alias != nil {
+		key = key.Alias
+	}
+	if key.ShortTag() == "!!binary" {
+		// YAML decodes binary scalars before matching them to Go fields.
+		// Invalid encodings fail during the strict load below.
+		var decoded string
+		_ = key.Load(&decoded, yaml.WithV3Defaults())
+		return decoded
+	}
+	return key.Value
+}
+
+func validateStructure(node *yaml.Node, namedKeys bool, checked map[structureVisit]bool) error {
 	for i, child := range node.Content {
+		// A merge (including a sequence of maps) retains its context.
+		nested := namedKeys
 		if node.Kind == yaml.MappingNode && i%2 == 1 {
-			switch node.Content[i-1].Value {
-			case "params", "body":
-				continue
+			key := node.Content[i-1]
+			nested = namedKeys && key.ShortTag() == "!!merge"
+			if !namedKeys {
+				switch fieldName(key) {
+				case "methods", "query", "headers":
+					nested = true
+				case "params":
+					// A parameterless plugin may explicitly specify null.
+					continue
+				case "body":
+					// A body predicate is an object. Its values may be null.
+					if child.ShortTag() != "!!null" {
+						continue
+					}
+				}
 			}
 		}
 		if child.ShortTag() == "!!null" {
@@ -69,12 +103,13 @@ func validateStructure(node *yaml.Node, checked map[*yaml.Node]bool) error {
 		// once when referenced from a structural field, even for cycles.
 		if child.Alias != nil {
 			child = child.Alias
-			if checked[child] {
+			visit := structureVisit{child, nested}
+			if checked[visit] {
 				continue
 			}
-			checked[child] = true
+			checked[visit] = true
 		}
-		if err := validateStructure(child, checked); err != nil {
+		if err := validateStructure(child, nested, checked); err != nil {
 			return err
 		}
 	}
