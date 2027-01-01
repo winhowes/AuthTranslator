@@ -175,3 +175,61 @@ func TestRefreshFallbackStopsAtExpiry(t *testing.T) {
 		}
 	})
 }
+
+func TestDetachedRefreshFailure(t *testing.T) {
+	var cache Cache
+	// A caller with an active request still sees the redacted provider
+	// failure and can distinguish a timeout from other failures.
+	_, err := cache.Get(t.Context(), func() (string, time.Time, error) {
+		return "", time.Time{}, DetachedError{Err: context.DeadlineExceeded}
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || err.Error() != context.DeadlineExceeded.Error() {
+		t.Fatal("lost the provider timeout", err)
+	}
+}
+
+func TestProviderTimeoutIsShared(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var c Cache
+		const n = 32
+		results := make(chan error, n)
+		calls := 0
+		for range n {
+			go func() {
+				_, err := c.Get(t.Context(), func() (string, time.Time, error) {
+					calls++
+					time.Sleep(time.Second)
+					return "", time.Time{}, context.DeadlineExceeded
+				})
+				results <- err
+			}()
+		}
+		start := time.Now()
+		for range n {
+			if err := <-results; err != context.DeadlineExceeded {
+				t.Fatal(err)
+			}
+		}
+		if calls != 1 || time.Since(start) != time.Second {
+			t.Fatalf("%d concurrent requests made %d calls over %s", n, calls, time.Since(start))
+		}
+		got, err := c.Get(t.Context(), func() (string, time.Time, error) { return "recovered", time.Now().Add(time.Hour), nil })
+		if err != nil || got != "recovered" {
+			t.Fatal("subsequent request could not retry", err)
+		}
+	})
+}
+
+func TestCanceledLeaderPublishesOnlyToLiveWaiters(t *testing.T) {
+	var c Cache
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	token, err := c.Get(ctx, func() (string, time.Time, error) { cancel(); return "new", time.Now().Add(time.Hour), nil })
+	if err != context.Canceled || token != "" {
+		t.Fatal("canceled leader received credentials")
+	}
+	token, err = c.Get(t.Context(), func() (string, time.Time, error) { t.Fatal("refetched a usable token"); return "", time.Time{}, nil })
+	if err != nil || token != "new" {
+		t.Fatal("fresh token unavailable to live callers", err)
+	}
+}

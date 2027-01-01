@@ -88,8 +88,17 @@ func (s *slowProvider) Load(ctx context.Context, id string) (string, error) {
 	if s.calls == 1 {
 		select {
 		case <-ctx.Done():
+			if id == "hidden-cancel" {
+				return "", errors.New("provider returned a generic error")
+			}
+			if id == "late-success" {
+				return "fresh", nil
+			}
 			return "", ctx.Err()
 		case <-s.release:
+			if id == "provider-timeout" {
+				return "", context.DeadlineExceeded
+			}
 			if id == "failure" {
 				return "", errors.New("provider failed")
 			}
@@ -111,7 +120,7 @@ func loadAsync(ctx context.Context, ref string) <-chan loadResult {
 }
 
 func TestSecretSharedLoads(t *testing.T) {
-	for _, scenario := range []string{"success", "failure", "cancel", "reload"} {
+	for _, scenario := range []string{"success", "failure", "cancel", "reload", "hidden-cancel", "provider-timeout", "late-success"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				secrets.ClearCache()
@@ -138,7 +147,15 @@ func TestSecretSharedLoads(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch scenario {
-				case "cancel":
+				case "late-success":
+					cancel()
+					if r := <-a; r.err != context.Canceled || r.value != "" {
+						t.Error("canceled request received the resolved credential")
+					}
+					if r := <-b; r.err != nil || r.value != "fresh" || p.calls != 1 {
+						t.Error("live waiter lost a resolved credential")
+					}
+				case "cancel", "hidden-cancel":
 					cancel()
 					if (<-a).err != context.Canceled || (<-b).value != "second" {
 						t.Fatal("leader cancellation poisoned another request")
@@ -155,7 +172,7 @@ func TestSecretSharedLoads(t *testing.T) {
 					if value, err := secrets.LoadSecret(t.Context(), ref); err != nil || value != "second" || p.calls != 2 {
 						t.Fatal("stale value published after clear", err)
 					}
-				case "failure":
+				case "failure", "provider-timeout":
 					close(p.release)
 					if (<-a).err == nil || (<-b).err == nil || p.calls != 1 {
 						t.Fatal("error was not shared")

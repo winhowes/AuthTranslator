@@ -234,8 +234,8 @@ func (o *OAuth2) AddAuth(ctx context.Context, r *http.Request, params any) error
 			return err
 		}
 	}
-	// A single-use refresh may have finished for other callers after this
-	// request was canceled. Never attach a token to a canceled request.
+	// Cancellation can race the final handoff, including on an uncached
+	// exchange. Never attach a token to a canceled request.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -296,7 +296,27 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 		}
 	}
 	now := time.Now()
-	fields, err := cfg.post(ctx, cfg.TokenURL, form)
+	req, err := cfg.newRequest(ctx, cfg.TokenURL, form)
+	if err != nil {
+		return issuedToken{}, err
+	}
+	if cfg.GrantType != "refresh_token" {
+		return requestToken(req, cfg, now)
+	}
+	// A single-use grant can be consumed as soon as the POST arrives.
+	// Keep queueing and secret resolution cancelable, then give the
+	// exchange its own deadline and share its outcome with all waiters.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerTimeout)
+	defer cancel()
+	token, err := requestToken(req.WithContext(ctx), cfg, now)
+	if err != nil {
+		return token, credentials.DetachedError{Err: err}
+	}
+	return token, nil
+}
+
+func requestToken(req *http.Request, cfg *oauth2Params, now time.Time) (issuedToken, error) {
+	fields, err := post(req)
 	if err != nil {
 		return issuedToken{}, err
 	}

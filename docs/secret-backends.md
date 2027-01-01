@@ -120,7 +120,7 @@ Network lookups honor request cancellation, reject redirects, and omit response 
 | Behaviour  | Details                                                                                |
 | ---------- | -------------------------------------------------------------------------------------- |
 | Startup | Request credentials load on first use. Outbound mTLS reads the certificate and key when building the transport. |
-| Concurrent requests | One fetch per reference runs at a time. Each waiter can cancel independently. Errors are retried on the next request. |
+| Concurrent requests | One fetch per reference runs at a time. A provider failure or timeout is shared by the waiting requests. The next request can retry. Each waiter can cancel independently. If the initiating request cancels a fetch, a live waiter can take over. |
 | Hot reload | Successful reloads clear the request cache. An older fetch cannot overwrite a newer value. Replacement mTLS transports load fresh pairs without altering active connections. |
 | TTL | `-secret-refresh` controls expiry. With `0`, entries stay cached until a successful reload. |
 
