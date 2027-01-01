@@ -1505,7 +1505,7 @@ func TestDelegatedOAuthExample(t *testing.T) {
 			if password != "exchange" || r.PostForm.Get("audience") != "orders-api" || r.PostForm.Get("scope") != "orders.read" || r.PostForm.Get("grant_type") != "urn:ietf:params:oauth:grant-type:token-exchange" {
 				t.Error("wrong exchange parameters")
 			}
-			fmt.Fprintf(w, `{"access_token":"exchanged-%s","expires_in":3600}`, r.PostForm.Get("subject_token"))
+			fmt.Fprintf(w, `{"access_token":"exchanged-%s","expires_in":3600,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`, r.PostForm.Get("subject_token"))
 		default:
 			t.Errorf("unexpected provider URL %s", r.URL.Path)
 		}

@@ -79,6 +79,9 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 		return false
 	}
 	token, err := cfg.parser.Parse(raw, func(token *jose.Token) (any, error) {
+		if !authplugins.ValidNumericDates(token.Claims.(jose.MapClaims)) {
+			return nil, errors.New("invalid JWT date")
+		}
 		if _, critical := token.Header["crit"]; critical {
 			return nil, errors.New("unsupported critical JWT headers")
 		}

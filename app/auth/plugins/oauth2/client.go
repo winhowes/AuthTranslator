@@ -1,23 +1,28 @@
 package oauth2
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
+const providerTimeout = 5 * time.Second
+
 // HTTPClient can be replaced by tests or an embedding application with a
 // client that trusts its private CA. Endpoint redirects are always disabled.
-var HTTPClient = &http.Client{Timeout: 5 * time.Second}
+var HTTPClient = &http.Client{Timeout: providerTimeout}
 
 type assertionConfig struct {
 	jwt.SigningOptions
@@ -104,7 +109,7 @@ func (c *clientParams) SecretRefs() []string {
 }
 
 // Never include credentials, endpoint URLs or response bodies in returned
-// errors. The proxy logs plugin errors and providers may echo inputs.
+// errors. Providers may echo inputs in their responses.
 func credential(ctx context.Context, ref, field string) (string, error) {
 	value, err := secrets.LoadSecret(ctx, ref)
 	if err != nil || value == "" {
@@ -113,12 +118,12 @@ func credential(ctx context.Context, ref, field string) (string, error) {
 	return value, nil
 }
 
-func (c *clientParams) post(ctx context.Context, endpoint string, form url.Values, result any) error {
+func (c *clientParams) post(ctx context.Context, endpoint string, form url.Values) (map[string]any, error) {
 	var secret string
 	if c.signer != nil {
 		assertion, err := c.signer.Sign(ctx, "")
 		if err != nil {
-			return errors.New("cannot sign OAuth client assertion")
+			return nil, errors.New("cannot sign OAuth client assertion")
 		}
 		form.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
 		form.Set("client_assertion", assertion)
@@ -126,7 +131,7 @@ func (c *clientParams) post(ctx context.Context, endpoint string, form url.Value
 		var err error
 		secret, err = credential(ctx, c.ClientSecret, "client_secret")
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if c.ClientAuth != "basic" && c.ClientID != "" {
@@ -135,9 +140,21 @@ func (c *clientParams) post(ctx context.Context, endpoint string, form url.Value
 	if c.ClientAuth == "body" && secret != "" {
 		form.Set("client_secret", secret)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if form.Get("grant_type") == "refresh_token" {
+		// The issuer can retire the old refresh token as soon as the POST
+		// arrives. Complete this exchange, even if the initiating caller
+		// goes away, so later requests can use the replacement. Waiting for
+		// the rotation gate and resolving credentials stay cancelable.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), providerTimeout)
+		defer cancel()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return errors.New("cannot build OAuth request")
+		return nil, errors.New("cannot build OAuth request")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -147,10 +164,42 @@ func (c *clientParams) post(ctx context.Context, endpoint string, form url.Value
 	}
 	body, _, err := credentials.Request(HTTPClient, req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if json.Unmarshal(body, result) != nil {
-		return errors.New("invalid OAuth endpoint response")
+	return oauthObject(body)
+}
+
+// OAuth responses use case-sensitive parameter names. Decode each member
+// once and reject duplicate parameters before interpreting any credentials
+// or authorization decisions. Never include provider data in errors.
+func oauthObject(body []byte) (map[string]any, error) {
+	invalid := errors.New("invalid OAuth endpoint response")
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	if first, err := d.Token(); err != nil || first != json.Delim('{') || !utf8.Valid(body) {
+		return nil, invalid
 	}
-	return nil
+	fields := make(map[string]any)
+	for d.More() {
+		token, err := d.Token()
+		name, ok := token.(string)
+		if err != nil || !ok {
+			return nil, invalid
+		}
+		if _, exists := fields[name]; exists {
+			return nil, invalid
+		}
+		var value any
+		if err := d.Decode(&value); err != nil {
+			return nil, invalid
+		}
+		fields[name] = value
+	}
+	if end, err := d.Token(); err != nil || end != json.Delim('}') {
+		return nil, invalid
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, invalid
+	}
+	return fields, nil
 }

@@ -10,6 +10,7 @@ import (
 
 	jose "github.com/golang-jwt/jwt/v5"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 )
 
 // Introspection validates an incoming OAuth access token with its issuer.
@@ -81,15 +82,18 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 		return false
 	}
 	token, ok := authplugins.Credential(r, p.Header, p.Prefix)
-	if !ok {
+	if !ok || !credentials.ValidToken(token) {
 		return false
 	}
 	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}}
-	var claims jose.MapClaims
-	if err := p.post(ctx, p.IntrospectionURL, form, &claims); err != nil || claims["active"] != true || claims["error"] != nil {
+	claims, err := p.post(ctx, p.IntrospectionURL, form)
+	if _, failed := claims["error"]; err != nil || claims["active"] != true || failed {
 		return false
 	}
-	if err := p.validator.Validate(claims); err != nil {
+	if !authplugins.ValidNumericDates(claims) {
+		return false
+	}
+	if err := p.validator.Validate(jose.MapClaims(claims)); err != nil {
 		return false
 	}
 	if kind, exists := claims["token_type"]; exists {
