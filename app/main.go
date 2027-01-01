@@ -115,6 +115,7 @@ var showVersion = flag.Bool("version", false, "print version and exit")
 var watch = flag.Bool("watch", false, "watch config, allowlist, and denylist files for changes")
 var metricsUser = flag.String("metrics-user", "", "username for metrics endpoint")
 var metricsPass = flag.String("metrics-pass", "", "password for metrics endpoint")
+var metricsPassRef = flag.String("metrics-pass-ref", "", "secret reference for the metrics password")
 var enableMetrics = flag.Bool("enable-metrics", true, "expose /metrics endpoint")
 var enableHTTP3 = flag.Bool("enable-http3", false, "serve HTTP/3 in addition to HTTP/1 and HTTP/2")
 var logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -1473,6 +1474,49 @@ func closeHTTP3Server(s closer) {
 	}
 }
 
+// Both transports serve only this application's routes. Package-level
+// registrations on http.DefaultServeMux must have no effect on the listener.
+func serveRequest(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	if path != "/_at_internal" && !strings.HasPrefix(path, "/_at_internal/") {
+		proxyHandler(w, r)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	var handler http.HandlerFunc
+	switch {
+	case path == "/_at_internal/healthz":
+		handler = healthzHandler
+	case path == "/_at_internal/metrics" && *enableMetrics:
+		handler = metricsHandler
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	handler(w, r)
+}
+
+func metricsPassword(user, password, ref string) (string, error) {
+	hasPassword := password != "" || ref != ""
+	if (user != "") != hasPassword || (password != "" && ref != "") || strings.ContainsRune(user, ':') {
+		return "", errors.New("use -metrics-user without a colon and exactly one of -metrics-pass or -metrics-pass-ref")
+	}
+	if ref == "" {
+		return password, nil
+	}
+	value, err := secrets.LoadFresh(context.Background(), ref)
+	if err != nil || value == "" {
+		return "", errors.New("cannot load metrics password")
+	}
+	return value, nil
+}
+
 func newHTTPServer(addr string) *http.Server {
 	header, idle := *readHeaderTimeout, *idleTimeout
 	if *readTimeout > 0 {
@@ -1480,6 +1524,7 @@ func newHTTPServer(addr string) *http.Server {
 		idle = min(idle, *readTimeout)
 	}
 	return &http.Server{
+		Handler:           http.HandlerFunc(serveRequest),
 		ReadHeaderTimeout: header, IdleTimeout: idle,
 		Addr:         addr,
 		ReadTimeout:  *readTimeout,
@@ -1499,10 +1544,6 @@ func main() {
 	}
 	applyRemoteFetchTimeout()
 
-	if (*metricsUser != "" && *metricsPass == "") || (*metricsUser == "" && *metricsPass != "") {
-		log.Fatal("both -metrics-user and -metrics-pass must be provided")
-	}
-
 	authplugins.MaxBodySize = *maxBodySizeFlag
 	secrets.CacheTTL = *secretRefresh
 
@@ -1520,6 +1561,12 @@ func main() {
 	logger = slog.New(handler)
 	authplugins.SetLogger(logger)
 
+	password, err := metricsPassword(*metricsUser, *metricsPass, *metricsPassRef)
+	if err != nil {
+		log.Fatal(err)
+	}
+	*metricsPass = password
+
 	tlsConfig, err := listenerTLS(*tlsCert, *tlsKey, *clientCA)
 	if err != nil {
 		log.Fatal(err)
@@ -1535,13 +1582,6 @@ func main() {
 		log.Fatal(err)
 	}
 
-	http.HandleFunc("/_at_internal/healthz", healthzHandler)
-	if *enableMetrics {
-		http.HandleFunc("/_at_internal/metrics", metricsHandler)
-	}
-
-	http.HandleFunc("/", proxyHandler)
-
 	srv := newHTTPServer(*addr)
 	srv.TLSConfig = tlsConfig.Clone()
 	var h3srv *http3.Server
@@ -1555,7 +1595,7 @@ func main() {
 	if *enableHTTP3 && tlsConfig != nil {
 		// ListenAndServeTLS constructs its own configuration, discarding
 		// client verification. Serve the preloaded config and reject early data.
-		h3srv = &http3.Server{Addr: *addr, Handler: http.DefaultServeMux, TLSConfig: tlsConfig,
+		h3srv = &http3.Server{Addr: *addr, Handler: srv.Handler, TLSConfig: tlsConfig,
 			ReadHeaderTimeout: srv.ReadHeaderTimeout, IdleTimeout: srv.IdleTimeout, QUICConfig: &quic.Config{Allow0RTT: false}}
 		go func() {
 			if err := h3srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

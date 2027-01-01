@@ -1632,6 +1632,10 @@ func TestMainHelper(t *testing.T) {
 			break
 		}
 	}
+	// Simulate an imported package registering a process-global endpoint.
+	http.HandleFunc("/library-status", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	})
 	flag.CommandLine.Parse(os.Args[1:])
 	main()
 	os.Exit(0)
@@ -2255,6 +2259,14 @@ func TestMainMTLS(t *testing.T) {
 					defer tr.CloseIdleConnections()
 					client.Transport = tr
 				}
+				res, err := client.Get("https://" + addr + "/library-status")
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				if res.StatusCode != http.StatusNotFound || res.ProtoMajor != major || res.Header.Get("X-AT-Error-Reason") != "integration not found" {
+					t.Fatalf("unexpected global handler response: %s %d", res.Proto, res.StatusCode)
+				}
 				for route, want := range map[string]int{"protected": tc.want, "public": http.StatusNoContent} {
 					req, err := http.NewRequest(http.MethodGet, "https://"+addr+"/ok", nil)
 					if err != nil {
@@ -2356,6 +2368,120 @@ func TestListenerLimits(t *testing.T) {
 		out, err := runMainCmd(flag, "-version").CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "must be positive") {
 			t.Fatalf("invalid %s: %v %s", flag, err, out)
+		}
+	}
+}
+
+func TestInternalRouteIsolation(t *testing.T) {
+	var calls atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	i := &Integration{Name: "internal-check", Destination: backend.URL, InRateLimit: 100, OutRateLimit: 100}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	old, user, pass := *enableMetrics, *metricsUser, *metricsPass
+	t.Cleanup(func() { *enableMetrics, *metricsUser, *metricsPass = old, user, pass })
+	*metricsUser, *metricsPass = "internal", "password"
+	handler := newHTTPServer("").Handler
+	for _, tc := range []struct {
+		method, path string
+		enabled      bool
+		want         int
+	}{
+		{"GET", "/_at_internal/metrics", false, 404},
+		{"GET", "/_at_internal/metrics/", true, 404},
+		{"GET", "/_at_internal%2fmetrics", false, 404},
+		{"GET", "/_at_internal", true, 404},
+		{"GET", "/_at_internal/missing", true, 404},
+		{"GET", "/_at_internal/metrics", true, 401},
+		{"HEAD", "/_at_internal/metrics", true, 401},
+		{"POST", "/_at_internal/healthz", true, 405},
+		{"POST", "/_at_internal/metrics", true, 405},
+		{"HEAD", "/_at_internal/healthz", false, 200},
+		{"GET", "/_at_internal_other", true, 204},
+		{"GET", "/unrelated/../target", true, 400},
+	} {
+		*enableMetrics = tc.enabled
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, "http://gateway"+tc.path, nil)
+		req.Header.Set("X-AT-Int", i.Name)
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s %s enabled=%t: got %d, want %d", tc.method, tc.path, tc.enabled, rec.Code, tc.want)
+		}
+		if tc.want == 405 && rec.Header().Get("Allow") != "GET, HEAD" {
+			t.Error("missing allowed methods")
+		}
+		if tc.want != 204 && tc.want != 400 && rec.Header().Get("Cache-Control") != "no-store" {
+			t.Error("cacheable internal response")
+		}
+	}
+	if calls.Load() != 1 {
+		t.Errorf("unexpected upstream requests: %d", calls.Load())
+	}
+}
+
+func TestMetricsPasswordSource(t *testing.T) {
+	t.Setenv("TEST_METRICS_SECRET", "secret")
+	t.Setenv("TEST_METRICS_EMPTY", "")
+	for _, tc := range []struct {
+		user, pass, ref, want string
+		valid                 bool
+	}{
+		{"", "", "", "", true},
+		{"admin", "secret", "", "secret", true},
+		{"admin", "", "env:TEST_METRICS_SECRET", "secret", true},
+		{"admin", "", "env:TEST_METRICS_EMPTY", "", false},
+		{"admin", "secret", "env:TEST_METRICS_SECRET", "", false},
+		{"admin", "", "private:reference", "", false},
+		{"admin:name", "secret", "", "", false},
+		{"", "", "env:TEST_METRICS_SECRET", "", false},
+	} {
+		got, err := metricsPassword(tc.user, tc.pass, tc.ref)
+		if got != tc.want || (err == nil) != tc.valid || err != nil && strings.Contains(err.Error(), "private") {
+			t.Errorf("unexpected metrics source validation: %v", err)
+		}
+	}
+}
+
+func TestMainMetricsPasswordReference(t *testing.T) {
+	cfg := writeTempFile(t, "integrations: []")
+	defer os.Remove(cfg)
+	addr := freeAddr(t)
+	cmd := runMainCmd("-addr", addr, "-config", cfg, "-metrics-user", "scraper", "-metrics-pass-ref", "env:TEST_SCRAPE_PASSWORD")
+	cmd.Env = append(cmd.Env, "TEST_SCRAPE_PASSWORD=from-env")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitForHTTP(t, cmd, addr)
+	for _, tc := range []struct {
+		path, pass string
+		want       int
+	}{
+		{"/library-status", "", 404},
+		{"/_at_internal/metrics", "", 401},
+		{"/_at_internal/metrics", "wrong", 401},
+		{"/_at_internal/metrics", "from-env", 200},
+	} {
+		req, err := http.NewRequest(http.MethodGet, "http://"+addr+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.pass != "" {
+			req.SetBasicAuth("scraper", tc.pass)
+		}
+		res, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.path, res.StatusCode, tc.want)
 		}
 	}
 }

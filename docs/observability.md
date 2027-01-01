@@ -9,13 +9,23 @@ AuthTranslator surfaces **health probes, Prometheus metrics, and structured logs
 | Path                    | Method | Purpose                                                                                               | Typical probe                         |
 | ----------------------- | ------ | ----------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | `/_at_internal/healthz` | `GET`  | Liveness: returns **200 OK** once the HTTP server is up. No external deps are checked.                | Kubernetes `livenessProbe` every 10 s |
-| `/_at_internal/metrics` | `GET`  | Exposes **Prometheus** text format. Includes Go runtime metrics and AuthTranslator‑specific counters. | Prometheus `scrape_interval` 15 s     |
+| `/_at_internal/metrics` | `GET`  | Exposes **Prometheus** text format. Includes AuthTranslator counters, latency histograms and plugin output. | Prometheus `scrape_interval` 15 s     |
 
 The health endpoint is always available and returns an `X-Last-Reload` header
 showing the most recent configuration reload time. The metrics endpoint is
-exposed by default but can be disabled with `-enable-metrics=false`. Provide
-**both** `-metrics-user` **and** `-metrics-pass` to require HTTP Basic
-credentials – omitting either one causes the service to exit on startup.
+enabled by default. Use `-enable-metrics=false` to disable it. The proxy reserves
+`/_at_internal` and its subpaths on all HTTP versions. Unknown and disabled
+endpoints return `404` locally. Health and metrics accept only `GET` and `HEAD`.
+Only the application's own handlers are served.
+
+For a network-accessible listener, restrict metrics access or turn it off. Use
+TLS and set `-metrics-user` with one password source to require HTTP Basic
+authentication. For example, mount a password as a file and start the proxy with
+`-metrics-user scraper -metrics-pass-ref file:/run/secrets/metrics`.
+An environment reference such as `env:SCRAPE_PASSWORD` also works. The proxy
+loads this reference once at startup. Restart after rotating it. A direct
+`-metrics-pass` value is visible in process arguments. Partial credentials,
+an unreadable or empty reference, or both password flags prevent startup.
 
 Proxy error responses include an `X-AT-Upstream-Error` header. A valid 101 WebSocket upgrade counts as success. `true` means
 the error came from the upstream service. `false` indicates AuthTranslator
