@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/winhowes/AuthTranslator/app/internal/cryptopolicy"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
@@ -37,15 +38,39 @@ func (v BodyHMAC) Verify(ctx context.Context, r *http.Request, preamble string) 
 	if err != nil {
 		return false
 	}
-	for _, ref := range v.Secrets {
+	return VerifyHMAC(ctx, v.Secrets, v.NewHash, got, []byte(preamble), body)
+}
+
+// SignHMAC signs a webhook body using one available secret.
+func SignHMAC(ctx context.Context, refs []string, newHash func() hash.Hash, body []byte) ([]byte, error) {
+	key, err := secrets.LoadRandomSecret(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	mac, err := cryptopolicy.NewHMAC(newHash, key)
+	if err != nil {
+		return nil, err
+	}
+	mac.Write(body)
+	return mac.Sum(nil), nil
+}
+
+// VerifyHMAC checks the exact message parts, in order, against the active
+// secrets. A rejected key must not mask a valid one during rotation.
+func VerifyHMAC(ctx context.Context, refs []string, newHash func() hash.Hash, signature []byte, parts ...[]byte) bool {
+	for _, ref := range refs {
 		key, err := secrets.LoadSecret(ctx, ref)
 		if err != nil {
 			continue
 		}
-		mac := hmac.New(v.NewHash, []byte(key))
-		mac.Write([]byte(preamble))
-		mac.Write(body)
-		if hmac.Equal(mac.Sum(nil), got) {
+		mac, err := cryptopolicy.NewHMAC(newHash, key)
+		if err != nil {
+			continue
+		}
+		for _, part := range parts {
+			mac.Write(part)
+		}
+		if hmac.Equal(mac.Sum(nil), signature) {
 			return true
 		}
 	}

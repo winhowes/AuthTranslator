@@ -20,6 +20,7 @@ Check `X-AT-Upstream-Error`. The proxy sets `true` for an upstream response outs
 | 413 or 415 | Size or encoding of a body required by an outgoing plugin |
 | 426 | WebSocket handshake and version |
 | 429 | Caller and integration limits and `Retry-After` |
+| 501 | Runtime cannot verify the [WebSocket challenge](config-yaml.md#websockets) |
 | 502 | Upstream credential, connectivity or invalid upgrade response |
 
 For a quick configuration check run [`-check`](runtime.md#check-configuration-before-starting). See [troubleshooting](faq.md) for specific error reasons.

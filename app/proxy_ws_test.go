@@ -376,6 +376,42 @@ func TestWebSocketHandshakeGates(t *testing.T) {
 	}
 }
 
+func TestWebSocketUnavailable(t *testing.T) {
+	available := webSocketAvailable
+	webSocketAvailable = false
+	t.Cleanup(func() { webSocketAvailable = available })
+	route := &Integration{Name: "no-websockets", Destination: "http://localhost:1"}
+	if err := AddIntegration(route); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(route.Name) })
+	route.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Upgrade") != "" {
+			t.Fatal("unsupported upgrade reached upstream")
+		}
+		return &http.Response{StatusCode: http.StatusNoContent, Request: r, Header: make(http.Header), Body: http.NoBody}, nil
+	})
+	req := openingRequest()
+	req.Host = route.Name
+	w := httptest.NewRecorder()
+	proxyHandler(w, req)
+	if w.Code != 501 || w.Header().Get(errorReasonHeader) != "websocket handshake unavailable" || w.Header().Get("Upgrade") != "" {
+		t.Fatalf("unsupported handshake: %d %v", w.Code, w.Header())
+	}
+	response := &http.Response{ProtoMajor: 1, ProtoMinor: 1, Request: openingRequest(), Header: make(http.Header)}
+	response.Header.Set("Connection", "Upgrade")
+	response.Header.Set("Upgrade", "websocket")
+	response.Header.Set("Sec-WebSocket-Accept", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+	if validWebSocketResponse(response) {
+		t.Fatal("accepted a response without challenge verification")
+	}
+	w = httptest.NewRecorder()
+	proxyHandler(w, httptest.NewRequest("GET", "http://no-websockets/", nil))
+	if w.Code != 204 {
+		t.Fatalf("ordinary HTTP failed: %d", w.Code)
+	}
+}
+
 func TestWebSocketWildcardDestination(t *testing.T) {
 	i := &Integration{Name: "wild-socket", Destination: "wss://*.example.com:8443/v1"}
 	if err := prepareIntegration(i); err != nil {

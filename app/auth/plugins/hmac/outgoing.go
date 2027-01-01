@@ -2,13 +2,11 @@ package hmacsig
 
 import (
 	"context"
-	"crypto/hmac"
 	"encoding/hex"
 	"fmt"
 	"net/http"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
-	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
 type HMACSignature struct{}
@@ -38,13 +36,11 @@ func (h *HMACSignature) AddAuth(ctx context.Context, r *http.Request, params int
 	if err != nil {
 		return fmt.Errorf("%w: %w", authplugins.ErrInvalidRequest, err)
 	}
-	secret, err := secrets.LoadRandomSecret(ctx, cfg.Secrets)
+	signature, err := authplugins.SignHMAC(ctx, cfg.Secrets, newHash, body)
 	if err != nil {
 		return err
 	}
-	mac := hmac.New(newHash, []byte(secret))
-	mac.Write(body)
-	sig := cfg.Prefix + hex.EncodeToString(mac.Sum(nil))
+	sig := cfg.Prefix + hex.EncodeToString(signature)
 	r.Header.Set(cfg.Header, sig)
 	return nil
 }
