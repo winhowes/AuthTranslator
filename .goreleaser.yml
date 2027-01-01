@@ -28,6 +28,7 @@ archives:
       - README.md
       - conf/config.yaml
       - conf/allowlist.yaml
+      - conf/denylist.yaml
 
 dockers:
   - id: authtranslator_amd64

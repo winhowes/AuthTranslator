@@ -3,6 +3,10 @@ image:
   tag: latest
   pullPolicy: IfNotPresent
 
+# Optional dedicated Secret mounted read-only at /run/authtranslator.
+existingSecret: ""
+# For authenticated Redis, use a key in that Secret instead of redisAddress.
+redisAddressKey: ""
 redisAddress: ""
 redisCA: ""
 secretRefresh: ""
@@ -22,23 +26,20 @@ serviceAccountName: ""
 config: |
   integrations:
     - name: example
-      destination: http://backend.example.com
+      destination: https://backend.example.com
       in_rate_limit: 100
       out_rate_limit: 1000
       rate_limit_window: 1m
       max_idle_conns: 100
       max_idle_conns_per_host: 20
       incoming_auth:
-        - type: token
+        - type: basic
           params:
-            secrets:
-              - env:IN_TOKEN
-            header: X-Auth
+            secrets: [file:/run/authtranslator/in-credentials]
       outgoing_auth:
         - type: token
           params:
-            secrets:
-              - env:OUT_TOKEN
+            secrets: [file:/run/authtranslator/out-token]
             header: X-Auth
 
 allowlist: |

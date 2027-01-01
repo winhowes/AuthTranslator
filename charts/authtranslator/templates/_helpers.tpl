@@ -13,9 +13,9 @@
 
 {{- define "authtranslator.labels" -}}
 helm.sh/chart: {{ include "authtranslator.chart" . }}
-app.kubernetes.io/name: {{ include "authtranslator.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/version: {{ .Chart.AppVersion }}
+app.kubernetes.io/name: {{ include "authtranslator.name" . | quote }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 

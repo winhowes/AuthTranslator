@@ -1,149 +1,81 @@
-# Deploying with Helm
+# AuthTranslator on Kubernetes
 
-This guide walks through installing **AuthTranslator** on Kubernetes using the Helm chart found in **`charts/authtranslator/`**. Helm ≥ 3.9 is assumed. See [charts/authtranslator/README.md](../charts/authtranslator/README.md) for a full list of chart values.
+The [Helm chart](../charts/authtranslator/README.md) creates a single-replica Deployment, a ClusterIP Service and a ConfigMap with all three policy and routing files. The Service listens on port 80 and forwards to the container on 8080. For the release name `gateway` the default Service name is `gateway-authtranslator`.
 
-> **Why Helm?**  Templating secrets, ConfigMaps, and Optional Redis in one place makes day‑2 ops (upgrades, rollbacks) far easier than raw manifests.
+## Check the chart locally
 
----
-
-## 1  Quick install
-
-From the repository root:
+Run from the repository root. [Helm template](https://helm.sh/docs/helm/helm_template/) renders the resources locally without installing them.
 
 ```bash
-helm upgrade --install authtranslator charts/authtranslator \
-  --namespace authtranslator --create-namespace \
-  --set image.tag="$(git rev-parse --short HEAD)"
+helm lint --strict charts/authtranslator
+helm template gateway charts/authtranslator --set existingSecret=proxy-secrets
 ```
 
-This:
+## Configure credentials
 
-* Creates a `Deployment` running **one replica** of AuthTranslator.
-* Mounts your `config.yaml`, `allowlist.yaml`, and `denylist.yaml` via a `ConfigMap`.
-* Exposes port 8080 via a `ClusterIP` Service called `authtranslator`.
+Create a dedicated [Kubernetes Secret](https://kubernetes.io/docs/concepts/configuration/secret/) in the target namespace using your secret management process. Put only the name in the Helm values. The chart mounts the entire Secret read-only at `/run/authtranslator`. Keep secret values out of the ConfigMap, Helm values and command arguments.
 
----
+The sample integration expects two keys.
 
-## 2  Values reference (excerpt)
+| Secret key | Usage |
+| --- | --- |
+| `in-credentials` | The complete HTTP Basic credential `sample:<private-password>`. The username `sample` selects the named allowlist entry. |
+| `out-token` | A separate token for the upstream `X-Auth` header. |
 
-| Key                | Default                           | Description                                                        |
-| ------------------ | --------------------------------- | ------------------------------------------------------------------ |
-| `image.repository` | `ghcr.io/winhowes/authtranslator` | Override to use a private registry.                                |
-| `image.tag`        | `latest`                          | Image tag or digest.                                               |
-| `image.pullPolicy` | `IfNotPresent`                    | Image pull policy.                                                 |
-| `redisAddress`     | `""`                              | Address passed to `-redis-addr` – either `host:port` or a `redis://`/`rediss://` URL. |
-| `redisCA`          | `""`                              | CA file for `-redis-ca`. An empty value uses system roots. |
-| `secretRefresh`    | `""`                              | Value passed to `-secret-refresh`. |
-| `watch`            | `true`                            | Run with `-watch` so projected ConfigMap updates trigger reloads. |
-| `resources`        | *(object)*                        | Pod resource requests/limits. |
-| `imagePullSecrets` | `[]`                              | Names of image pull secrets. |
-| `serviceAccountName` | `""`                            | Pod service account name. |
-| `config`           | *(string)*                        | Raw YAML for `config.yaml`.                                        |
-| `allowlist`        | *(string)*                        | Raw YAML for `allowlist.yaml`.                                     |
-| `denylist`         | *(string)*                        | Raw YAML for `denylist.yaml`.                                      |
+The sample allows `GET /search?q=example` and blocks `q=blocked`. Set the upstream to an HTTPS service that you control before sending real credentials. Without the Secret, health checks can succeed while authenticated requests fail. Secure the client connection and the path from ingress to the proxy before using Basic credentials. The Service itself speaks HTTP.
 
-Full schema lives in [`charts/authtranslator/values.yaml`](../charts/authtranslator/values.yaml).
+## Supply a configuration
 
-### Example `values.yaml`
+For a new integration, use a values file such as the one below. Replace the example hostname and secret references. The named Secret must already exist for the Pod to start.
 
 ```yaml
-image:
-  tag: "1.2.3"
-
-redisAddress: "redis://redis:6379/0"
-
+existingSecret: proxy-secrets
 config: |
   integrations:
-    - name: slack
-      destination: https://slack.com
+    - name: search
+      destination: https://search.example.org
+      incoming_auth:
+        - type: basic
+          params:
+            secrets: [file:/run/authtranslator/in-credentials]
       outgoing_auth:
         - type: token
           params:
-            secrets:
-              - env:SLACK_TOKEN
-            header: Authorization
-            prefix: "Bearer "
-
+            header: X-Auth
+            secrets: [file:/run/authtranslator/out-token]
 allowlist: |
-    - integration: slack
-      callers:
-        - id: demo
-          capabilities:
-            - name: post_as
-
-denylist: |
-  - integration: slack
+  - integration: search
     callers:
-      - id: "*"
+      - id: sample
         rules:
-          - path: /api/chat.postMessage
+          - path: /search
             methods:
-              POST:
-                body:
-                  channel: forbidden-room
-
+              GET:
+                query:
+                  q: ["example"]
+denylist: |
+  []
 ```
 
-Install with:
+Change the integration name in all applicable policies together. For a private CA, add a PEM bundle to the Secret and set `tls_ca: file:/run/authtranslator/service-ca.pem` on the integration. For other credentials, see [JWT signing](auth-plugins.md#outbound-jwt) and [OAuth 2.0](oauth2.md).
+
+Use an image tag published to your registry that includes the configured features. Set `IMAGE_TAG` to that tag and review the rendered resources before installing or upgrading.
 
 ```bash
-helm install authtranslator charts/authtranslator -f values.yaml
+helm template gateway charts/authtranslator -f values.yaml \
+  --set-string image.tag="$IMAGE_TAG"
+
+helm upgrade --install gateway charts/authtranslator \
+  --namespace authtranslator -f values.yaml \
+  --set-string image.tag="$IMAGE_TAG"
 ```
 
----
+## Redis and rotation
 
-## 3  Upgrading the chart
+For authenticated Redis, put the complete `rediss://` URL in a key such as `redis-url` in the same Secret. Set `redisAddressKey: redis-url` and leave `redisAddress` empty. The chart uses `-redis-addr-ref file:/run/authtranslator/redis-url`. Set `redisCA` to a mounted CA path if required. For credential-free Redis on a trusted network, `redisAddress: redis://redis:6379/0` is also supported. See [Redis requirements](rate-limiting.md#connecting-to-redis).
 
-Helm makes rollbacks trivial:
+With `watch: true`, updates to the ConfigMap trigger reloads. Mounted Secret files have a separate lifecycle. Use `secretRefresh` for cached request credentials or send `SIGHUP` after new files are visible. Reload upstream TLS bundles explicitly. Restart to change Redis settings. For details, see [Runtime](runtime.md#hot-reload).
 
-```bash
-helm upgrade authtranslator charts/authtranslator -f values.yaml --set image.tag=1.2.4
+Chart 0.2 changes the default example from an anonymous token check to a Basic credential for `sample`. It requires HTTPS for the sample destination. Existing custom configs can continue using their own [secret backends](secret-backends.md). Move Redis credentials out of `redisAddress` before upgrading.
 
-# If something breaks:
-helm rollback authtranslator 1   # roll back to previous revision
-```
-
----
-
-## 4  Chart structure
-
-```text
-charts/authtranslator/
-  Chart.yaml          # metadata
-  values.yaml         # user-tunable defaults
-  templates/
-    _helpers.tpl
-    configmap.yaml
-    deployment.yaml
-    service.yaml
-```
-
-Feel free to add ingress, PodDisruptionBudget, or HPA templates as your cluster demands.
-
----
-
-## 5  Using an OCI registry (optional)
-
-```bash
-# Package and push
-helm package charts/authtranslator
-helm push authtranslator-*.tgz oci://ghcr.io/winhowes/charts
-
-# Later, install via OCI reference
-helm install authtranslator oci://ghcr.io/winhowes/charts/authtranslator --version 1.2.3
-```
-
----
-
-## 6  Deploying with Terraform
-
-Example Terraform configurations live in the [`terraform/`](../terraform/) directory:
-
-- [`terraform/quickstart`](../terraform/quickstart) – minimal Docker provider example.
-- [`terraform/aws`](../terraform/aws) – deploys to AWS ECS Fargate.
-- [`terraform/gcp`](../terraform/gcp) – deploys to Google Cloud Run.
-- [`terraform/azure`](../terraform/azure) – deploys to Azure Container Instances.
-
-Set the variables for your environment and run `terraform apply` inside the
-chosen folder to create the service. The modules accept optional
-`redis_address` and `redis_ca` variables which map to the container flags.
+See the [complete value list](../charts/authtranslator/README.md) and [Terraform examples](../terraform/).

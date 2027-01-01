@@ -42,6 +42,15 @@ jobs:
           CALLER_TOKEN: local-caller
           SLACK_TOKEN: unused-upstream
         run: docker compose -f examples/docker-compose.yml config --quiet
+      - name: Validate chart defaults and mounted credentials
+        run: |
+          helm lint --strict charts/authtranslator
+          helm template test charts/authtranslator --set existingSecret=proxy-secrets,redisAddressKey=redis-url > "$RUNNER_TEMP/rendered.yaml"
+          grep -Fq 'file:/run/authtranslator/redis-url' "$RUNNER_TEMP/rendered.yaml"
+          if helm template test charts/authtranslator --set redisAddressKey=redis-url >/dev/null 2>&1; then
+            echo "redisAddressKey requires a Secret"
+            exit 1
+          fi
       - name: Smoke test the local release image
         run: |
           CGO_ENABLED=0 go build -trimpath -o authtranslator ./app

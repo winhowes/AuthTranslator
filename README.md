@@ -78,6 +78,10 @@ AuthTranslator reads up to three YAML or JSON files.
 
 Example snippets live under [`examples/`](examples/) and [`schemas/`](schemas/) contains the JSON Schemas.
 
+### Packaged example
+
+The `conf/` files use a separate example integration. Set `IN_CREDENTIALS` to a Basic credential of the form `sample:<password>`. Supply a different `OUT_TOKEN` for the upstream and replace the placeholder HTTPS destination. The shipped allowlist authorizes `sample` for `GET /search?q=example`. Use all three files together and protect the listener with TLS before sending real credentials.
+
 ### Secret back‑ends
 
 Secrets can be pulled from several providers:
@@ -124,7 +128,7 @@ Official container images include a Docker HEALTHCHECK that polls the health end
 
 * **Docs home** – [`/docs`](docs/) – deep dives, secret back‑ends, Terraform, plug‑in guides.
 * **Examples** – [`/examples`](examples/) – minimal runnable configs.
-* **Helm chart** – [`charts/authtranslator`](charts/authtranslator) – `helm install authtranslator charts/authtranslator` in one line.
+* **Helm chart** – [Chart values and credentials](charts/authtranslator) and [installation](docs/helm.md).
 
 ---
 
