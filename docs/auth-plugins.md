@@ -233,7 +233,7 @@ Choose at least one target. Existing configurations must add the appropriate fie
 | `headers: [X-Api-Key]` | Values of named, single-valued headers. Routing, framing, forwarding and WebSocket negotiation headers are reserved. |
 | `query: [api_key]` | Decoded values of the named parameters. Replaced values are URL-encoded and unrelated pairs retain their original spelling and order. |
 | `path: true` | Matching text inside individual path segments. A replacement cannot create an empty segment, a relative path or a separator. |
-| `body: true` | Literal bytes in the unencoded body, subject to `-max_body_size` before and after replacement. Leave this off for streaming requests. |
+| `body: true` | Literal bytes in the uncompressed body (no `Content-Encoding` or `identity`), subject to `-max_body_size` before and after replacement. Leave this off for streaming requests. |
 
 The search value must be nonempty. An empty replacement deletes matching text. The scheme, authority, header names and query keys stay unchanged. The proxy limits replacement bytes inserted into URL and header fields to 1 MiB in total, before escaping.
 

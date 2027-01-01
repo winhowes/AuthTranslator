@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -2323,6 +2324,61 @@ func TestCustomQueryLimitsPreserveValidatedBytes(t *testing.T) {
 		proxyHandler(rec, r)
 		if rec.Code != tc.want {
 			t.Errorf("result %d, want %d for %q", rec.Code, tc.want, tc.query)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Errorf("got %d upstream requests", hits.Load())
+	}
+}
+
+func TestSignedGzipBodyProxy(t *testing.T) {
+	good := gzipFixture(t, `{"scope":"read","tenant":"team"}`)
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Equal(raw, good) || r.Header.Get("Content-Encoding") != "gzip" {
+			t.Errorf("upstream received a modified request: %v", err)
+		}
+		mac := hmac.New(sha256.New, []byte("fixture-signing-key"))
+		mac.Write(good)
+		if r.Header.Get("X-Signature") != hex.EncodeToString(mac.Sum(nil)) {
+			t.Error("wrong wire signature")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	i := &Integration{Name: "gzip-body", Destination: upstream.URL, OutgoingAuth: []AuthPluginConfig{
+		{Type: "hmac_signature", Params: map[string]any{"secrets": []string{"dangerousLiteral:fixture-signing-key"}}},
+	}}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	rules := func(k, v string) []CallRule {
+		return []CallRule{{Path: "/", Methods: map[string]RequestConstraint{"POST": {Body: map[string]any{k: v}}}}}
+	}
+	if err := SetAllowlist(i.Name, []CallerConfig{{ID: "*", Rules: rules("scope", "read")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetDenylist(i.Name, []DenylistCaller{{ID: "*", Rules: rules("tenant", "blocked")}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		wire []byte
+		want int
+	}{
+		{good, http.StatusNoContent},
+		{gzipFixture(t, `{"scope":"read","tenant":"blocked"}`), http.StatusForbidden},
+		{gzipFixture(t, `{"scope":"write","tenant":"team"}`), http.StatusForbidden},
+		{good[:len(good)-1], http.StatusForbidden},
+	} {
+		r := newRequest("POST", "http://gzip-body/", "application/json", tc.wire)
+		r.Header.Set("Content-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		proxyHandler(rec, r)
+		if rec.Code != tc.want {
+			t.Errorf("got %d want %d", rec.Code, tc.want)
 		}
 	}
 	if hits.Load() != 1 {

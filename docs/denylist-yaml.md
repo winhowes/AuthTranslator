@@ -53,7 +53,7 @@ present).
 Use the [same request constraints as the allowlist](allowlist-yaml.md). The proxy matches the whole path and method first, then checks headers, query parameters and body fields in that order.
 
 * Every configured field and value must be present. Extra values never cancel a block. For example, a rule for `scope: [write]` blocks both `?scope=write` and `?scope=read&scope=write`.
-* If the proxy reaches a query or body constraint and cannot evaluate it, the request is blocked. This includes malformed queries or forms, ambiguous content types, unsupported encodings, unreadable or oversized bodies, and invalid JSON.
+* If the proxy reaches a query or body constraint and cannot evaluate it, the request is blocked. This includes malformed queries or forms, ambiguous content types, unsupported encodings, corrupt gzip data, unreadable or oversized bodies, and invalid JSON.
 * For URL-encoded forms, configure string values. When a field uses a JSON-only predicate such as a nested object, the corresponding form field counts as a match if present. Other constraints in the rule must still match.
 
 ---

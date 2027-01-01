@@ -177,7 +177,7 @@ func (f *FindReplace) AddAuth(ctx context.Context, r *http.Request, params inter
 		}
 	}
 	if cfg.Body && r.Body != nil && r.Body != http.NoBody {
-		if len(r.Header.Values("Content-Encoding")) != 0 {
+		if authplugins.BodyEncoding(r.Header) != "identity" {
 			return errors.New("cannot replace an encoded body")
 		}
 		if err := authplugins.ReplaceBody(r, []byte(find), []byte(repl)); err != nil {

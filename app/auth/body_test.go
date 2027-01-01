@@ -388,3 +388,18 @@ func TestGetBodyLengthLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestBodyEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		headers []string
+		want    string
+	}{
+		{nil, "identity"}, {[]string{"Identity"}, "identity"}, {[]string{" gzip\t"}, "gzip"},
+		{[]string{"X-GZip"}, "gzip"}, {[]string{"gzip", "identity"}, ""},
+		{[]string{"gzip, gzip"}, ""}, {[]string{"br"}, ""}, {[]string{""}, ""},
+	} {
+		if got := BodyEncoding(http.Header{"Content-Encoding": tc.headers}); got != tc.want {
+			t.Errorf("BodyEncoding(%v)=%q want %q", tc.headers, got, tc.want)
+		}
+	}
+}

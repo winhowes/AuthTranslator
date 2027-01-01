@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	yaml "go.yaml.in/yaml/v4"
 )
 
@@ -134,5 +138,80 @@ func TestBodyNumericTypeMismatch(t *testing.T) {
 	r := req(http.MethodPost, body)
 	if !validateRequest(r, RequestConstraint{Body: rule}) {
 		t.Fatal("expected numeric types to match")
+	}
+}
+
+func gzipFixture(t *testing.T, data string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	z := gzip.NewWriter(&buf)
+	if _, err := io.WriteString(z, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestGzipPolicyBody(t *testing.T) {
+	const media = "application/json"
+	input := `{"role":"read","padding":"` + strings.Repeat("a", 512) + `"}`
+	raw := gzipFixture(t, input)
+	limit := int64(len(input))
+	cons := RequestConstraint{Body: map[string]any{"role": "read"}}
+	old := authplugins.MaxBodySize
+	t.Cleanup(func() { authplugins.MaxBodySize = old })
+	for _, tc := range []struct {
+		name, ct string
+		codings  []string
+		data     []byte
+		max      int64
+		want     bool
+	}{
+		{"json at limit", media, []string{"gzip"}, raw, limit, true},
+		{"vendor json", "application/vnd.items+json", []string{"GZip"}, raw, limit, true},
+		{"form", "application/x-www-form-urlencoded", []string{"x-gzip"}, gzipFixture(t, "role=read"), limit, true},
+		{"identity", media, []string{"identity"}, []byte(input), limit, true},
+		{"disabled limit", media, []string{"gzip"}, raw, 0, true},
+		{"expanded too large", media, []string{"gzip"}, raw, limit - 1, false},
+		{"compressed too large", media, []string{"gzip"}, raw, int64(len(raw) - 1), false},
+		{"bad header", media, []string{"gzip"}, []byte(input), limit, false},
+		{"truncated", media, []string{"gzip"}, raw[:len(raw)-2], limit, false},
+		{"checksum", media, []string{"gzip"}, append(bytes.Clone(raw[:len(raw)-1]), raw[len(raw)-1]^0xff), limit, false},
+		{"trailing bytes", media, []string{"gzip"}, append(bytes.Clone(raw), 'x'), limit, false},
+		{"multiple members", "application/x-www-form-urlencoded", []string{"gzip"}, append(gzipFixture(t, "role=re"), gzipFixture(t, "ad")...), limit, false},
+		{"stacked", media, []string{"gzip, identity"}, raw, limit, false},
+		{"separate", media, []string{"gzip", "identity"}, raw, limit, false},
+		{"blank", media, []string{""}, raw, limit, false},
+		{"other", media, []string{"br"}, raw, limit, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			authplugins.MaxBodySize = tc.max
+			r := newRequest("POST", "http://test", tc.ct, tc.data)
+			r.Header["Content-Encoding"] = tc.codings
+			check := requestCheck{r: r}
+			if ok, why := check.matches(cons, allowMode); ok != tc.want {
+				t.Errorf("allow=%t want=%t (%s)", ok, tc.want, why)
+			}
+			other := RequestConstraint{Body: map[string]any{"role": "write"}}
+			if blocked, _ := check.matches(other, denyMode); blocked == tc.want {
+				t.Errorf("deny=%t for nonmatching predicate", blocked)
+			}
+			remaining, err := io.ReadAll(r.Body)
+			if err != nil || !bytes.Equal(remaining, tc.data) {
+				t.Fatalf("original request changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestUnconstrainedEncodingIsStreamed(t *testing.T) {
+	r := newRequest("POST", "/", "application/octet-stream", nil)
+	r.Body = errReadCloser{}
+	r.Header.Set("Content-Encoding", "custom")
+	check := requestCheck{r: r}
+	if ok, _ := check.matches(RequestConstraint{}, allowMode); !ok || check.bodyRead {
+		t.Fatal("inspected an unfiltered body")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 )
 
 // MaxBodySize bounds the request snapshot. GetBody may read one extra byte
@@ -15,6 +16,25 @@ var MaxBodySize int64 = 10 << 20 // 10MB
 
 // ErrBodyTooLarge is returned when a request body exceeds MaxBodySize.
 var ErrBodyTooLarge = errors.New("body too large")
+
+// BodyEncoding returns the single supported content coding, or an empty
+// string for unsupported or ambiguous input. Call this only when a plugin
+// needs the decoded representation. Signatures use the original wire bytes.
+func BodyEncoding(h http.Header) string {
+	values := h.Values("Content-Encoding")
+	switch len(values) {
+	case 0:
+		return "identity"
+	case 1:
+		switch strings.ToLower(strings.Trim(values[0], " \t")) {
+		case "identity":
+			return "identity"
+		case "gzip", "x-gzip":
+			return "gzip"
+		}
+	}
+	return ""
+}
 
 type bodyKey struct{}
 
