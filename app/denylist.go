@@ -33,6 +33,7 @@ func buildDenylist(name string, callers []DenylistCaller) (map[string][]CallRule
 	return processed, nil
 }
 
+// SetDenylist installs a snapshot of the rules for an integration.
 func SetDenylist(name string, callers []DenylistCaller) error {
 	name = endpoint.IntegrationName(name)
 	if name == "" {
@@ -43,24 +44,26 @@ func SetDenylist(name string, callers []DenylistCaller) error {
 		return err
 	}
 
+	for _, rules := range processed {
+		if err := detachConstraints(rules); err != nil {
+			return err
+		}
+	}
 	denylists.Lock()
 	denylists.m[name] = processed
 	denylists.Unlock()
 	return nil
 }
 
+// GetDenylist returns an independent copy of the rules for an integration.
 func GetDenylist(name string) []DenylistCaller {
 	denylists.RLock()
 	callers := denylists.m[endpoint.IntegrationName(name)]
+	denylists.RUnlock()
 	res := make([]DenylistCaller, 0, len(callers))
 	for id, rules := range callers {
-		copyRules := make([]CallRule, len(rules))
-		for i := range rules {
-			copyRules[i] = rules[i]
-		}
-		res = append(res, DenylistCaller{ID: id, Rules: copyRules})
+		res = append(res, DenylistCaller{ID: id, Rules: cloneRules(rules)})
 	}
-	denylists.RUnlock()
 	return res
 }
 

@@ -44,21 +44,27 @@ func SetAllowlist(name string, callers []CallerConfig) error {
 		return err
 	}
 
+	for _, caller := range m {
+		if err := detachConstraints(caller.Rules); err != nil {
+			return err
+		}
+	}
 	allowlists.Lock()
 	allowlists.m[name] = m
 	allowlists.Unlock()
 	return nil
 }
 
-// GetAllowlist retrieves the allowlist for an integration.
+// GetAllowlist returns an independent copy of the allowlist for an integration.
 func GetAllowlist(name string) []CallerConfig {
 	allowlists.RLock()
 	m := allowlists.m[endpoint.IntegrationName(name)]
+	allowlists.RUnlock()
 	res := make([]CallerConfig, 0, len(m))
 	for _, c := range m {
+		c.Rules = cloneRules(c.Rules)
 		res = append(res, c)
 	}
-	allowlists.RUnlock()
 	return res
 }
 

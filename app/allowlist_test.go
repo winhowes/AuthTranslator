@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -609,5 +610,105 @@ func TestRequestPolicySnapshot(t *testing.T) {
 	}
 	if _, ok, _ := check.allowed(name, cfg.allow, "bob", "/post", "POST"); ok {
 		t.Fatal("wrong caller allowed")
+	}
+}
+
+// Setters take a snapshot. Getters must not expose that snapshot to edits.
+func TestPolicyCopiesOwnNestedValues(t *testing.T) {
+	const name = "policy-copies"
+	t.Cleanup(func() { DeleteIntegration(name) })
+	original := func() CallRule {
+		return CallRule{
+			Path: "/events",
+			Methods: map[string]RequestConstraint{"POST": {
+				Headers: map[string][]string{"X-Account": {"alice"}},
+				Query:   map[string][]string{"region": {"eu", "us"}},
+				Body:    map[string]any{"args": []any{map[string]any{"role": "reader"}, nil, []any{}}},
+			}},
+		}
+	}
+	edit := func(r CallRule) {
+		c := r.Methods["POST"]
+		c.Headers["X-Account"][0] = "bob"
+		c.Query["region"][0] = "all"
+		c.Body["args"].([]any)[0].(map[string]any)["role"] = "admin"
+		c.Body["args"].([]any)[1] = "extra"
+		delete(c.Body, "args")
+		delete(c.Headers, "X-Account")
+		delete(c.Query, "region")
+		delete(r.Methods, "POST")
+	}
+	rules := []CallRule{original()}
+	if err := SetAllowlist(name, []CallerConfig{{Rules: rules}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetDenylist(name, []DenylistCaller{{Rules: rules}}); err != nil {
+		t.Fatal(err)
+	}
+	edit(rules[0])
+	want := original()
+	want.Segments = []string{"events"}
+	for _, get := range []func() []CallRule{
+		func() []CallRule { return GetAllowlist(name)[0].Rules },
+		func() []CallRule { return GetDenylist(name)[0].Rules },
+	} {
+		got := get()
+		if !reflect.DeepEqual(got[0], want) {
+			t.Fatalf("setter kept input references: %#v", got[0])
+		}
+		edit(got[0])
+		got[0].Path = "/other"
+		got[0].Segments[0] = "other"
+		if fresh := get()[0]; !reflect.DeepEqual(fresh, want) {
+			t.Fatalf("getter exposed live references: %#v", fresh)
+		}
+	}
+}
+
+func TestNativePolicyBodies(t *testing.T) {
+	const name = "policy-json"
+	t.Cleanup(func() { DeleteIntegration(name) })
+	for _, set := range []func([]CallRule) error{
+		func(rules []CallRule) error { return SetAllowlist(name, []CallerConfig{{Rules: rules}}) },
+		func(rules []CallRule) error { return SetDenylist(name, []DenylistCaller{{Rules: rules}}) },
+	} {
+		body := map[string]any{"items": []string{"read"}, "account": map[string]uint64{"id": 9007199254740993}}
+		rules := []CallRule{{Path: "/jobs", Methods: map[string]RequestConstraint{"POST": {Body: body}}}}
+		if err := set(rules); err != nil {
+			t.Fatal(err)
+		}
+		body["items"].([]string)[0] = "write"
+		body["account"].(map[string]uint64)["id"] = 1
+		body["bad"] = "\xff"
+		if err := set(rules); err == nil {
+			t.Fatal("accepted invalid UTF-8")
+		}
+		delete(body, "bad")
+		body["self"] = body
+		if err := set(rules); err == nil {
+			t.Fatal("accepted a cycle")
+		}
+		delete(body, "self")
+		body["value"] = json.Number("1e2048")
+		if err := set(rules); err == nil {
+			t.Fatal("accepted an out-of-range number")
+		}
+	}
+	for _, rules := range [][]CallRule{GetAllowlist(name)[0].Rules, GetDenylist(name)[0].Rules} {
+		constraint := rules[0].Methods["POST"]
+		for _, tc := range []struct {
+			body  string
+			match bool
+		}{
+			{`{"items":["read"],"account":{"id":9007199254740993}}`, true},
+			{`{"items":["read"],"account":{"id":9007199254740992}}`, false},
+			{`{"items":["write"],"account":{"id":1}}`, false},
+		} {
+			req := httptest.NewRequest("POST", "/jobs", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			if validateRequest(req, constraint) != tc.match {
+				t.Errorf("incorrect match for %s", tc.body)
+			}
+		}
 	}
 }
