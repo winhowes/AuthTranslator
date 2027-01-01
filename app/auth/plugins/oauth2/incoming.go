@@ -30,6 +30,10 @@ type incomingParams struct {
 	validator        *jose.Validator
 }
 
+func (p *incomingParams) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{Headers: []string{p.Header}, ProvidesVerifiedToken: true}
+}
+
 func (*Introspection) Name() string             { return "oauth2" }
 func (*Introspection) RequiredParams() []string { return []string{"introspection_url"} }
 func (*Introspection) OptionalParams() []string {
@@ -154,7 +158,7 @@ func (*Introspection) Identify(r *http.Request, params any) (string, bool) {
 
 func (*Introspection) StripAuth(r *http.Request, params any) {
 	if p, ok := params.(*incomingParams); ok && p != nil {
-		r.Header.Del(p.Header)
+		p.IncomingFields().Strip(r)
 	}
 }
 

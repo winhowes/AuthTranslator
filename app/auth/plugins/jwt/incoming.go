@@ -27,6 +27,10 @@ type inParams struct {
 
 type JWTAuth struct{}
 
+func (p *inParams) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{Headers: []string{p.Header}, ProvidesVerifiedToken: true}
+}
+
 func (j *JWTAuth) Name() string             { return "jwt" }
 func (j *JWTAuth) RequiredParams() []string { return []string{"secrets", "algorithm"} }
 func (j *JWTAuth) OptionalParams() []string {
@@ -124,7 +128,7 @@ func (j *JWTAuth) Identify(r *http.Request, p any) (string, bool) {
 
 func (j *JWTAuth) StripAuth(r *http.Request, p any) {
 	if cfg, ok := p.(*inParams); ok && cfg != nil {
-		r.Header.Del(cfg.Header)
+		cfg.IncomingFields().Strip(r)
 	}
 }
 

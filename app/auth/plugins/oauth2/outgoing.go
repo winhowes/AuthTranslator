@@ -54,7 +54,7 @@ type oauth2Params struct {
 type OAuth2 struct{}
 
 func (p *oauth2Params) OutgoingFields() authplugins.OutgoingFields {
-	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+	return authplugins.OutgoingFields{Headers: []string{p.Header}, RequiresVerifiedToken: p.SubjectTokenFromCaller}
 }
 
 func (o *OAuth2) Name() string             { return "oauth2" }

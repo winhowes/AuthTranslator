@@ -26,6 +26,10 @@ type inParams struct {
 
 type EnvoyXFCCAuth struct{}
 
+func (p *inParams) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{Headers: []string{p.Header}}
+}
+
 func (e *EnvoyXFCCAuth) Name() string { return "envoy_xfcc" }
 
 func (e *EnvoyXFCCAuth) RequiredParams() []string { return []string{} }
@@ -99,7 +103,7 @@ func (e *EnvoyXFCCAuth) StripAuth(r *http.Request, p interface{}) {
 	if !ok || cfg == nil {
 		return
 	}
-	r.Header.Del(cfg.Header)
+	cfg.IncomingFields().Strip(r)
 }
 
 func logAuthFailure(ctx context.Context, r *http.Request, header, reason string) {

@@ -20,6 +20,10 @@ type githubSigParams struct {
 
 type GitHubSignatureAuth struct{}
 
+func (p *githubSigParams) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{Headers: []string{p.Header}}
+}
+
 func (g *GitHubSignatureAuth) Name() string { return "github_signature" }
 
 func (g *GitHubSignatureAuth) RequiredParams() []string { return []string{"secrets"} }
@@ -61,7 +65,7 @@ func (g *GitHubSignatureAuth) StripAuth(r *http.Request, p interface{}) {
 	if !ok || cfg == nil {
 		return
 	}
-	r.Header.Del(cfg.Header)
+	cfg.IncomingFields().Strip(r)
 }
 
 func init() { authplugins.RegisterIncoming(&GitHubSignatureAuth{}) }

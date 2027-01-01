@@ -18,7 +18,9 @@ Configuration valid  integrations=1
   slack  incoming=token  outgoing=token  allowlist=1  denylist=1
 ```
 
-Each line shows the route’s authentication plugins in order and the number of caller entries for each policy. `off` means the policy has no entry for this integration. `block-all` means the allowlist explicitly has no callers. Warnings flag missing inbound authentication and named policies that cannot match because no plugin supplies a caller ID. Warnings keep the exit status at zero. Configuration errors exit nonzero and identify the failing step where possible. Plugin indexes start at zero.
+Each route lists authentication steps and policy caller counts. `off` means the policy has no entry for this route. `block-all` means the allowlist explicitly has no callers.
+
+Warnings leave the exit status at zero. Look for missing authentication, reused credential headers, or a policy, JWT or OAuth exchange that needs an identity or verified token the incoming chain cannot supply. Errors exit nonzero. Step indexes start at zero.
 
 The check reads configured sources and startup secrets, including TLS material, Redis address references and metrics credentials. It validates request-time secret references without fetching their values or contacting your API or OAuth endpoints. Test actual credentials and connectivity with a request after startup.
 

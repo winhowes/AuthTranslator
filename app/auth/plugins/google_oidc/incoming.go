@@ -55,6 +55,10 @@ var errUnknownKey = errors.New("unknown Google signing key")
 // GoogleOIDCAuth validates Google issued ID tokens from incoming requests.
 type GoogleOIDCAuth struct{}
 
+func (p *inParams) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{Headers: []string{p.Header}, ProvidesVerifiedToken: true}
+}
+
 func (g *GoogleOIDCAuth) Name() string { return "google_oidc" }
 
 func (g *GoogleOIDCAuth) RequiredParams() []string { return []string{"audience"} }
@@ -316,7 +320,7 @@ func (g *GoogleOIDCAuth) StripAuth(r *http.Request, params interface{}) {
 	if !ok || cfg == nil {
 		return
 	}
-	r.Header.Del(cfg.Header)
+	cfg.IncomingFields().Strip(r)
 }
 
 func init() { authplugins.RegisterIncoming(&GoogleOIDCAuth{}) }

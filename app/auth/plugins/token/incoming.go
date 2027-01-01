@@ -14,6 +14,10 @@ import (
 // TokenAuth checks that the caller supplied one of the configured tokens.
 type TokenAuth struct{}
 
+func (p *params) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{Headers: []string{p.Header}}
+}
+
 func (t *TokenAuth) Name() string             { return "token" }
 func (t *TokenAuth) RequiredParams() []string { return []string{"secrets"} }
 func (t *TokenAuth) OptionalParams() []string { return []string{"header", "prefix", "caller_id"} }
@@ -58,7 +62,7 @@ func (t *TokenAuth) StripAuth(r *http.Request, p interface{}) {
 	if !ok || cfg == nil {
 		return
 	}
-	r.Header.Del(cfg.Header)
+	cfg.IncomingFields().Strip(r)
 }
 
 func init() { authplugins.RegisterIncoming(&TokenAuth{}) }

@@ -24,6 +24,10 @@ type inParams struct {
 
 type BasicAuth struct{}
 
+func (p *inParams) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{Headers: []string{p.Header}}
+}
+
 func (b *BasicAuth) Name() string             { return "basic" }
 func (b *BasicAuth) RequiredParams() []string { return []string{"secrets"} }
 func (b *BasicAuth) OptionalParams() []string { return []string{"header", "prefix"} }
@@ -120,7 +124,7 @@ func (b *BasicAuth) StripAuth(r *http.Request, p interface{}) {
 	if !ok || cfg == nil {
 		return
 	}
-	r.Header.Del(cfg.Header)
+	cfg.IncomingFields().Strip(r)
 }
 
 func init() { authplugins.RegisterIncoming(&BasicAuth{}) }
