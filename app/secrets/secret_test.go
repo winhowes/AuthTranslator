@@ -2,10 +2,7 @@ package secrets_test
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -99,30 +96,12 @@ func TestLoadRandomSecretConcurrent(t *testing.T) {
 }
 
 func TestLoadSecretAWSKMS(t *testing.T) {
-	// Prepare key
-	key := make([]byte, 32)
-	for i := range key {
-		key[i] = byte(i)
-	}
-	t.Setenv("AWS_KMS_KEY", base64.StdEncoding.EncodeToString(key))
-
-	// Encrypt a value using the same algorithm as the plugin
-	nonce := make([]byte, 12)
-	for i := range nonce {
-		nonce[i] = byte(i)
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		t.Fatalf("cipher: %v", err)
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		t.Fatalf("gcm: %v", err)
-	}
-	ct := gcm.Seal(nil, nonce, []byte("secret"), nil)
-	ct = append(nonce, ct...)
-	ref := "aws:" + base64.StdEncoding.EncodeToString(ct)
-
+	// Frozen envelope from the original implementation. Independent of
+	// the current writer, including the 12-byte nonce prefix and tag.
+	t.Setenv("AWS_KMS_KEY", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+	const ref = "aws:AAECAwQFBgcICQoLNGe1aaCRwxgbUOVcy2jwB3jZa7D6iA=="
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
 	val, err := secrets.LoadSecret(context.Background(), ref)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

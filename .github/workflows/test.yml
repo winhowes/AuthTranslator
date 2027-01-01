@@ -31,6 +31,8 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Run tests and require full statement coverage
         run: make coverage
+      - name: Load local envelopes under the Go FIPS-only policy
+        run: GODEBUG=fips140=only go test -count=1 ./app/secrets ./app/secrets/plugins/aws
       - name: Run shuffled tests with the race detector
         run: make race
       - name: Validate chart defaults and mounted credentials

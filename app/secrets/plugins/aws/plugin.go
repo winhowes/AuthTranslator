@@ -11,11 +11,7 @@ import (
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
-// functions to allow stubbing during tests
-var (
-	newAESCipher = aes.NewCipher
-	newGCM       = cipher.NewGCM
-)
+var newAESCipher = aes.NewCipher
 
 // awsKMSPlugin decrypts legacy local AES-GCM envelope values using a symmetric
 // key provided via the AWS_KMS_KEY environment variable. The ciphertext must be
@@ -33,6 +29,7 @@ func (*awsKMSPlugin) Load(_ context.Context, id string) (string, error) {
 		return "", fmt.Errorf("AWS_KMS_KEY not set")
 	}
 	key, err := base64.StdEncoding.DecodeString(keyB64)
+	defer clear(key)
 	if err != nil {
 		return "", fmt.Errorf("invalid AWS_KMS_KEY: %w", err)
 	}
@@ -44,25 +41,24 @@ func (*awsKMSPlugin) Load(_ context.Context, id string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid ciphertext: %w", err)
 	}
-	if len(ct) < 12 {
-		return "", fmt.Errorf("ciphertext too short")
-	}
-	nonce := ct[:12]
-	data := ct[12:]
 
 	block, err := newAESCipher(key)
 	if err != nil {
 		return "", err
 	}
-	gcm, err := newGCM(block)
+	// The stored envelope already includes the nonce. Let Go read it
+	// directly, including when arbitrary-nonce GCM is unavailable.
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return "", err
 	}
-	pt, err := gcm.Open(nil, nonce, data, nil)
+	pt, err := gcm.Open(ct[:0], nil, ct, nil)
 	if err != nil {
 		return "", err
 	}
-	return string(pt), nil
+	value := string(pt)
+	clear(pt)
+	return value, nil
 }
 
 func init() { secrets.Register(&awsKMSPlugin{}) }
