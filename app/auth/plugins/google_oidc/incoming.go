@@ -275,8 +275,9 @@ func (g *GoogleOIDCAuth) Authenticate(ctx context.Context, r *http.Request, para
 	if !ok {
 		return false
 	}
-	parsed, err := cfg.parser.Parse(token, func(t *jose.Token) (any, error) {
-		if !authplugins.ValidNumericDates(t.Claims.(jose.MapClaims)) {
+	var claims authplugins.JWTClaims
+	parsed, err := cfg.parser.ParseWithClaims(token, &claims, func(t *jose.Token) (any, error) {
+		if !authplugins.ValidNumericDates(claims.MapClaims) {
 			return nil, fmt.Errorf("invalid Google ID token date")
 		}
 		kid, _ := t.Header["kid"].(string)
@@ -288,11 +289,11 @@ func (g *GoogleOIDCAuth) Authenticate(ctx context.Context, r *http.Request, para
 	if err != nil || !parsed.Valid {
 		return false
 	}
-	issuer, err := parsed.Claims.GetIssuer()
+	issuer, err := claims.GetIssuer()
 	if err != nil || (issuer != "https://accounts.google.com" && issuer != "accounts.google.com") {
 		return false
 	}
-	sub, err := parsed.Claims.GetSubject()
+	sub, err := claims.GetSubject()
 	if err != nil || !authplugins.ValidCallerID(sub) {
 		return false
 	}
