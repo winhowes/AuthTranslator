@@ -712,3 +712,37 @@ func TestNativePolicyBodies(t *testing.T) {
 		}
 	}
 }
+
+func TestResponseGrants(t *testing.T) {
+	const name = "assistant"
+	t.Cleanup(func() { DeleteIntegration(name) })
+	if err := SetAllowlist(name, []CallerConfig{
+		{ID: "worker", Capabilities: []integrationplugins.CapabilityConfig{{Name: "openai.create_response", Params: map[string]any{"model": []any{"alpha", "beta"}}}}},
+		{ID: "agent", Capabilities: []integrationplugins.CapabilityConfig{{Name: "openai.responses_websocket"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		caller, method, body string
+		upgrade, allowed     bool
+	}{
+		{"worker", "POST", `{"model":"alpha","stream":true}`, false, true},
+		{"worker", "POST", `{"model":"beta"}`, false, true},
+		{"worker", "POST", `{"model":"gamma"}`, false, false},
+		{"worker", "POST", `{"input":"missing model"}`, false, false},
+		{"worker", "GET", "", true, false},
+		{"agent", "POST", `{"model":"alpha"}`, false, false},
+		{"agent", "GET", "", false, false},
+		{"agent", "GET", "", true, true},
+	} {
+		r := httptest.NewRequest(tc.method, "/v1/responses", strings.NewReader(tc.body))
+		if tc.upgrade {
+			r.Header.Set("Upgrade", "websocket")
+		}
+		r.Header.Set("Content-Type", "application/json")
+		_, allowed, reason := findMatchingConstraint(&Integration{Name: name}, tc.caller, r.URL.Path, r.Method, r)
+		if allowed != tc.allowed {
+			t.Errorf("grant %+v: %s", tc, reason)
+		}
+	}
+}

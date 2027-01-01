@@ -74,6 +74,8 @@ func TestPluginCapabilities(t *testing.T) {
 			{"chat_completion", "/v1/chat/completions", "POST", nil},
 			{"list_models", "/v1/models", "GET", nil},
 			{"create_embedding", "/v1/embeddings", "POST", nil},
+			{"create_response", "/v1/responses", "POST", nil},
+			{"responses_websocket", "/v1/responses", "GET", nil},
 		},
 		"pagerduty": {
 			{"trigger_incident", "/incidents", "POST", nil},
