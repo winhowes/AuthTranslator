@@ -31,7 +31,7 @@ func (b *redisBuffers) release() {
 func redisReply(conn net.Conn, bulk bool, args ...string) (string, error) {
 	var frame []byte
 	var reader *bufio.Reader
-	if len(args) > 0 && args[0] == "EVAL" {
+	if len(args) > 0 && (args[0] == "EVAL" || args[0] == "EVALSHA") {
 		b := redisScriptBuffers.Get().(*redisBuffers)
 		defer b.release()
 		frame = b.frame[:0]
@@ -100,18 +100,22 @@ func readRedisReply(br *bufio.Reader, bulk bool) (string, error) {
 		}
 		return string(payload[:n]), nil
 	case '-':
-		return "", errors.New("Redis command failed")
+		return "", redisCommandError(value)
 	default:
 		return "", fmt.Errorf("unexpected reply: %q", line[0])
 	}
 }
 
 func redisCmdInt(conn net.Conn, args ...string) (int64, error) {
-	value, err := redisReply(conn, false, args...)
+	value, err := redisCmdString(conn, args...)
 	if err != nil {
 		return 0, err
 	}
-	return strconv.ParseInt(value, 10, 64)
+	code, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, errors.New("invalid Redis integer")
+	}
+	return code, nil
 }
 
 func redisCmdString(conn net.Conn, args ...string) (string, error) {

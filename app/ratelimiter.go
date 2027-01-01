@@ -3,26 +3,25 @@ package main
 import (
 	"math"
 	"net"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type RateLimiter struct {
-	mu          sync.Mutex
-	limit       int
-	window      time.Duration
-	strategy    string
-	requests    map[string]int
-	buckets     map[string]*tokenBucket
-	leaky       map[string]*leakyBucket
-	cleanup     *time.Timer
-	stopped     atomic.Bool
-	resetTime   time.Time
-	redis       *redisSettings
-	redisPrefix string
-	conns       chan net.Conn
+	mu        sync.Mutex
+	limit     int
+	window    time.Duration
+	strategy  string
+	requests  map[string]int
+	buckets   map[string]*tokenBucket
+	leaky     map[string]*leakyBucket
+	cleanup   *time.Timer
+	stopped   atomic.Bool
+	resetTime time.Time
+	redis     *redisSettings
+	redisArgs *redisLimitArgs
+	conns     chan net.Conn
 }
 
 type tokenBucket struct {
@@ -78,7 +77,7 @@ func newRateLimiter(limit int, duration time.Duration, strategy string, backend 
 
 	if rl.redis != nil {
 		rl.conns = make(chan net.Conn, 4)
-		rl.redisPrefix = "authtranslator:v1:" + strategy + ":" + strconv.Itoa(limit) + ":" + strconv.FormatInt(int64(duration), 10) + ":"
+		rl.redisArgs = newRedisLimitArgs(strategy, limit, duration)
 	}
 
 	return rl
