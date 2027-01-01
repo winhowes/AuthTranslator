@@ -83,7 +83,7 @@ If you omit `:KEY`, the entire file contents are loaded (with surrounding whites
 ```bash
 export IN_TOKEN=secret-in            # env:IN_TOKEN
 echo "out" > /tmp/out.token         # file:/tmp/out.token
-export AWS_KMS_KEY=$(cat kms.b64)    # decrypts aws:prod/token
+export AWS_KMS_KEY=$(cat kms.b64)    # decrypts local aws:<base64-envelope> values
 export AZURE_TENANT_ID=xxxxx
 export AZURE_CLIENT_ID=yyyyy
 export AZURE_CLIENT_SECRET=zzzzz
@@ -125,6 +125,10 @@ Network lookups honor request cancellation, reject redirects, and omit response 
 | Concurrent requests | One fetch per reference runs at a time. A provider failure or timeout is shared by the waiting requests. The next request can retry. Each waiter can cancel independently. If the initiating request cancels a fetch, a live waiter can take over. |
 | Hot reload | Successful reloads clear the request cache. An older fetch cannot overwrite a newer value. Replacement mTLS transports load fresh pairs without altering active connections. |
 | TTL | `-secret-refresh` controls expiry. With `0`, entries stay cached until a successful reload. |
+
+Different Key Vault secrets or Google Cloud KMS decryptions can share one provider token. Each secret is still read independently. The token refreshes before the provider's expiry. Without an expiry, an Azure token is shared only by callers waiting on the same request. Changing the Azure tenant, client ID or client secret starts a new token cache. A `401` retires the rejected token without retrying the read. A `403` can apply to one resource and leaves the token available for other reads. A successful reload clears both provider tokens and resolved values.
+
+The legacy `aws:` backend reads `AWS_KMS_KEY` on every uncached load, including a fresh read during a reload. A missing or invalid key can be corrected without restarting the proxy. Previously resolved values follow the same TTL and reload rules as other secrets.
 
 An empty secret cannot be used as a credential or signing key. The `find_replace` plugin allows an empty replacement to remove a placeholder.
 

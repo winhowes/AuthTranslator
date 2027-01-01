@@ -22,7 +22,9 @@ import (
 // Google Cloud KMS. The plugin uses the metadata server for authentication,
 // which means it only works when running on GCP with a service account
 // attached.
-type gcpKMSPlugin struct{}
+type gcpKMSPlugin struct {
+	credentials.ProviderTokens[string]
+}
 
 var keyPath = regexp.MustCompile(`^projects/[a-zA-Z0-9_-]+/locations/[a-zA-Z0-9_-]+/keyRings/[a-zA-Z0-9_-]+/cryptoKeys/[a-zA-Z0-9_-]+$`)
 
@@ -34,17 +36,12 @@ var (
 	jsonMarshal    = json.Marshal
 )
 
-func (gcpKMSPlugin) Prefix() string { return "gcp" }
+func (*gcpKMSPlugin) Prefix() string { return "gcp" }
 
-func (gcpKMSPlugin) Load(ctx context.Context, id string) (string, error) {
+func (p *gcpKMSPlugin) Load(ctx context.Context, id string) (string, error) {
 	keyName, ciphertext, ok := strings.Cut(id, ":")
 	if !ok || ciphertext == "" || !keyPath.MatchString(keyName) {
 		return "", fmt.Errorf("invalid gcp kms reference")
-	}
-
-	token, _, err := credentials.GoogleAccessToken(ctx, HTTPClient, credentials.GoogleMetadataHost)
-	if err != nil {
-		return "", err
 	}
 
 	// Call the KMS API to decrypt the ciphertext.
@@ -58,10 +55,11 @@ func (gcpKMSPlugin) Load(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid KMS endpoint")
 	}
-	postReq.Header.Set("Authorization", "Bearer "+token)
 	postReq.Header.Set("Content-Type", "application/json")
 
-	data, _, err := credentials.Request(HTTPClient, postReq.WithContext(ctx))
+	data, err := p.ReadSecret(HTTPClient, postReq.WithContext(ctx), credentials.GoogleMetadataHost, func() (string, time.Time, error) {
+		return credentials.GoogleAccessToken(ctx, HTTPClient, credentials.GoogleMetadataHost)
+	})
 	if err != nil {
 		return "", err
 	}
@@ -78,4 +76,4 @@ func (gcpKMSPlugin) Load(ctx context.Context, id string) (string, error) {
 	return string(plaintext), nil
 }
 
-func init() { secrets.Register(gcpKMSPlugin{}) }
+func init() { secrets.Register(&gcpKMSPlugin{}) }

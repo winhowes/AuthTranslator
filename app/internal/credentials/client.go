@@ -36,6 +36,10 @@ func Do(client *http.Client, req *http.Request) (*http.Response, error) {
 	return c.Do(req)
 }
 
+type statusError int
+
+func (e statusError) Error() string { return fmt.Sprintf("credential request failed (HTTP %d)", e) }
+
 // Request performs one credential provider request. Never forward provider
 // credentials to redirect targets or expose endpoint URLs and bodies in errors.
 // Returned headers are used for the signing key cache lifetime.
@@ -54,7 +58,7 @@ func RequestLimit(client *http.Client, req *http.Request, maxBody int64) ([]byte
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("credential request failed (HTTP %d)", resp.StatusCode)
+		return nil, nil, statusError(resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if canceled := req.Context().Err(); canceled != nil {

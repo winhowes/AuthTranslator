@@ -51,7 +51,7 @@ Set `in_rate_limit: 0` and `out_rate_limit: 0` (or omit the fields entirely). Ra
 * `env:` (environment variable)
 * `file:` (volume‑mounted file)
 * `gcp:` (Cloud KMS)
-* `aws:` (AWS Secrets Manager)
+* `aws:` (legacy local encrypted values using `AWS_KMS_KEY`)
 * `azure:` (Azure Key Vault)
 * `vault:` (HashiCorp Vault)
 

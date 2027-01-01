@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
-	"sync"
 
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
@@ -22,36 +21,23 @@ var (
 // key provided via the AWS_KMS_KEY environment variable. The ciphertext must be
 // base64 encoded and include a 12 byte nonce prefix followed by the encrypted
 // data. This is not a real AWS KMS integration.
-type awsKMSPlugin struct {
-	once sync.Once
-	key  []byte
-	err  error
-}
+type awsKMSPlugin struct{}
 
-func (p *awsKMSPlugin) init() {
+func (*awsKMSPlugin) Prefix() string { return "aws" }
+
+func (*awsKMSPlugin) Load(_ context.Context, id string) (string, error) {
+	// The secret registry already caches decrypted values. Each actual
+	// lookup must use the current key and recover from prior failures.
 	keyB64 := os.Getenv("AWS_KMS_KEY")
 	if keyB64 == "" {
-		p.err = fmt.Errorf("AWS_KMS_KEY not set")
-		return
+		return "", fmt.Errorf("AWS_KMS_KEY not set")
 	}
 	key, err := base64.StdEncoding.DecodeString(keyB64)
 	if err != nil {
-		p.err = fmt.Errorf("invalid AWS_KMS_KEY: %w", err)
-		return
+		return "", fmt.Errorf("invalid AWS_KMS_KEY: %w", err)
 	}
 	if len(key) != 32 {
-		p.err = fmt.Errorf("AWS_KMS_KEY must decode to 32 bytes")
-		return
-	}
-	p.key = key
-}
-
-func (p *awsKMSPlugin) Prefix() string { return "aws" }
-
-func (p *awsKMSPlugin) Load(ctx context.Context, id string) (string, error) {
-	p.once.Do(p.init)
-	if p.err != nil {
-		return "", p.err
+		return "", fmt.Errorf("AWS_KMS_KEY must decode to 32 bytes")
 	}
 
 	ct, err := base64.StdEncoding.DecodeString(id)
@@ -64,7 +50,7 @@ func (p *awsKMSPlugin) Load(ctx context.Context, id string) (string, error) {
 	nonce := ct[:12]
 	data := ct[12:]
 
-	block, err := newAESCipher(p.key)
+	block, err := newAESCipher(key)
 	if err != nil {
 		return "", err
 	}

@@ -3,8 +3,10 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
@@ -21,7 +24,14 @@ import (
 // then fetches the secret via the Key Vault REST API. The secret
 // identifier should be the full URL of the secret without any
 // query parameters (e.g. "https://myvault.vault.azure.net/secrets/foo").
-type azureKMSPlugin struct{}
+type azureKMSPlugin struct {
+	credentials.ProviderTokens[principal]
+}
+
+type principal struct {
+	tenant, client string
+	secretDigest   [sha256.Size]byte
+}
 
 var HTTPClient = &http.Client{Timeout: 5 * time.Second}
 
@@ -34,12 +44,12 @@ var tenantName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]*$`)
 var newRequest = http.NewRequest
 
 // Prefix returns the identifier prefix used in configuration strings.
-func (azureKMSPlugin) Prefix() string { return "azure" }
+func (*azureKMSPlugin) Prefix() string { return "azure" }
 
 // Load resolves the secret identified by id using Azure Key Vault. The
 // plugin expects a service principal to be configured via the environment
 // variables AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET.
-func (azureKMSPlugin) Load(ctx context.Context, id string) (string, error) {
+func (p *azureKMSPlugin) Load(ctx context.Context, id string) (string, error) {
 	tenantID := os.Getenv("AZURE_TENANT_ID")
 	clientID := os.Getenv("AZURE_CLIENT_ID")
 	clientSecret := os.Getenv("AZURE_CLIENT_SECRET")
@@ -51,17 +61,16 @@ func (azureKMSPlugin) Load(ctx context.Context, id string) (string, error) {
 		return "", errors.New("invalid Azure vault URL or tenant")
 	}
 
-	token, err := getAzureToken(ctx, tenantID, clientID, clientSecret)
-	if err != nil {
-		return "", err
-	}
-
 	req, err := newRequest(http.MethodGet, id+"?api-version=2026-04-01", nil)
 	if err != nil {
 		return "", errors.New("invalid Key Vault request")
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	data, _, err := credentials.Request(HTTPClient, req.WithContext(ctx))
+	// Key the cache on all three environment values without retaining
+	// another copy of the service principal secret.
+	who := principal{tenantID, clientID, sha256.Sum256([]byte(clientSecret))}
+	data, err := p.ReadSecret(HTTPClient, req.WithContext(ctx), who, func() (string, time.Time, error) {
+		return getAzureToken(ctx, tenantID, clientID, clientSecret)
+	})
 	if err != nil {
 		return "", err
 	}
@@ -74,7 +83,7 @@ func (azureKMSPlugin) Load(ctx context.Context, id string) (string, error) {
 	return *out.Value, nil
 }
 
-func getAzureToken(ctx context.Context, tenant, client, secret string) (string, error) {
+func getAzureToken(ctx context.Context, tenant, client, secret string) (string, time.Time, error) {
 	form := url.Values{}
 	form.Set("grant_type", "client_credentials")
 	form.Set("client_id", client)
@@ -84,18 +93,30 @@ func getAzureToken(ctx context.Context, tenant, client, secret string) (string, 
 	u := fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", tenant)
 	req, err := newRequest("POST", u, bytes.NewBufferString(form.Encode()))
 	if err != nil {
-		return "", errors.New("invalid Azure token request")
+		return "", time.Time{}, errors.New("invalid Azure token request")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	start := time.Now()
 	data, _, err := credentials.Request(HTTPClient, req.WithContext(ctx))
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	var out credentials.BearerResponse
+	var out struct {
+		credentials.BearerResponse
+		ExpiresIn jsontext.Value `json:"expires_in"`
+	}
 	if json.Unmarshal(data, &out) != nil || !out.Valid() {
-		return "", errors.New("invalid Azure token response")
+		return "", time.Time{}, errors.New("invalid Azure token response")
 	}
-	return out.AccessToken, nil
+	var expiry time.Time
+	if raw := out.ExpiresIn; len(raw) > 0 {
+		var seconds int64
+		if json.Unmarshal(raw, &seconds, json.StringifyNumbers(raw.Kind() == '"')) != nil || seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {
+			return "", time.Time{}, errors.New("invalid Azure token lifetime")
+		}
+		expiry = start.Add(time.Duration(seconds) * time.Second)
+	}
+	return out.AccessToken, expiry, nil
 }
 
-func init() { secrets.Register(azureKMSPlugin{}) }
+func init() { secrets.Register(&azureKMSPlugin{}) }

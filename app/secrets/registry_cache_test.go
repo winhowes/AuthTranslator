@@ -3,78 +3,137 @@ package secrets_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
+	azure "github.com/winhowes/AuthTranslator/app/secrets/plugins/azure"
+	gcp "github.com/winhowes/AuthTranslator/app/secrets/plugins/gcp"
 )
 
-func TestClearCache(t *testing.T) {
-	t.Setenv("CACHE_SECRET", "first")
-	val, err := secrets.LoadSecret(context.Background(), "env:CACHE_SECRET")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if val != "first" {
-		t.Fatalf("expected 'first', got %s", val)
-	}
-
-	// Change the underlying secret; cache should still return old value.
-	t.Setenv("CACHE_SECRET", "second")
-	if val, err := secrets.LoadSecret(context.Background(), "env:CACHE_SECRET"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	} else if val != "first" {
-		t.Fatalf("expected cached 'first', got %s", val)
-	}
-
-	secrets.ClearCache()
-
-	val, err = secrets.LoadSecret(context.Background(), "env:CACHE_SECRET")
-	if err != nil {
-		t.Fatalf("unexpected error after clear: %v", err)
-	}
-	if val != "second" {
-		t.Fatalf("expected 'second' after clear, got %s", val)
+func expectCachedSecret(t *testing.T, ref, want string) {
+	t.Helper()
+	if got, err := secrets.LoadSecret(t.Context(), ref); err != nil || got != want {
+		t.Errorf("expected %q, got %q, %v", want, got, err)
 	}
 }
 
+func TestClearCache(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	const ref = "env:CACHE_SECRET"
+	t.Setenv("CACHE_SECRET", "first")
+	expectCachedSecret(t, ref, "first")
+	t.Setenv("CACHE_SECRET", "second")
+	expectCachedSecret(t, ref, "first")
+	secrets.ClearCache()
+	expectCachedSecret(t, ref, "second")
+}
+
 func TestCacheTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		secrets.ClearCache()
+		defer secrets.ClearCache()
+		old := secrets.CacheTTL
+		secrets.CacheTTL = time.Minute
+		defer func() { secrets.CacheTTL = old }()
+		const ref = "env:TTL_SECRET"
+		t.Setenv("TTL_SECRET", "first")
+		expectCachedSecret(t, ref, "first")
+		t.Setenv("TTL_SECRET", "second")
+		time.Sleep(secrets.CacheTTL - time.Nanosecond)
+		expectCachedSecret(t, ref, "first")
+		time.Sleep(time.Nanosecond)
+		expectCachedSecret(t, ref, "second")
+	})
+}
+
+type providerTransport func(*http.Request) (*http.Response, error)
+
+func (f providerTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type providerFixture struct {
+	name                  string
+	client                *http.Client
+	tokenHost, ref, reply string
+}
+
+func TestSharedProviderTokens(t *testing.T) {
+	t.Setenv("AZURE_TENANT_ID", "tenant")
+	t.Setenv("AZURE_CLIENT_ID", "id")
+	t.Setenv("AZURE_CLIENT_SECRET", "secret")
+	for _, tc := range []providerFixture{
+		{"azure", azure.HTTPClient, "login.microsoftonline.com", "azure:https://sample.vault.azure.net/secrets/value-%d", `{"value":"secret"}`},
+		{"gcp", gcp.HTTPClient, "metadata.google.internal", "gcp:projects/p/locations/l/keyRings/r/cryptoKeys/k%d:cipher", `{"plaintext":"c2VjcmV0"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) { synctest.Test(t, tc.checkRefresh) })
+	}
+}
+
+func (tc providerFixture) checkRefresh(t *testing.T) {
+	secrets.ClearCache()
 	defer secrets.ClearCache()
-	old := secrets.CacheTTL
-	secrets.CacheTTL = 50 * time.Millisecond
-	defer func() { secrets.CacheTTL = old }()
-
-	ctx := context.Background()
-	t.Setenv("TTL_SECRET", "first")
-
-	val, err := secrets.LoadSecret(ctx, "env:TTL_SECRET")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	old := tc.client.Transport
+	defer func() { tc.client.Transport = old }()
+	var grants, reads atomic.Int32
+	status := http.StatusOK
+	tc.client.Transport = providerTransport(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		if req.URL.Host == tc.tokenHost {
+			id := grants.Add(1)
+			time.Sleep(10 * time.Millisecond)
+			fmt.Fprintf(rec, `{"access_token":"test-%d","expires_in":30}`, id)
+		} else {
+			reads.Add(1)
+			if got := req.Header.Get("Authorization"); got != fmt.Sprintf("Bearer test-%d", grants.Load()) {
+				t.Errorf("wrong credential %q", got)
+			}
+			rec.WriteHeader(status)
+			fmt.Fprint(rec, tc.reply)
+		}
+		return rec.Result(), nil
+	})
+	const count = 32
+	var wg sync.WaitGroup
+	for i := range count {
+		wg.Go(func() { expectCachedSecret(t, fmt.Sprintf(tc.ref, i), "secret") })
 	}
-	if val != "first" {
-		t.Fatalf("expected 'first', got %s", val)
+	wg.Wait()
+	if grants.Load() != 1 || reads.Load() != count {
+		t.Fatalf("%d token requests, %d reads", grants.Load(), reads.Load())
 	}
-
-	// Change underlying secret; cached value should persist until expiry.
-	t.Setenv("TTL_SECRET", "second")
-	if val, err := secrets.LoadSecret(ctx, "env:TTL_SECRET"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	} else if val != "first" {
-		t.Fatalf("expected cached 'first', got %s", val)
+	// Bypass the resolved value cache on subsequent reads.
+	fresh := func(code int, refresh bool) {
+		t.Helper()
+		status = code
+		want := grants.Load()
+		if refresh {
+			want++
+		}
+		before := reads.Load()
+		got, err := secrets.LoadFresh(t.Context(), fmt.Sprintf(tc.ref, 0))
+		if code == http.StatusOK && (err != nil || got != "secret") || code != http.StatusOK && (err == nil || got != "") {
+			t.Fatalf("unexpected result for status %d: %v", code, err)
+		}
+		if grants.Load() != want || reads.Load() != before+1 {
+			t.Fatalf("expected %d grants and one read for HTTP %d, got %d grants and %d reads", want, code, grants.Load(), reads.Load()-before)
+		}
 	}
-
-	time.Sleep(60 * time.Millisecond)
-
-	val, err = secrets.LoadSecret(ctx, "env:TTL_SECRET")
-	if err != nil {
-		t.Fatalf("unexpected error after ttl: %v", err)
-	}
-	if val != "second" {
-		t.Fatalf("expected 'second' after ttl, got %s", val)
-	}
+	fresh(http.StatusForbidden, false)
+	fresh(http.StatusUnauthorized, false)
+	fresh(http.StatusOK, true)
+	time.Sleep(30 * time.Second)
+	fresh(http.StatusOK, true)
+	secrets.ClearCache()
+	fresh(http.StatusOK, true)
 }
 
 type slowProvider struct {

@@ -257,7 +257,12 @@ func TestAzureKMSSecretNetworkError(t *testing.T) {
 
 func TestAzureKMSTokenRequestBadNewRequest(t *testing.T) {
 	oldReq := newRequest
-	newRequest = func(string, string, io.Reader) (*http.Request, error) { return nil, fmt.Errorf("bad req") }
+	newRequest = func(method, url string, body io.Reader) (*http.Request, error) {
+		if method == http.MethodPost {
+			return nil, fmt.Errorf("bad req")
+		}
+		return oldReq(method, url, body)
+	}
 	defer func() { newRequest = oldReq }()
 
 	t.Setenv("AZURE_TENANT_ID", "tenant")
@@ -285,7 +290,7 @@ func TestAzureValidatesDestinationBeforeAuthentication(t *testing.T) {
 		"https://sample.vault.azure.net.example.org/secrets/private", "https://sample.vault.azure.net/secrets/foo?private",
 		"https://private@sample.vault.azure.net/secrets/foo", "https://sample.vault.azure.net/keys/private",
 	} {
-		if _, err := (azureKMSPlugin{}).Load(t.Context(), url); err == nil || strings.Contains(err.Error(), "private") {
+		if _, err := (&azureKMSPlugin{}).Load(t.Context(), url); err == nil || strings.Contains(err.Error(), "private") {
 			t.Fatalf("unexpected destination error %v", err)
 		}
 	}
@@ -304,8 +309,99 @@ func TestAzureSecretRequestConstruction(t *testing.T) {
 		}
 		return old(method, url, body)
 	}
-	_, err := (azureKMSPlugin{}).Load(t.Context(), "https://sample.vault.azure.net/secrets/foo/version")
+	_, err := (&azureKMSPlugin{}).Load(t.Context(), "https://sample.vault.azure.net/secrets/foo/version")
 	if err == nil || !strings.Contains(err.Error(), "Key Vault request") || strings.Contains(err.Error(), "private") {
 		t.Fatalf("unexpected request error: %v", err)
 	}
+}
+
+type azureTransport func(*http.Request) (*http.Response, error)
+
+func (f azureTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func setAzureIdentity(t testing.TB) {
+	t.Helper()
+	t.Setenv("AZURE_TENANT_ID", "tenant")
+	t.Setenv("AZURE_CLIENT_ID", "id")
+	t.Setenv("AZURE_CLIENT_SECRET", "secret")
+}
+
+func TestAzureProviderCredentials(t *testing.T) {
+	setAzureIdentity(t)
+	old := HTTPClient
+	t.Cleanup(func() { HTTPClient = old })
+	lifetime := `,"expires_in":"3600"`
+	grants, reads := 0, 0
+	HTTPClient = &http.Client{Transport: azureTransport(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		if r.URL.Host == "login.microsoftonline.com" {
+			grants++
+			fmt.Fprintf(rec, `{"access_token":"issued-%d"%s}`, grants, lifetime)
+		} else {
+			reads++
+			if got := r.Header.Get("Authorization"); got != fmt.Sprintf("Bearer issued-%d", grants) {
+				t.Errorf("stale credential %q", got)
+			}
+			fmt.Fprint(rec, `{"value":"result"}`)
+		}
+		return rec.Result(), nil
+	})}
+	p := azureKMSPlugin{}
+	load := func() {
+		t.Helper()
+		if got, err := p.Load(t.Context(), "https://sample.vault.azure.net/secrets/foo"); err != nil || got != "result" {
+			t.Fatalf("unexpected read result: %v", err)
+		}
+	}
+	load()
+	for _, env := range []string{"AZURE_CLIENT_SECRET", "AZURE_CLIENT_ID", "AZURE_TENANT_ID"} {
+		t.Setenv(env, "rotated")
+		before := grants
+		load()
+		load()
+		if grants != before+1 {
+			t.Errorf("expected one refresh after changing %s", env)
+		}
+	}
+	p.ClearProviderTokens()
+	lifetime = ""
+	before := grants
+	load()
+	load()
+	if grants != before+2 {
+		t.Fatal("cached a token with no lifetime")
+	}
+	before = reads
+	for _, invalid := range []string{`,"expires_in":-1`, `,"expires_in":0`, `,"expires_in":18446744073709551615`, `,"expires_in":"bad"`, `,"token_type":"DPoP"`} {
+		lifetime = invalid
+		if got, err := p.Load(t.Context(), "https://sample.vault.azure.net/secrets/foo"); err == nil || got != "" || strings.Contains(err.Error(), "issued") {
+			t.Errorf("unsafe result for %s", invalid)
+		}
+	}
+	if reads != before {
+		t.Error("forwarded an invalid token")
+	}
+}
+
+func BenchmarkAzureVaultRead(b *testing.B) {
+	setAzureIdentity(b)
+	old := HTTPClient
+	b.Cleanup(func() { HTTPClient = old })
+	n := 0
+	HTTPClient = &http.Client{Transport: azureTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"value":"secret"}`
+		if r.URL.Host == "login.microsoftonline.com" {
+			n++
+			body = `{"access_token":"test","expires_in":3600}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	p := azureKMSPlugin{}
+	b.ReportAllocs()
+	for b.Loop() {
+		if got, err := p.Load(b.Context(), "https://sample.vault.azure.net/secrets/foo"); err != nil || got != "secret" {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(n), "tokens")
 }

@@ -233,3 +233,37 @@ func TestCanceledLeaderPublishesOnlyToLiveWaiters(t *testing.T) {
 		t.Fatal("fresh token unavailable to live callers", err)
 	}
 }
+
+func TestOptionalExpiryAppliesOnlyToOneRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var c Cache
+		calls := 0
+		fetch := func() (string, time.Time, error) {
+			calls++
+			time.Sleep(time.Second)
+			return "opaque", time.Time{}, nil
+		}
+		if token, err := c.Get(t.Context(), fetch); err == nil || token != "" {
+			t.Fatal("ordinary refresh accepted a missing expiry")
+		}
+		temporary := Cache{allowMissingExpiry: true}
+		get := func() {
+			if token, err := temporary.Get(t.Context(), fetch); err != nil || token != "opaque" {
+				t.Errorf("missing temporary token: %v", err)
+			}
+		}
+		for range 16 {
+			go get()
+		}
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if calls != 2 || temporary.token.accessToken != "" {
+			t.Fatal("did not share a single temporary token")
+		}
+		get()
+		if calls != 3 {
+			t.Fatal("retained a temporary token after its refresh")
+		}
+	})
+}
