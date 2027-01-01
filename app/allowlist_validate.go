@@ -169,6 +169,9 @@ func compileRules(id string, rules []CallRule, allowEmpty bool) ([]CallRule, err
 				return nil, fmt.Errorf("caller %q rule %d: %w", id, ri, err)
 			}
 			upper := strings.ToUpper(trimmed)
+			if err := cons.Protocol.ValidateMethod(upper); err != nil {
+				return nil, fmt.Errorf("caller %q rule %d: %w", id, ri, err)
+			}
 			key := route{normPath, upper}
 			set := seen[key]
 			if _, dup := methods[upper]; dup || len(rules) > 1 && !set.add(cons) {

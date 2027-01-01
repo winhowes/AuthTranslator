@@ -274,7 +274,10 @@ func TestAuthenticatedWebSocket(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { DeleteIntegration(name) })
-			if err := SetAllowlist(name, []CallerConfig{{Rules: []CallRule{{Path: "/events/**", Methods: map[string]RequestConstraint{"GET": {Headers: map[string][]string{"Origin": {"https://app.example"}}}}}}}}); err != nil {
+			handshakeRule := CallRule{Path: "/events/**", Methods: map[string]RequestConstraint{
+				"GET": {Protocol: "websocket", Headers: map[string][]string{"Origin": {"https://app.example"}}},
+			}}
+			if err := SetAllowlist(name, []CallerConfig{{Rules: []CallRule{handshakeRule}}}); err != nil {
 				t.Fatal(err)
 			}
 			proxy := startUpgradeServer(t, false, http.HandlerFunc(proxyHandler))

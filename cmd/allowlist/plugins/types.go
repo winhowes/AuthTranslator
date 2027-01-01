@@ -1,9 +1,6 @@
 package plugins
 
-import (
-	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
-	"github.com/winhowes/AuthTranslator/internal/configfile"
-)
+import integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
 
 // CallerConfig mirrors the server structure for CLI use.
 type CallerConfig struct {
@@ -20,16 +17,9 @@ type Rules []CallRule
 
 func (r Rules) IsZero() bool { return r == nil }
 
-type CallRule struct {
-	Path    string                       `json:"path" yaml:"path"`
-	Methods map[string]RequestConstraint `json:"methods,omitempty" yaml:"methods,omitempty"`
-}
-
-type RequestConstraint struct {
-	Headers map[string][]string `json:"headers,omitempty" yaml:"headers,omitempty"`
-	Query   map[string][]string `json:"query,omitempty" yaml:"query,omitempty"`
-	Body    configfile.Body     `json:"body,omitempty" yaml:"body,omitempty"`
-}
+// Editing a capability must preserve all fields on explicit rules.
+type CallRule = integrationplugins.CallRule
+type RequestConstraint = integrationplugins.RequestConstraint
 
 type AllowlistEntry struct {
 	Integration string         `json:"integration" yaml:"integration"`

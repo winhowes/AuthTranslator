@@ -185,3 +185,31 @@ func TestResolveQualifiedCapabilities(t *testing.T) {
 		t.Fatal("ignored unknown parameter")
 	}
 }
+
+func TestRequestProtocols(t *testing.T) {
+	if err := RequestProtocol("").ValidateMethod("GET"); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"http", "websocket", "", "ftp", "HTTP"} {
+		var p RequestProtocol
+		err := p.UnmarshalText([]byte(raw))
+		valid := raw == "http" || raw == "websocket"
+		if (err == nil) != valid || valid && string(p) != raw {
+			t.Fatalf("protocol %q decoded to %q with %v", raw, p, err)
+		}
+	}
+	for _, tc := range []struct {
+		protocol RequestProtocol
+		method   string
+		valid    bool
+	}{
+		{ProtocolWebSocket, "GET", true},
+		{ProtocolWebSocket, "POST", false},
+		{ProtocolHTTP, "PATCH", true},
+		{"other", "GET", false},
+	} {
+		if err := tc.protocol.ValidateMethod(tc.method); (err == nil) != tc.valid {
+			t.Errorf("unexpected validation for %+v: %v", tc, err)
+		}
+	}
+}

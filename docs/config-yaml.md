@@ -71,7 +71,7 @@ integrations:
 
 Connect over HTTP/1.1 with `Host: events` or `X-AT-Int: events`. The example uses a client capable of setting `X-Client`. Browser WebSocket APIs cannot set arbitrary headers. Use host-based routing and a credential the browser can send, and restrict `Origin` in a GET rule.
 
-- The opening GET runs authentication, rate limits, both policies and outgoing auth. HTTP/2 and HTTP/3 extended CONNECT are unsupported.
+- The opening GET runs authentication, rate limits, both policies and outgoing auth. Set [`protocol: websocket`](allowlist-yaml.md#match-a-request) on a GET rule to match only upgrades. HTTP/2 and HTTP/3 extended CONNECT are unsupported.
 - The proxy checks the [handshake](https://www.rfc-editor.org/rfc/rfc6455#section-4), including the challenge, any origin and offered subprotocols. A server can select one offered subprotocol or omit it.
 - Clients may offer multiple alternatives for an [extension](https://www.rfc-editor.org/rfc/rfc6455#section-9.1). The server may select each offered extension once. The proxy preserves selection order. Endpoints negotiate extension parameters.
 - Malformed upgrades return 400. A missing upgrade on a WebSocket-only route or an unsupported WebSocket version returns 426. Invalid upstream handshakes return 502, including unsolicited extensions or `Content-Length` or `Transfer-Encoding` on a 101 response.

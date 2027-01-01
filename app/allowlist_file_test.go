@@ -292,3 +292,65 @@ func BenchmarkLoadBodyPolicies(b *testing.B) {
 		}
 	}
 }
+
+func TestProtocolPoliciesFromFile(t *testing.T) {
+	const policy = `- integration: events
+  callers:
+    - id: "*"
+      rules:
+        - path: /feed
+          methods: {GET: {protocol: %s}}
+`
+	for _, bad := range []string{"ftp", "null", "''", "[]"} {
+		path := writeTempFile(t, fmt.Sprintf(policy, bad))
+		if _, err := loadAllowlists(path); err == nil {
+			t.Errorf("accepted protocol %s", bad)
+		}
+		if _, err := loadDenylists(path); err == nil {
+			t.Errorf("accepted deny protocol %s", bad)
+		}
+	}
+	file := writeTempFile(t, strings.Replace(fmt.Sprintf(policy, "websocket"), "GET", "POST", 1))
+	entries, err := loadAllowlists(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compileAllowlists(entries); err == nil || !strings.Contains(err.Error(), "websocket requires GET") {
+		t.Errorf("incompatible method: %v", err)
+	}
+	for _, protocol := range []string{"http", "websocket"} {
+		file := writeTempFile(t, fmt.Sprintf(policy, protocol))
+		allow, err := loadAllowlists(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deny, err := loadDenylists(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowed, err := compileAllowlists(allow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocked, err := buildDenylist("events", deny[0].Callers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, upgrade := range []bool{false, true} {
+			r := httptest.NewRequest("GET", "/feed", nil)
+			if upgrade {
+				r.Header.Set("Connection", "keep-alive, Upgrade")
+				r.Header.Set("Upgrade", "WebSocket")
+				r.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+				r.Header.Set("Sec-WebSocket-Version", "13")
+			}
+			check := requestCheck{r: r}
+			want := upgrade == (protocol == "websocket")
+			_, matches, _ := check.allowed("events", allowed["events"], "", "/feed", "GET")
+			denied, _ := check.denied(blocked, "")
+			if matches != want || denied != want {
+				t.Errorf("%s upgrade %v: allow=%v, deny=%v", protocol, upgrade, matches, denied)
+			}
+		}
+	}
+}
