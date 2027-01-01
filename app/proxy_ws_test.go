@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -16,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"os"
 	"path/filepath"
@@ -701,5 +703,137 @@ func TestWebSocketExtensions(t *testing.T) {
 				t.Error("unexpected negotiation outcome")
 			}
 		})
+	}
+}
+
+// Read until EOF on a real socket. A status alone doesn't show whether
+// clients waiting for the server to finish the handshake can retry.
+func readFailedUpgrade(t *testing.T, proxy *httptest.Server, req *http.Request) (*http.Response, string) {
+	t.Helper()
+	addr := proxy.Listener.Addr().String()
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	var conn net.Conn
+	var err error
+	if proxy.TLS != nil {
+		pool := x509.NewCertPool()
+		pool.AddCert(proxy.Certificate())
+		conn, err = tls.DialWithDialer(d, "tcp", addr, &tls.Config{RootCAs: pool})
+	} else {
+		conn, err = d.DialContext(t.Context(), "tcp", addr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := req.Write(conn); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatal("waiting for EOF", err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(wire)), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || !resp.Close || len(body) == 0 || bytes.Contains(wire, []byte("Transfer-Encoding: identity")) {
+		t.Fatalf("unexpected handshake status %d close %v, %v", resp.StatusCode, resp.Close, err)
+	}
+	if resp.StatusCode == 426 && !bytes.Contains(wire, []byte("Connection: Upgrade, close\r\n")) {
+		t.Fatal("missing connection options on 426")
+	}
+	return resp, string(body)
+}
+
+func TestRejectedWebSocketClosesConnection(t *testing.T) {
+	t.Setenv("UPGRADE_TOKEN", "key")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		w.Header().Set(upstreamErrorHeader, "false")
+		if r.URL.Path == "/trailer" {
+			w.Header().Set("Trailer", "X-Final")
+			w.WriteHeader(503)
+			fmt.Fprint(w, "busy")
+			w.Header().Set("X-Final", "done")
+			return
+		}
+		w.Header().Set("Content-Length", "4")
+		w.WriteHeader(503)
+		fmt.Fprint(w, "busy")
+	}))
+	t.Cleanup(upstream.Close)
+	route := &Integration{Name: "ws-retry", Destination: upstream.URL, IncomingAuth: []AuthPluginConfig{
+		{Type: "token", Params: map[string]any{"secrets": []string{"env:UPGRADE_TOKEN"}}},
+	}}
+	if err := AddIntegration(route); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(route.Name) })
+	for _, secure := range []bool{false, true} {
+		proxy := startUpgradeServer(t, secure, http.HandlerFunc(proxyHandler))
+		for _, tc := range []struct {
+			path, version, token string
+			want                 int
+		}{
+			{"/", "13", "wrong", 401},
+			{"/", "12", "key", 426},
+			{"/busy", "13", "key", 503},
+			{"/trailer", "13", "key", 503},
+		} {
+			t.Run(fmt.Sprintf("tls=%t/status=%d%s", secure, tc.want, tc.path), func(t *testing.T) {
+				req := openingRequest()
+				req.Host = route.Name
+				req.URL.Path = tc.path
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+				req.Header.Set("Sec-WebSocket-Version", tc.version)
+				resp, body := readFailedUpgrade(t, proxy, req)
+				if resp.StatusCode != tc.want {
+					t.Fatalf("got %d, want %d", resp.StatusCode, tc.want)
+				}
+				switch tc.want {
+				case 401:
+					if resp.Header.Get("WWW-Authenticate") != `Bearer realm="ws-retry"` || resp.ContentLength != -1 || len(resp.TransferEncoding) != 0 {
+						t.Fatal("invalid challenge or error framing", resp.Header)
+					}
+				case 426:
+					if resp.Header.Get("Sec-Websocket-Version") != "13" || resp.Header.Get("Upgrade") != "websocket" {
+						t.Fatal("lost upgrade instructions")
+					}
+				case 503:
+					if resp.Header.Get("Retry-After") != "30" || body != "busy" || resp.Header.Get(upstreamErrorHeader) != "true" {
+						t.Fatal("lost upstream error details")
+					}
+					if tc.path == "/trailer" && resp.Trailer.Get("X-Final") != "done" || tc.path == "/busy" && resp.ContentLength != 4 {
+						t.Fatal("lost upstream framing")
+					}
+				}
+			})
+		}
+
+		// The same route also serves ordinary HTTP, including challenge/retry.
+		client := proxy.Client()
+		for i := range 2 {
+			req, _ := http.NewRequestWithContext(t.Context(), "GET", proxy.URL, nil)
+			req.Host = route.Name
+			trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+				if i == 1 && !info.Reused {
+					t.Error("HTTP challenge closed the connection")
+				}
+			}}
+			resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != 401 || resp.Close || resp.ContentLength < 1 || resp.Header.Get("WWW-Authenticate") == "" {
+				t.Fatalf("ordinary HTTP challenge changed: %d, %v", resp.StatusCode, err)
+			}
+		}
 	}
 }

@@ -12,7 +12,8 @@ import (
 // statusRecorder captures the HTTP status code written by a handler.
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status    int
+	webSocket bool
 }
 
 // ensure interfaces are forwarded when supported by the underlying writer
@@ -85,6 +86,9 @@ func (r *statusRecorder) WriteHeader(code int) {
 		stripErrorMarkers(r.Header())
 	} else {
 		r.status = code
+		if r.webSocket && code >= http.StatusOK {
+			closeFailedHandshake(r.Header(), code)
+		}
 	}
 	r.ResponseWriter.WriteHeader(code)
 }
