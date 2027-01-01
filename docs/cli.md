@@ -4,11 +4,13 @@ AuthTranslator ships with two small helper binaries under **`cmd/`**:
 
 | Binary         | Purpose                                       | Typical usage                                     |
 | -------------- | --------------------------------------------- | ------------------------------------------------- |
-| `integrations` | Modify or inspect *config.yaml*. | `go run ./cmd/integrations slack -file config.yaml -token env:SLACK_TOKEN -signing-secret env:SLACK_SIGNING` |
+| `integrations` | Modify or inspect *config.yaml*. | `go run ./cmd/integrations -file config.yaml slack -token env:SLACK_TOKEN -signing-secret env:SLACK_SIGNING` |
 | `allowlist`    | Modify or inspect *allowlist.yaml*.           | `go run ./cmd/allowlist add -integration slack -caller bot -capability post_as` |
 These helpers complement the [Configuration Reference](configuration-overview.md) and [Allowlist Configuration](allowlist-yaml.md) docs.
 
-> **Heads‑up** Both helpers are thin wrappers around Go structs—check the `--help` output for the definitive flag list because the CLI evolves alongside the schema.
+Put `-file` **before** the command. Both helpers reject unexpected positional arguments. Use a regular file in a trusted directory. A missing file can be created by an add or update. To start with an empty document, use `integrations: []` for integrations or `[]` for the allowlist.
+
+The helpers accept one YAML document up to 16 MiB. They reject malformed or empty files, unknown fields, symlinks and read-only targets. On Unix, each edit replaces the file in one rename after writing and closing a private temporary file in the same directory. A failed write leaves the previous file intact. The replacement belongs to the editing user with mode `0600`. Run the helper as the account that reads the file, including when using `-watch`. Serialize edits to avoid overwriting another writer's changes. YAML comments and formatting may change.
 
 ---
 
@@ -28,7 +30,7 @@ Make sure `$GOBIN` is on your `PATH`.
 ## 2  `integrations` helper
 
 ```text
-integrations <command> [flags]
+integrations [-file config.yaml] <command> [flags]
 ```
 
 ### Common commands
@@ -36,18 +38,21 @@ integrations <command> [flags]
 | Command    | Purpose                                                             |
 | ---------- | ------------------------------------------------------------------- |
 | `list`     | Print the names of integrations defined in `config.yaml`.     |
-| `update`   | Add or replace an integration using one of the plugin builders.   |
+| `update`   | Create an integration or refresh its destination and authentication with a plugin builder.   |
 | `delete`   | Remove an integration by name.   |
 | `<plugin>` | Generate a new integration using that plugin's flags and append it to the file.   |
 
 ```bash
 # Add a Slack integration from env vars
-go run ./cmd/integrations slack \
-  -file config.yaml \
+go run ./cmd/integrations -file config.yaml slack \
   -token env:SLACK_TOKEN -signing-secret env:SLACK_SIGNING
 
+# Refresh the Slack credentials
+go run ./cmd/integrations -file config.yaml update slack \
+  -token env:SLACK_TOKEN_V2 -signing-secret env:SLACK_SIGNING_V2
+
 # Delete an integration
-go run ./cmd/integrations delete slack -file config.yaml
+go run ./cmd/integrations -file config.yaml delete slack
 ```
 
 #### Flags
@@ -56,10 +61,12 @@ go run ./cmd/integrations delete slack -file config.yaml
 | ---------- | ------------------------------------ | -------------------------- |
 | `-file`   | `config.yaml` | Path to the configuration file. |
 
+`update` preserves rate limits, timeouts and connection pool settings. Changing the destination clears `tls_insecure_skip_verify`. Each authentication chain supplied by the builder gets new parameters. A builder with only outbound credentials keeps the existing inbound checks. The command refuses to replace a different chain of plugin types. Edit custom chains directly.
+
 ## 3  `allowlist` helper
 
 ```text
-allowlist <command> [flags]
+allowlist [-file allowlist.yaml] <command> [flags]
 ```
 
 The allowlist CLI rejects unreadable or malformed inputs and exits with a nonzero status without rewriting the file. Use `[]` for an intentionally empty policy.
@@ -116,15 +123,13 @@ go run ./cmd/allowlist add -integration slack -caller bot \
 
 ## 4  Using helpers in CI
 
-A minimal **GitHub Actions** snippet that checks both files on every PR:
+To check that a rendered integration file exists and parses before running the proxy, use the following step.
 
 ```yaml
-- name: Validate AuthTranslator config
+- name: Check integration configuration
   run: |
-    go run ./cmd/integrations list
-    go run ./cmd/allowlist list
+    test -s config.yaml
+    go run ./cmd/integrations -file config.yaml list
 ```
 
-Fail‑fast means broken YAML never reaches production.
-
-If you template configs (e.g., with CUE or Helm), call the helpers *after* rendering so you lint the final artifacts.
+The command checks the document structure and integration names. Start the proxy in a test environment to validate plugin settings, load policy files and confirm that required secrets are available. `allowlist list` prints installed capabilities without loading a policy file.

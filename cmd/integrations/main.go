@@ -1,23 +1,23 @@
 package main
 
 import (
-	"bytes"
-	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 
 	yaml "go.yaml.in/yaml/v3"
 
 	"github.com/winhowes/AuthTranslator/cmd/integrations/plugins"
+	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
 var file = flag.String("file", "config.yaml", "config file")
 
 func usage() {
-	fmt.Fprintf(flag.CommandLine.Output(), `Usage: integrations [options] <list|update|delete|plugin> [plugin options]\n\n`)
+	fmt.Fprintf(flag.CommandLine.Output(), "Usage: integrations [options] <list|update|delete|plugin> [plugin options]\n\n")
 	fmt.Fprintf(flag.CommandLine.Output(), "Options:\n")
 	flag.PrintDefaults()
 	fmt.Fprintln(flag.CommandLine.Output(), "\nRun \"integrations <plugin> -help\" to see plugin flags.")
@@ -34,36 +34,32 @@ func main() {
 	args := flag.Args()[1:]
 
 	if cmd == "list" {
+		if len(args) != 0 {
+			usage()
+			os.Exit(1)
+		}
 		listIntegrations()
 		return
 	}
 	if cmd == "delete" {
-		if len(args) < 1 {
-			fmt.Fprintln(os.Stderr, "delete requires integration name")
+		if len(args) != 1 {
+			fmt.Fprintln(os.Stderr, "delete requires integration name only. Put -file before delete")
 			os.Exit(1)
 		}
-		deleteIntegration(args[0])
+		if !deleteIntegration(args[0]) {
+			fmt.Fprintln(os.Stderr, "integration not found")
+			os.Exit(1)
+		}
 		return
 	}
-	if cmd == "update" {
-		if len(args) < 1 {
+	update := cmd == "update"
+	if update {
+		if len(args) == 0 {
 			fmt.Fprintln(os.Stderr, "update requires plugin name")
 			os.Exit(1)
 		}
-		builder := plugins.Get(args[0])
-		if builder == nil {
-			fmt.Fprintf(os.Stderr, "unknown plugin %s\n", args[0])
-			os.Exit(1)
-		}
-		integ, err := builder(args[1:])
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		updateIntegration(integ)
-		return
+		cmd, args = args[0], args[1:]
 	}
-
 	builder := plugins.Get(cmd)
 	if builder == nil {
 		fmt.Fprintf(os.Stderr, "unknown plugin %s\n", cmd)
@@ -74,8 +70,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	addIntegration(integ)
+	if !namePattern.MatchString(integ.Name) {
+		fmt.Fprintln(os.Stderr, "invalid integration name")
+		os.Exit(1)
+	}
+	if update {
+		updateIntegration(integ)
+	} else {
+		addIntegration(integ)
+	}
 }
+
+var namePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 func addIntegration(i plugins.Integration) {
 	i.Name = strings.ToLower(i.Name)
@@ -98,6 +104,14 @@ func addIntegration(i plugins.Integration) {
 	fmt.Println("integration added")
 }
 
+// Builders that only rotate outbound credentials do not own the inbound
+// checks. A different chain needs an explicit configuration edit.
+func compatibleAuth(current, replacement []plugins.AuthPluginConfig) bool {
+	return len(current) == 0 || len(replacement) == 0 || slices.EqualFunc(current, replacement, func(a, b plugins.AuthPluginConfig) bool {
+		return a.Type == b.Type
+	})
+}
+
 func updateIntegration(i plugins.Integration) {
 	i.Name = strings.ToLower(i.Name)
 	list, err := readConfig()
@@ -108,7 +122,23 @@ func updateIntegration(i plugins.Integration) {
 	found := false
 	for idx := range list {
 		if strings.EqualFold(list[idx].Name, i.Name) {
-			list[idx] = i
+			// Keep operator-defined rate limits and transport tuning.
+			existing := &list[idx]
+			if !compatibleAuth(existing.IncomingAuth, i.IncomingAuth) || !compatibleAuth(existing.OutgoingAuth, i.OutgoingAuth) {
+				fmt.Fprintln(os.Stderr, "update would replace a custom authentication chain, edit the configuration directly")
+				os.Exit(1)
+			}
+			// A TLS exception belongs only to the original destination.
+			if existing.Destination != i.Destination {
+				existing.TLSInsecureSkipVerify = false
+			}
+			existing.Name, existing.Destination = i.Name, i.Destination
+			if len(i.IncomingAuth) != 0 {
+				existing.IncomingAuth = i.IncomingAuth
+			}
+			if len(i.OutgoingAuth) != 0 {
+				existing.OutgoingAuth = i.OutgoingAuth
+			}
 			found = true
 			break
 		}
@@ -123,7 +153,7 @@ func updateIntegration(i plugins.Integration) {
 	fmt.Println("integration updated")
 }
 
-func deleteIntegration(name string) {
+func deleteIntegration(name string) bool {
 	name = strings.ToLower(name)
 	list, err := readConfig()
 	if err != nil {
@@ -133,14 +163,15 @@ func deleteIntegration(name string) {
 	for idx := range list {
 		if strings.EqualFold(list[idx].Name, name) {
 			list = append(list[:idx], list[idx+1:]...)
-			break
+			if err := writeConfig(list); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Println("integration deleted")
+			return true
 		}
 	}
-	if err := writeConfig(list); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	fmt.Println("integration deleted")
+	return false
 }
 
 func listIntegrations() {
@@ -154,35 +185,30 @@ func listIntegrations() {
 	}
 }
 
+type config struct {
+	Integrations []plugins.Integration `yaml:"integrations"`
+}
+
 func readConfig() ([]plugins.Integration, error) {
-	data, err := os.ReadFile(*file)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
+	var cfg config
+	if err := configfile.Read(*file, &cfg, true); err != nil {
 		return nil, err
 	}
-	var cfg struct {
-		Integrations []plugins.Integration `yaml:"integrations"`
-	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	if err := dec.Decode(&cfg); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, nil
+	names := make(map[string]bool, len(cfg.Integrations))
+	for _, entry := range cfg.Integrations {
+		name := strings.ToLower(entry.Name)
+		if !namePattern.MatchString(entry.Name) || names[name] {
+			return nil, fmt.Errorf("invalid or duplicate integration name")
 		}
-		return nil, err
+		names[name] = true
 	}
 	return cfg.Integrations, nil
 }
 
 func writeConfig(integrations []plugins.Integration) error {
-	cfg := struct {
-		Integrations []plugins.Integration `yaml:"integrations"`
-	}{integrations}
-	out, err := yaml.Marshal(&cfg)
+	out, err := yaml.Marshal(config{Integrations: integrations})
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(*file, out, 0644)
+	return configfile.Write(*file, out)
 }

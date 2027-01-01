@@ -35,7 +35,7 @@ func servicenowBuilder(args []string) (Integration, error) {
 	name := fs.String("name", "servicenow", "integration name")
 	domain := fs.String("domain", "", "ServiceNow instance domain, e.g. example.service-now.com")
 	token := fs.String("token", "", "secret reference for API token")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *token == "" || *domain == "" {

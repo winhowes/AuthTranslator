@@ -35,7 +35,7 @@ func workdayBuilder(args []string) (Integration, error) {
 	name := fs.String("name", "workday", "integration name")
 	domain := fs.String("domain", "", "workday domain, e.g. myorg.workday.com")
 	token := fs.String("token", "", "secret reference for API token")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *token == "" || *domain == "" {

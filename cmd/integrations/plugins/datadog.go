@@ -38,7 +38,7 @@ func datadogBuilder(args []string) (Integration, error) {
 	name := fs.String("name", "datadog", "integration name")
 	api := fs.String("api-key", "", "secret reference for API key")
 	app := fs.String("app-key", "", "secret reference for application key")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *api == "" || *app == "" {

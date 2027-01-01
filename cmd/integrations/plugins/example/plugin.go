@@ -21,7 +21,7 @@ func init() { integrationplugins.Register("example", builder) }
 func builder(args []string) (integrationplugins.Integration, error) {
 	fs := flag.NewFlagSet("example", flag.ContinueOnError)
 	name := fs.String("name", "example", "integration name")
-	if err := fs.Parse(args); err != nil {
+	if err := integrationplugins.ParseFlags(fs, args); err != nil {
 		return integrationplugins.Integration{}, err
 	}
 	return Example(*name), nil

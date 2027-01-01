@@ -926,7 +926,7 @@ func TestRemoveEntryWriteError(t *testing.T) {
 	oldWrite := writeFile
 	oldExit := exitFunc
 	oldFile := *file
-	writeFile = func(string, []byte, os.FileMode) error {
+	writeFile = func(string, []byte) error {
 		return fmt.Errorf("write fail")
 	}
 	exitFunc = func(code int) {
@@ -1087,6 +1087,26 @@ func TestMainEditFailuresReturnNonzero(t *testing.T) {
 		cmd.Env = append(os.Environ(), "GO_WANT_ALLOWLIST_HELPER=1")
 		if out, err := cmd.CombinedOutput(); err == nil || len(out) == 0 || cmd.ProcessState.ExitCode() != 1 {
 			t.Fatalf("%s returned %v with output %s", op, err, out)
+		}
+	}
+}
+
+func TestRejectTrailingArguments(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "allowlist.yaml")
+	orig := "[]\n"
+	if err := os.WriteFile(path, []byte(orig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []string{"add", "remove", "list"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAllowlistMainHelper$", "--", operation, "-integration", "slack", "-caller", "user", "-capability", fullAccessCapability, "extra", "-file", "other.yaml")
+		cmd.Env = append(os.Environ(), "GO_WANT_ALLOWLIST_HELPER=1")
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err == nil || len(out) == 0 {
+			t.Errorf("%s accepted extra arguments: %q", operation, out)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != orig {
+			t.Fatalf("%s edited the default policy: %v", operation, err)
 		}
 	}
 }

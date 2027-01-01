@@ -36,7 +36,7 @@ func slackBuilder(args []string) (Integration, error) {
 	name := fs.String("name", "slack", "integration name")
 	token := fs.String("token", "", "secret reference for API token")
 	sign := fs.String("signing-secret", "", "secret reference for signing secret")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *token == "" || *sign == "" {
