@@ -196,4 +196,6 @@ Use only fields the upstream keeps private. Body replacement does no JSON or for
 3. Describe inputs and mutations with `FieldReader` or `FieldWriter` on parsed parameters for `-check`. Strip verified credentials with `AuthStripper`.
 4. Implement `CallerAuthenticator` to verify and return a required ID together, or `Identifier` for an optional ID after authentication. Use stable, non-secret IDs visible to logs and metrics. Empty values, `*`, surrounding whitespace and control characters are invalid. Call [`SetVerifiedToken`](../app/auth/bearer.go) only for a verified bearer credential bound to that caller.
 
+Use [`GetBody`](../app/auth/body.go) for a read-only snapshot and `SetBody` to replace it before signing. Replacement closes the previous stream, updates length and removes stale digest fields.
+
 For errors, use [`-check`](runtime.md#check-configuration-before-starting) and the logged integration and plugin names. Provider errors are withheld because they can contain credentials.

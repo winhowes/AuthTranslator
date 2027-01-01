@@ -20,12 +20,13 @@ func TestBodyHMAC(t *testing.T) {
 	io.WriteString(mac, "v1:123:payload")
 	sig := "v1=" + hex.EncodeToString(mac.Sum(nil))
 	for _, headers := range [][]string{nil, {sig, sig}, {"v2=" + sig[3:]}, {"v1=3"}, {"v1=" + strings.Repeat("z", 64)}} {
-		req := httptest.NewRequest("POST", "/hook", strings.NewReader("payload"))
+		body := strings.NewReader("payload")
+		req := httptest.NewRequest("POST", "/hook", body)
 		req.Header[cfg.Header] = headers
 		if cfg.Verify(t.Context(), req, "v1:123:") {
 			t.Fatalf("accepted malformed signature %v", headers)
 		}
-		if _, ok := req.Context().Value(bodyKey{}).([]byte); ok {
+		if body.Len() != len("payload") {
 			t.Fatal("read body before validating signature syntax")
 		}
 	}

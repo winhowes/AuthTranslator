@@ -12,12 +12,22 @@ import (
 	"strings"
 	"testing"
 
+	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
 )
 
 func TestHMACOutgoingAddAuth(t *testing.T) {
-	r := &http.Request{Header: http.Header{}, Body: io.NopCloser(strings.NewReader("hello"))}
+	r, err := http.NewRequest("POST", "http://service/", strings.NewReader("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authplugins.GetBody(r); err != nil {
+		t.Fatal(err)
+	}
+	// A previous plugin replaced the body with another of the same length.
+	r.Body.Close()
+	r.Body = io.NopCloser(strings.NewReader("hello"))
 	p := HMACSignature{}
 	t.Setenv("SECRET", "key")
 	cfg, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:SECRET"}})
@@ -35,6 +45,17 @@ func TestHMACOutgoingAddAuth(t *testing.T) {
 	expected := hex.EncodeToString(mac.Sum(nil))
 	if got := r.Header.Get("X-Signature"); got != expected {
 		t.Fatalf("expected %s, got %s", expected, got)
+	}
+	retry, err := r.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retry.Close()
+	for _, stream := range []io.Reader{r.Body, retry} {
+		data, err := io.ReadAll(stream)
+		if err != nil || string(data) != "hello" {
+			t.Fatalf("signature and wire body disagree: %q %v", data, err)
+		}
 	}
 }
 
