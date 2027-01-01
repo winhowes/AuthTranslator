@@ -2,8 +2,10 @@ package urlpath
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
@@ -34,7 +36,18 @@ func (u *URLPathAuth) ParseParams(m map[string]interface{}) (interface{}, error)
 
 func (u *URLPathAuth) Authenticate(ctx context.Context, r *http.Request, p interface{}) bool {
 	cfg, ok := p.(*inParams)
-	if !ok {
+	if !ok || cfg == nil {
+		return false
+	}
+	// Match one complete segment, preserving the original escaping of
+	// preceding segments even when the path contains an encoded slash.
+	raw := r.URL.EscapedPath()
+	cut := strings.LastIndexByte(raw, '/')
+	if cut < 0 {
+		return false
+	}
+	token, _ := url.PathUnescape(raw[cut+1:])
+	if !authplugins.ValidPathSegment(token) {
 		return false
 	}
 	for _, ref := range cfg.Secrets {
@@ -42,9 +55,13 @@ func (u *URLPathAuth) Authenticate(ctx context.Context, r *http.Request, p inter
 		if err != nil {
 			continue
 		}
-		suffix := "/" + sec
-		if strings.HasSuffix(r.URL.Path, suffix) {
-			r.URL.Path = strings.TrimSuffix(r.URL.Path, suffix)
+		if subtle.ConstantTimeCompare([]byte(token), []byte(sec)) == 1 {
+			prefix := raw[:cut]
+			if prefix == "" {
+				prefix = "/"
+			}
+			r.URL.Path, _ = url.PathUnescape(prefix)
+			r.URL.RawPath = prefix
 			r.RequestURI = r.URL.RequestURI()
 			return true
 		}

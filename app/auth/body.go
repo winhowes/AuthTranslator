@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 )
 
@@ -42,7 +43,7 @@ func GetBody(r *http.Request) ([]byte, error) {
 		orig = http.NoBody
 	}
 	var reader io.Reader = orig
-	if MaxBodySize > 0 {
+	if MaxBodySize > 0 && MaxBodySize < math.MaxInt64 {
 		reader = io.LimitReader(orig, MaxBodySize+1)
 	}
 
@@ -66,7 +67,38 @@ func SetBody(r *http.Request, b []byte) error {
 	if MaxBodySize > 0 && int64(len(b)) > MaxBodySize {
 		return ErrBodyTooLarge
 	}
-	body := append([]byte(nil), b...)
+	resetBody(r, append([]byte(nil), b...))
+	return nil
+}
+
+// ReplaceBody uses a single allocation for the result and leaves the original
+// body readable on failure. A successful change updates cached and replay data.
+func ReplaceBody(r *http.Request, find, replacement []byte) error {
+	if len(find) == 0 {
+		return errors.New("missing body search value")
+	}
+	body, err := GetBody(r)
+	if err != nil {
+		return err
+	}
+	count := bytes.Count(body, find)
+	if count == 0 {
+		return nil
+	}
+	if growth := int64(len(replacement) - len(find)); MaxBodySize > 0 && growth > 0 && int64(count) > (MaxBodySize-int64(len(body)))/growth {
+		return ErrBodyTooLarge
+	}
+	_ = r.Body.Close()
+	resetBody(r, bytes.ReplaceAll(body, find, replacement))
+	return nil
+}
+
+func resetBody(r *http.Request, body []byte) {
+	r.Header.Del("Content-Length")
+	r.Header.Del("Content-MD5")
+	r.Header.Del("Digest")
+	r.Header.Del("Content-Digest")
+	r.Header.Del("Repr-Digest")
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
 	// Preserve replayability only when the request was already replayable.
@@ -75,5 +107,4 @@ func SetBody(r *http.Request, b []byte) error {
 	}
 	ctx := context.WithValue(r.Context(), bodyKey{}, body)
 	*r = *r.WithContext(ctx)
-	return nil
 }

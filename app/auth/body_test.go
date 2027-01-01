@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -198,5 +199,61 @@ func TestSetBodyUpdatesReplay(t *testing.T) {
 	got, err := io.ReadAll(replay)
 	if err != nil || string(got) != "new" {
 		t.Fatalf("replayed stale body %q: %v", got, err)
+	}
+}
+
+func TestReplaceBody(t *testing.T) {
+	old := MaxBodySize
+	MaxBodySize = 8
+	t.Cleanup(func() { MaxBodySize = old })
+	r, err := http.NewRequest("POST", "http://fixture/", bytes.NewReader([]byte("axa")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Length", "3")
+	r.Header.Set("Content-Digest", "old")
+	if err := ReplaceBody(r, nil, nil); err == nil {
+		t.Fatal("accepted empty needle")
+	}
+	if err := ReplaceBody(&http.Request{Body: errReadCloser{}}, []byte("x"), nil); err == nil {
+		t.Fatal("ignored read error")
+	}
+	if err := ReplaceBody(r, []byte("a"), []byte("1234")); err != ErrBodyTooLarge {
+		t.Fatal("ignored expansion limit")
+	}
+	if err := ReplaceBody(r, []byte("b"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceBody(r, []byte("a"), []byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if r.Header.Get("Content-Length") != "" || r.Header.Get("Content-Digest") != "" || r.ContentLength != 7 {
+		t.Fatal("stale length")
+	}
+	body, err := GetBody(r)
+	if err != nil || string(body) != "abcxabc" {
+		t.Fatalf("unexpected cache %q", body)
+	}
+	replay, err := r.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Close()
+	for _, stream := range []io.Reader{replay, r.Body} {
+		b, err := io.ReadAll(stream)
+		if err != nil || !bytes.Equal(b, body) {
+			t.Fatal("cache and body disagree")
+		}
+	}
+}
+
+func TestGetBodyMaximumLimit(t *testing.T) {
+	prev := MaxBodySize
+	t.Cleanup(func() { MaxBodySize = prev })
+	MaxBodySize = math.MaxInt64
+	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString("preserve me"))
+	body, err := GetBody(r)
+	if err != nil || string(body) != "preserve me" {
+		t.Fatalf("body at maximum configured limit = %q, %v", body, err)
 	}
 }

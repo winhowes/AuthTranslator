@@ -195,3 +195,50 @@ func TestURLPathParseParamsTypeMismatch(t *testing.T) {
 		t.Fatal("expected type error")
 	}
 }
+
+func TestURLPathPreservesEscapedSegments(t *testing.T) {
+	t.Setenv("URL_ESCAPE", "a?#%+b")
+	in, out := URLPathAuth{}, URLPathAuthOut{}
+	opts := map[string]any{"secrets": []string{"env:URL_ESCAPE"}}
+	ic, _ := in.ParseParams(opts)
+	oc, _ := out.ParseParams(opts)
+	for _, start := range []string{"/a%2Fb", "/a%2f", "/a%20b", ""} {
+		u, err := url.Parse("https://test.example" + start + "?key=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &http.Request{URL: u}
+		if err := out.AddAuth(t.Context(), r, oc); err != nil {
+			t.Fatal(err)
+		}
+		if r.RequestURI != start+"/"+url.PathEscape("a?#%+b")+"?key=1" {
+			t.Errorf("wrong escaped path %s", r.RequestURI)
+		}
+		if !in.Authenticate(t.Context(), r, ic) {
+			t.Fatal("round trip failed")
+		}
+		if start == "" {
+			start = "/"
+		}
+		if r.RequestURI != start+"?key=1" || u.EscapedPath() != start || u.RawPath != start {
+			t.Errorf("failed to strip to %q: %s", start, r.RequestURI)
+		}
+	}
+}
+
+func TestURLPathRejectsAmbiguousCredential(t *testing.T) {
+	in, out := URLPathAuth{}, URLPathAuthOut{}
+	opts := map[string]any{"secrets": []string{"dangerousLiteral:a/b"}}
+	ic, _ := in.ParseParams(opts)
+	oc, _ := out.ParseParams(opts)
+	for _, target := range []string{"noslash", "/a/b", "/a%2Fb", "/a/"} {
+		u, _ := url.Parse(target)
+		r := &http.Request{URL: u}
+		if in.Authenticate(t.Context(), r, ic) {
+			t.Error("accepted multiple segments")
+		}
+		if err := out.AddAuth(t.Context(), r, oc); err == nil || u.String() != target {
+			t.Error("changed path for invalid secret")
+		}
+	}
+}

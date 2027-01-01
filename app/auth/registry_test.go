@@ -147,3 +147,14 @@ func TestValidCallerID(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialPathSegment(t *testing.T) {
+	for _, s := range []string{"", ".", "..", "x/y", "x\\y", "a\nb", "\xff"} {
+		if ValidPathSegment(s) {
+			t.Errorf("accepted %q", s)
+		}
+	}
+	if !ValidPathSegment("a?#%+b") {
+		t.Error("invalidated escapable token")
+	}
+}

@@ -1698,3 +1698,60 @@ func TestUpstreamErrorsStayPrivate(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialPathAndSelectedReplacement(t *testing.T) {
+	var calls atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.RequestURI != "/base/a%2Fb/FILL/out%3Fbound?fixed=FILL&other=FILL&key=a%26b" {
+			t.Errorf("unexpected request target %s", r.RequestURI)
+		}
+		if r.Header.Get("X-Api-Key") != "a&b" || r.Header.Get("X-Other") != "FILL" {
+			t.Error("incorrect header substitution")
+		}
+		if body, err := io.ReadAll(r.Body); err != nil || string(body) != "FILL" {
+			t.Error("unexpected body substitution")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	pathAuth := func(s string) AuthPluginConfig {
+		return AuthPluginConfig{Type: "url_path", Params: map[string]any{"secrets": []string{"dangerousLiteral:" + s}}}
+	}
+	i := &Integration{
+		Name: "selected-replacement", Destination: backend.URL + "/base?fixed=FILL",
+		InRateLimit: 100, OutRateLimit: 100,
+		IncomingAuth: []AuthPluginConfig{pathAuth("inbound")},
+		OutgoingAuth: []AuthPluginConfig{
+			{Type: "find_replace", Params: map[string]any{
+				"find_secret": "dangerousLiteral:FILL", "replace_secret": "dangerousLiteral:a&b",
+				"headers": []string{"X-Api-Key"}, "query": []string{"key"},
+			}},
+			pathAuth("out?bound"),
+		},
+	}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	for _, tc := range []struct {
+		end  string
+		want int
+	}{
+		{"%2Finbound", http.StatusUnauthorized},
+		{"/in%62ound", http.StatusNoContent},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "http://gateway/a%2Fb/FILL"+tc.end+"?other=FILL&key=FILL", strings.NewReader("FILL"))
+		r.Header.Set("X-AT-Int", i.Name)
+		r.Header.Set("X-Api-Key", "FILL")
+		r.Header.Set("X-Other", "FILL")
+		rec := httptest.NewRecorder()
+		proxyHandler(rec, r)
+		if rec.Code != tc.want {
+			t.Fatalf("path %s returned status %d, want %d", tc.end, rec.Code, tc.want)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Errorf("unexpected upstream calls %d", calls.Load())
+	}
+}

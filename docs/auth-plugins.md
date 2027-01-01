@@ -40,7 +40,7 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 | Outbound  | `token`            | Adds a token header on outgoing requests. |
 | Outbound  | `passthrough`      | Does nothing; useful when upstream handles auth. |
 | Outbound  | `url_path`         | Appends a secret segment to the request path. |
-| Outbound  | `find_replace`     | Replaces occurrences of one secret value with another across the URL, headers and body. |
+| Outbound  | `find_replace`     | Replaces placeholders only in selected request fields. |
 ---
 
 ## Detailed examples
@@ -199,6 +199,10 @@ Supports both Envoy's legacy text XFCC and JSON XFCC header formats.
 Use this only when your edge Envoy/Gateway is trusted to sanitize and set the
 XFCC header. Use a complete trust domain and a trailing slash when limiting identities by namespace prefix. Failed authentication logs include the configured header name and number of values. Certificate data and rejected identities are omitted.
 
+### Inbound and outbound `url_path`
+
+Use `secrets` for a credential that occupies one complete path segment. Incoming authentication verifies and removes the last segment before policy checks. Outgoing authentication appends a new segment. Both preserve escaping in the rest of the path and leave the query untouched. Credentials containing a slash, backslash, control character or invalid UTF-8 are rejected, as are `.` and `..`. Prefer a header credential when the service supports one. URL credentials may be visible in access logs outside this proxy.
+
 ### Outbound `find_replace`
 
 ```yaml
@@ -207,10 +211,21 @@ outgoing_auth:
     params:
       find_secret: env:FIND
       replace_secret: env:REPLACE
+      headers: [X-Api-Key]
 ```
 
-Replaces every occurrence of the secret referenced by `find_secret` with
-the value from `replace_secret` across the URL, headers and body. The search string must be nonempty. An empty replacement removes matches. Both the input body and the result must fit `-max_body_size` (10 MiB by default).
+Choose at least one target. Existing configurations must add the appropriate fields when upgrading.
+
+| Target | What changes |
+| --- | --- |
+| `headers: [X-Api-Key]` | Values of named, single-valued headers. Routing, framing, forwarding and WebSocket negotiation headers are reserved. |
+| `query: [api_key]` | Decoded values of the named parameters. Replaced values are URL-encoded and unrelated pairs retain their original spelling and order. |
+| `path: true` | Matching text inside individual path segments. A replacement cannot create an empty segment, a relative path or a separator. |
+| `body: true` | Literal bytes in the unencoded body, subject to `-max_body_size` before and after replacement. Leave this off for streaming requests. |
+
+The search value must be nonempty. An empty replacement deletes matching text. The scheme, authority, header names and query keys stay unchanged. The proxy limits replacement bytes inserted into URL and header fields to 1 MiB in total, before escaping.
+
+Use only routes and fields whose values the upstream keeps private. Body replacement operates on bytes and does not escape JSON or form data. Put body substitutions before outgoing body signatures.
 
 ### Outbound `azure_managed_identity`
 

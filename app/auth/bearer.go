@@ -52,6 +52,12 @@ func ValidCallerID(id string) bool {
 	return id != "" && id != "*" && utf8.ValidString(id) && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
 }
 
+// ValidPathSegment excludes relative paths, delimiters and controls from a
+// credential inserted as a single URL path segment.
+func ValidPathSegment(s string) bool {
+	return s != "" && s != "." && s != ".." && utf8.ValidString(s) && !strings.ContainsAny(s, "/\\") && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
 type verifiedTokenKey struct{}
 type verifiedToken struct {
 	params         any
