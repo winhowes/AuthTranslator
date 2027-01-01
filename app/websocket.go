@@ -43,18 +43,27 @@ func newWebSocketProxy(proxy *httputil.ReverseProxy, tr *http.Transport) *httput
 
 // Remove connection-nominated fields before adding credentials. Otherwise
 // ReverseProxy would strip freshly injected headers at the caller's direction.
-func stripConnectionHeaders(h http.Header) {
+func stripConnectionHeaders(h http.Header) bool {
 	connection := h.Values("Connection")
 	if len(connection) == 0 {
-		return
+		return true
 	}
 	upgrade := httpguts.HeaderValuesContainsToken(connection, "upgrade")
 	for _, value := range connection {
 		for name := range strings.SplitSeq(value, ",") {
-			name = strings.TrimSpace(name)
-			if !strings.EqualFold(name, "Upgrade") {
-				h.Del(name)
+			name = http.CanonicalHeaderKey(strings.TrimSpace(name))
+			// Reject ambiguous routing, framing and origin metadata instead
+			// of silently changing the meaning of the authenticated request.
+			switch name {
+			case "Upgrade":
+				continue
+			case "Host", "Origin", "Content-Type", "Content-Encoding", "Content-Length", "Transfer-Encoding", "Trailer", "X-At-Int", "X-At-Destination":
+				return false
 			}
+			if strings.HasPrefix(name, "Sec-Websocket-") {
+				return false
+			}
+			h.Del(name)
 		}
 	}
 	if upgrade {
@@ -62,6 +71,7 @@ func stripConnectionHeaders(h http.Header) {
 	} else {
 		h.Del("Connection")
 	}
+	return true
 }
 
 func webSocketHandshake(r *http.Request, scheme string) (bool, int) {

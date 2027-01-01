@@ -38,6 +38,19 @@ type OutgoingAuthPlugin interface {
 	OptionalParams() []string
 }
 
+// OutgoingFields describes a plugin's request mutations at configuration time.
+type OutgoingFields struct {
+	Headers     []string
+	ChangesBody bool
+	SignsBody   bool
+}
+
+// FieldWriter can be implemented by parsed outgoing parameters. The proxy
+// validates the full chain before publishing it, including default headers.
+type FieldWriter interface {
+	OutgoingFields() OutgoingFields
+}
+
 // CredentialInvalidator is an optional outgoing plugin hook. A 401 from
 // the upstream can retire the exact credential sent without replaying the
 // request or invalidating a newer credential from another request.

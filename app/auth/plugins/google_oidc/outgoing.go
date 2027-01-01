@@ -32,6 +32,10 @@ var MetadataHost = "http://metadata.google.internal"
 // HTTPClient is used for metadata requests and can be overridden in tests.
 var HTTPClient = &http.Client{Timeout: 5 * time.Second}
 
+func (p *googleOIDCParams) OutgoingFields() authplugins.OutgoingFields {
+	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+}
+
 func (g *GoogleOIDC) Name() string { return "google_oidc" }
 
 func (g *GoogleOIDC) RequiredParams() []string {

@@ -15,6 +15,10 @@ type outParams = inParams
 // BasicAuthOut sets HTTP Basic credentials on outbound requests.
 type BasicAuthOut struct{}
 
+func (p *inParams) OutgoingFields() authplugins.OutgoingFields {
+	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+}
+
 func (b *BasicAuthOut) Name() string             { return "basic" }
 func (b *BasicAuthOut) RequiredParams() []string { return []string{"secrets"} }
 func (b *BasicAuthOut) OptionalParams() []string { return []string{"header", "prefix"} }

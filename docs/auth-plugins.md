@@ -6,6 +6,10 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 * **Policy checks** run after authentication and rate limiting. A denylist match or failed allowlist check returns 403.
 * **Outgoing plugins** run in order after these checks. They modify the upstream request. An authentication failure returns 401 without sending it.
 
+Configure one outgoing writer per header. For example, a signed JWT and a service token need distinct output headers. Names are compared case-insensitively after applying defaults. The proxy rejects routing, framing, forwarding, WebSocket negotiation and internal headers as credential targets. A `find_replace` entry must run before any HMAC plugin that signs the body it changes. A conflicting chain fails to load, leaving the previous configuration active on reload.
+
+The proxy removes client-supplied `X-TLS-Client-CN` before policy checks and forwarding. Only outgoing `mtls` sets this header from its configured certificate when the common name is present. Upstreams should verify the certificate on the TLS connection.
+
 > **Tip** Any plugin can be swapped at runtime – just edit `config.yaml` and send `SIGHUP` (or run with `-watch`).
 
 > Need help sourcing credentials for a plugin? See the [Secret Back‑Ends](secret-backends.md) reference.
@@ -275,13 +279,19 @@ type OutgoingAuthPlugin interface {
    }
    ```
 
-   Incoming plugins may additionally implement the `Identifier` interface to expose a caller ID.
+   Incoming plugins may implement `Identifier` to expose a caller ID. Parsed outgoing parameters can implement `authplugins.FieldWriter` to declare output fields for configuration validation. List the actual header names after applying defaults. Set `ChangesBody` for a body rewrite or `SignsBody` for a signature over the body.
+
+   ```go
+   func (p *outParams) OutgoingFields() authplugins.OutgoingFields {
+       return authplugins.OutgoingFields{Headers: []string{p.Header}}
+   }
+   ```
 3. Register the plugin in `init()`:
 
    ```go
    authplugins.RegisterIncoming(&MyPlugin{}) // or RegisterOutgoing
    ```
-4. `go test ./app/...` – the main binary picks it up automatically.
+4. Add a blank import in `app/auth/plugins/plugins.go` to link the plugin into the binary. Run `go test ./app/...`.
 
 A minimal example lives in [`app/auth/plugins/example`](../app/auth/plugins/example).
 
@@ -305,22 +315,9 @@ Return a *stable, non‑secret* string – e.g. the JWT `sub` or an mTLS SAN –
 | JWT             | `sub` claim  | Unique per user/service  |
 | mTLS            | Common name or URI SAN | Verified client identity |
 | Basic           | username     | Simple & obvious         |
-| Webhook         | delivery ID  | Matches upstream retries |
 
+The proxy uses caller IDs for policy lookups and rate limiting. Logs and custom metrics plugins can also see these values. Avoid using tokens, secrets or per-request delivery IDs. When no plugin supplies an ID, the proxy uses the wildcard for policy selection and the peer address for rate limiting.
 
-Identifiers flow through to:
+### Troubleshooting
 
-* `allowlist.yaml` lookups
-* Rate‑limit keys (`<callerID>:<integration>`)
-* Logs & Prometheus metrics
-
----
-
-### Debugging Tips
-
-|   |
-| - |
-
-* Use `-log-level DEBUG` to dump request headers after plugin injection (redacted for secrets).
-
----
+For a failed outgoing authentication check, look for the integration and plugin names in the log. The proxy omits provider errors because they may contain sensitive data. Check the named plugin's configuration and confirm that its required secret references are accessible to the service account.

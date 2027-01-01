@@ -608,3 +608,26 @@ func TestMTLSVerifiedURI(t *testing.T) {
 		t.Fatal("unknown identity mode")
 	}
 }
+
+func TestOutgoingCertificateIdentityField(t *testing.T) {
+	for _, cn := range []string{"", "client", "line\nbreak"} {
+		t.Run(cn, func(t *testing.T) {
+			cert := tls.Certificate{Certificate: [][]byte{{1}}, Leaf: &x509.Certificate{Subject: pkix.Name{CommonName: cn}}}
+			cfg := &outParams{transport: &http.Transport{TLSClientConfig: &tls.Config{Certificates: []tls.Certificate{cert}}}}
+			req := httptest.NewRequest(http.MethodGet, "https://example.com", nil)
+			req.Header.Set("X-TLS-Client-CN", "incoming")
+			err := (&MTLSAuthOut{}).AddAuth(t.Context(), req, cfg)
+			if (err != nil) != (cn == "line\nbreak") {
+				t.Errorf("unexpected identity result: %v", err)
+			}
+			values := req.Header.Values("X-TLS-Client-CN")
+			if cn == "client" {
+				if len(values) != 1 || values[0] != cn {
+					t.Fatalf("unexpected common name %q", values)
+				}
+			} else if len(values) != 0 {
+				t.Fatal("forwarded an invalid or caller-supplied identity")
+			}
+		})
+	}
+}

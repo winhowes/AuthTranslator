@@ -57,6 +57,10 @@ type tokenResponse struct {
 // OAuth2 obtains access tokens to attach to requests to a configured upstream.
 type OAuth2 struct{}
 
+func (p *oauth2Params) OutgoingFields() authplugins.OutgoingFields {
+	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+}
+
 func (o *OAuth2) Name() string             { return "oauth2" }
 func (o *OAuth2) RequiredParams() []string { return []string{"token_url"} }
 func (o *OAuth2) OptionalParams() []string {

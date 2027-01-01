@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -87,7 +90,7 @@ func (failingPlugin) ParseParams(params map[string]interface{}) (interface{}, er
 }
 
 func (failingPlugin) AddAuth(context.Context, *http.Request, interface{}) error {
-	return fmt.Errorf("boom")
+	return fmt.Errorf("provider-private-detail")
 }
 
 func (failingPlugin) RequiredParams() []string { return nil }
@@ -1293,6 +1296,10 @@ func TestProxyHandlerStaticAddAuthSeesResolvedDestination(t *testing.T) {
 }
 
 func TestProxyHandlerOutgoingAuthError(t *testing.T) {
+	var output strings.Builder
+	oldLogger := logger
+	logger = slog.New(slog.NewTextHandler(&output, nil))
+	t.Cleanup(func() { logger = oldLogger })
 	denylists.Lock()
 	denylists.m = make(map[string]map[string][]CallRule)
 	denylists.Unlock()
@@ -1320,6 +1327,10 @@ func TestProxyHandlerOutgoingAuthError(t *testing.T) {
 	beforeInternal := promCounterValue(t, `authtranslator_internal_responses_total{integration="fail-auth",code="401",reason="outgoing_auth_failure"}`)
 
 	proxyHandler(rr, req)
+
+	if strings.Contains(output.String()+rr.Body.String(), "provider-private-detail") || !strings.Contains(output.String(), "plugin=failing") {
+		t.Fatal("missing plugin context or exposed private error detail")
+	}
 
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
@@ -1633,6 +1644,9 @@ func TestProxyRoutingBoundaries(t *testing.T) {
 		{"encoded dot", func(r *http.Request) { r.URL, _ = url.Parse("/%2E%2e/y") }},
 		{"backslash", func(r *http.Request) { r.URL.Path = "/x\\y" }},
 		{"control", func(r *http.Request) { r.URL.Path = "/x\x00y" }},
+		{"origin nomination", func(r *http.Request) { r.Header.Set("Connection", "keep-alive, ORIGIN") }},
+		{"content nomination", func(r *http.Request) { r.Header.Set("Connection", "Content-Encoding") }},
+		{"protocol nomination", func(r *http.Request) { r.Header.Set("Connection", "Upgrade, sec-websocket-protocol") }},
 		{"query collision", func(r *http.Request) { r.URL.RawQuery = "fix%65d=sensitive" }},
 		{"invalid encoding", func(r *http.Request) { r.URL.RawQuery = "x=%zz" }},
 		{"valid", nil},
@@ -1748,5 +1762,57 @@ func TestCredentialPathAndSelectedReplacement(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Errorf("unexpected upstream calls %d", calls.Load())
+	}
+}
+
+func TestSignFinalBodyAndDropUntrustedMetadata(t *testing.T) {
+	var calls atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "final value" {
+			t.Errorf("unexpected forwarded body %q, %v", body, err)
+		}
+		mac := hmac.New(sha256.New, []byte("body-key"))
+		mac.Write(body)
+		if r.Header.Get("X-Signature") != hex.EncodeToString(mac.Sum(nil)) || len(r.Header.Values("X-Signature")) != 1 {
+			t.Error("signature did not cover final body")
+		}
+		if r.Header.Get("X-TLS-Client-CN") != "" || len(r.Trailer) != 0 {
+			t.Error("forwarded client certificate assertion or request trailers")
+		}
+		w.Header().Add("Trailer", "X-Response-Result")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, "ok")
+		w.Header().Set("X-Response-Result", "complete")
+	}))
+	defer backend.Close()
+	i := &Integration{Name: "body-order", Destination: backend.URL, InRateLimit: 20, OutRateLimit: 20, OutgoingAuth: []AuthPluginConfig{
+		{Type: "find_replace", Params: map[string]any{"find_secret": "dangerousLiteral:old", "replace_secret": "dangerousLiteral:final", "body": true}},
+		{Type: "hmac_signature", Params: map[string]any{"secrets": []string{"dangerousLiteral:body-key"}}},
+	}}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	front := httptest.NewServer(http.HandlerFunc(serveRequest))
+	defer front.Close()
+	r, err := http.NewRequest(http.MethodPost, front.URL, strings.NewReader("old value"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("X-AT-Int", i.Name)
+	r.Header.Set("X-TLS-Client-CN", "untrusted")
+	r.Header.Set("X-Signature", "incoming")
+	r.ContentLength = -1
+	r.Trailer = http.Header{"X-Signature": {"late-value"}, "X-AT-Destination": {"untrusted"}}
+	res, err := front.Client().Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != http.StatusOK || string(data) != "ok" || res.Trailer.Get("X-Response-Result") != "complete" || calls.Load() != 1 {
+		t.Errorf("unexpected response: %d, %q, trailers %v, calls %d, err %v", res.StatusCode, data, res.Trailer, calls.Load(), err)
 	}
 }

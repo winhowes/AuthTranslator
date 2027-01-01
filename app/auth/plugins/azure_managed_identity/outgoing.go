@@ -36,6 +36,10 @@ var MetadataHost = "http://169.254.169.254"
 // HTTPClient performs metadata HTTP requests. It can be swapped in tests.
 var HTTPClient = &http.Client{Timeout: 5 * time.Second}
 
+func (p *azureManagedIdentityParams) OutgoingFields() authplugins.OutgoingFields {
+	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+}
+
 func (a *AzureManagedIdentity) Name() string { return "azure_managed_identity" }
 
 func (a *AzureManagedIdentity) RequiredParams() []string { return []string{"resource"} }

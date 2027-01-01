@@ -1279,3 +1279,33 @@ func TestDestinationQueryCannotBeOverridden(t *testing.T) {
 		}
 	}
 }
+
+func TestOutgoingFieldValidation(t *testing.T) {
+	header := func(name string) AuthPluginConfig {
+		return AuthPluginConfig{Type: "token", Params: map[string]any{"header": name, "secrets": []string{"env:EXAMPLE"}}}
+	}
+	bearer := AuthPluginConfig{Type: "jwt", Params: map[string]any{"secrets": []string{"env:JWT_SIGNING"}}}
+	sign := AuthPluginConfig{Type: "hmac_signature", Params: map[string]any{"secrets": []string{"env:BODY_KEY"}}}
+	body := AuthPluginConfig{Type: "find_replace", Params: map[string]any{"find_secret": "env:SEARCH", "replace_secret": "env:VALUE", "body": true}}
+	edit := AuthPluginConfig{Type: "find_replace", Params: map[string]any{"find_secret": "env:SEARCH", "replace_secret": "env:VALUE", "headers": []string{"X-ID"}}}
+	for _, tc := range []struct {
+		name    string
+		plugins []AuthPluginConfig
+		valid   bool
+	}{
+		{"reserved", []AuthPluginConfig{header("Sec-WebSocket-Key")}, false},
+		{"forwarding", []AuthPluginConfig{header("X-Forwarded-For")}, false},
+		{"default header collision", []AuthPluginConfig{bearer, header("authorization")}, false},
+		{"signature collision", []AuthPluginConfig{header("x-SIGNATURE"), sign}, false},
+		{"target collision", []AuthPluginConfig{header("x-id"), edit}, false},
+		{"late body mutation", []AuthPluginConfig{sign, bearer, body}, false},
+		{"distinct destinations", []AuthPluginConfig{body, sign, bearer, edit, header("X-Extra")}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := &Integration{Name: "validate-writes", Destination: "https://service.example", OutgoingAuth: tc.plugins}
+			if err := prepareIntegration(i); (err == nil) != tc.valid {
+				t.Errorf("validation returned %v, want valid=%v", err, tc.valid)
+			}
+		})
+	}
+}
