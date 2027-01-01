@@ -1,6 +1,8 @@
 package plugins
 
 import (
+	"errors"
+	"flag"
 	"sort"
 	"strings"
 )
@@ -24,4 +26,16 @@ func List() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// ParseFlags ensures that a stray positional argument cannot silently
+// terminate flag parsing and discard later options.
+func ParseFlags(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected arguments, put global flags before the command")
+	}
+	return nil
 }

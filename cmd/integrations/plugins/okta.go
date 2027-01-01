@@ -35,7 +35,7 @@ func oktaBuilder(args []string) (Integration, error) {
 	name := fs.String("name", "okta", "integration name")
 	domain := fs.String("domain", "", "okta domain, e.g. myorg.okta.com")
 	token := fs.String("token", "", "secret reference for API token")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *token == "" || *domain == "" {

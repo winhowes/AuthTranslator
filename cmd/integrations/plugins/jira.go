@@ -39,7 +39,7 @@ func jiraBuilder(args []string) (Integration, error) {
 	name := fs.String("name", "jira", "integration name")
 	token := fs.String("token", "", "secret reference for API token")
 	domain := fs.String("domain", "api.atlassian.com", "jira domain")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *token == "" {

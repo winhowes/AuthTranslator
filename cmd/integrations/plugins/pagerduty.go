@@ -29,7 +29,7 @@ func pagerdutyBuilder(args []string) (Integration, error) {
 	fs := flag.NewFlagSet("pagerduty", flag.ContinueOnError)
 	name := fs.String("name", "pagerduty", "integration name")
 	token := fs.String("token", "", "secret reference for API token")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *token == "" {

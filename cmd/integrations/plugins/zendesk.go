@@ -35,7 +35,7 @@ func zendeskBuilder(args []string) (Integration, error) {
 	name := fs.String("name", "zendesk", "integration name")
 	domain := fs.String("domain", "", "Zendesk domain, e.g. example.zendesk.com")
 	token := fs.String("token", "", "secret reference for API token")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *token == "" || *domain == "" {

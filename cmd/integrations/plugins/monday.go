@@ -28,7 +28,7 @@ func mondayBuilder(args []string) (Integration, error) {
 	fs := flag.NewFlagSet("monday", flag.ContinueOnError)
 	name := fs.String("name", "monday", "integration name")
 	token := fs.String("token", "", "secret reference for API token")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *token == "" {

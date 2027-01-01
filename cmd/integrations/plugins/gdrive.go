@@ -21,7 +21,7 @@ func init() { Register("gdrive", gdriveBuilder) }
 func gdriveBuilder(args []string) (Integration, error) {
 	fs := flag.NewFlagSet("gdrive", flag.ContinueOnError)
 	name := fs.String("name", "gdrive", "integration name")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	return GDrive(*name), nil

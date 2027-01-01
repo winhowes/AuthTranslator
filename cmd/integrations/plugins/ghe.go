@@ -37,7 +37,7 @@ func gheBuilder(args []string) (Integration, error) {
 	domain := fs.String("domain", "", "GitHub Enterprise domain")
 	token := fs.String("token", "", "secret reference for API token")
 	secret := fs.String("webhook-secret", "", "secret reference for webhook secret")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *domain == "" || *token == "" || *secret == "" {

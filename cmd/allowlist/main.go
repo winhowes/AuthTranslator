@@ -18,12 +18,12 @@ import (
 var (
 	file        = flag.String("file", "allowlist.yaml", "allowlist file")
 	yamlMarshal = yaml.Marshal
-	writeFile   = os.WriteFile
+	writeFile   = configfile.Write
 	exitFunc    = os.Exit
 )
 
 func usage() {
-	fmt.Fprintf(flag.CommandLine.Output(), `Usage: allowlist [options] <command>\n\n`)
+	fmt.Fprintf(flag.CommandLine.Output(), "Usage: allowlist [options] <command>\n\n")
 	fmt.Fprintf(flag.CommandLine.Output(), "Commands:\n  list   show plugin capabilities\n  add    update the allowlist\n  remove delete an entry from the allowlist\n\nOptions:\n")
 	flag.PrintDefaults()
 }
@@ -31,7 +31,7 @@ func usage() {
 func main() {
 	flag.Usage = usage
 	flag.Parse()
-	if flag.NArg() < 1 {
+	if flag.NArg() < 1 || (flag.Arg(0) == "list" && flag.NArg() != 1) {
 		usage()
 		os.Exit(1)
 	}
@@ -85,8 +85,8 @@ func addEntry(args []string) bool {
 	capName := fs.String("capability", "", "capability name")
 	paramList := fs.String("params", "", "comma separated key=value")
 	fs.Parse(args)
-	if *integ == "" || *caller == "" || *capName == "" {
-		fmt.Println("-integration, -caller and -capability required")
+	if fs.NArg() != 0 || *integ == "" || *caller == "" || *capName == "" {
+		fmt.Println("-integration, -caller and -capability required, no positional arguments allowed")
 		fs.Usage()
 		return false
 	}
@@ -157,16 +157,8 @@ func callerID(c plugins.CallerConfig) string {
 }
 
 func readEntries(create bool) ([]plugins.AllowlistEntry, error) {
-	f, err := os.Open(*file)
-	if err != nil {
-		if create && os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
 	var entries []plugins.AllowlistEntry
-	if err := configfile.Decode(f, &entries); err != nil {
+	if err := configfile.Read(*file, &entries, create); err != nil {
 		return nil, err
 	}
 	return entries, nil
@@ -178,7 +170,7 @@ func saveEntries(entries []plugins.AllowlistEntry) {
 		fmt.Fprintln(os.Stderr, err)
 		exitFunc(1)
 	}
-	if err := writeFile(*file, out, 0600); err != nil {
+	if err := writeFile(*file, out); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		exitFunc(1)
 	}
@@ -293,8 +285,8 @@ func removeEntry(args []string) bool {
 	capName := fs.String("capability", "", "capability name")
 	fs.Parse(args)
 
-	if *integ == "" || *caller == "" || *capName == "" {
-		fmt.Println("-integration, -caller and -capability required")
+	if fs.NArg() != 0 || *integ == "" || *caller == "" || *capName == "" {
+		fmt.Println("-integration, -caller and -capability required, no positional arguments allowed")
 		fs.Usage()
 		return false
 	}

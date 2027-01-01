@@ -29,7 +29,7 @@ func openaiBuilder(args []string) (Integration, error) {
 	fs := flag.NewFlagSet("openai", flag.ContinueOnError)
 	name := fs.String("name", "openai", "integration name")
 	token := fs.String("token", "", "secret reference for API token")
-	if err := fs.Parse(args); err != nil {
+	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
 	if *token == "" {

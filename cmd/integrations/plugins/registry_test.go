@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -67,6 +68,14 @@ func TestListIsSorted(t *testing.T) {
 		names := List()
 		if !sort.StringsAreSorted(names) {
 			t.Fatalf("List returned unsorted names: %v", names)
+		}
+	}
+}
+
+func TestBuilderRejectsTrailingArguments(t *testing.T) {
+	for _, name := range List() {
+		if _, err := Get(name)([]string{"unexpected", "-file", "other.yaml"}); err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
+			t.Errorf("%s ignored an argument: %v", name, err)
 		}
 	}
 }

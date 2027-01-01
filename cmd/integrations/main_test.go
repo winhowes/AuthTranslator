@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -115,6 +116,7 @@ func TestMainHelper(t *testing.T) {
 	}
 	// Recreate flag set so we can parse arguments.
 	flag.CommandLine = flag.NewFlagSet(os.Args[0], flag.ExitOnError)
+	file = flag.CommandLine.String("file", "config.yaml", "config file")
 	main()
 	os.Exit(0)
 }
@@ -155,12 +157,8 @@ func TestReadConfigEmptyFile(t *testing.T) {
 	old := *file
 	*file = cfg
 	t.Cleanup(func() { *file = old })
-	list, err := readConfig()
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if len(list) != 0 {
-		t.Fatalf("expected empty list, got %v", list)
+	if _, err := readConfig(); err == nil {
+		t.Fatal("empty configuration must be rejected")
 	}
 }
 
@@ -278,7 +276,9 @@ func TestDeleteIntegrationNotFound(t *testing.T) {
 	if err := writeConfig([]plugins.Integration{{Name: "exists"}}); err != nil {
 		t.Fatalf("setup write error: %v", err)
 	}
-	deleteIntegration("missing")
+	if deleteIntegration("missing") {
+		t.Fatal("reported a deletion that never happened")
+	}
 	list, _ := readConfig()
 	if len(list) != 1 || list[0].Name != "exists" {
 		t.Fatalf("integration list changed unexpectedly: %v", list)
@@ -447,7 +447,10 @@ func TestDeleteIntegrationHelper(t *testing.T) {
 
 func TestDeleteIntegrationWriteError(t *testing.T) {
 	dir := t.TempDir()
-	cfg := filepath.Join(dir, "sub", "config.yaml")
+	cfg := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfg, []byte("integrations: [{name: foo}]\n"), 0400); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(os.Args[0], "-test.run=TestDeleteIntegrationHelper", "--")
 	cmd.Env = append(os.Environ(), "GO_WANT_DELETE_HELPER=1", "CFG="+cfg)
 	out, err := cmd.CombinedOutput()
@@ -602,5 +605,98 @@ func TestListIntegrationsError(t *testing.T) {
 	}
 	if len(out) == 0 {
 		t.Fatalf("expected error output")
+	}
+}
+
+func TestUpdatePreservesRuntimeSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	prev := *file
+	*file = path
+	t.Cleanup(func() { *file = prev })
+	original := plugins.Integration{
+		Name: "slack", Destination: "https://slack.com/", InRateLimit: 1, OutRateLimit: 7,
+		RateLimitWindow: "30s", RateLimitStrategy: "token_bucket",
+		IdleConnTimeout: "1s", TLSHandshakeTimeout: "2s", ResponseHeaderTimeout: "3s",
+		TLSInsecureSkipVerify: true, DisableKeepAlives: true, MaxIdleConns: 32, MaxIdleConnsPerHost: 5,
+	}
+	if err := writeConfig([]plugins.Integration{original}); err != nil {
+		t.Fatal(err)
+	}
+	addIntegration(plugins.Integration{Name: "other", Destination: "https://other.example"})
+	if !deleteIntegration("other") {
+		t.Fatal("delete failed")
+	}
+	updateIntegration(plugins.Slack("SLACK", "env:NEW", "env:WEBHOOK"))
+	list, err := readConfig()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("round trip returned %v, %v", list, err)
+	}
+	got := list[0]
+	if len(got.IncomingAuth) != 1 || len(got.OutgoingAuth) != 1 || got.IncomingAuth[0].Type != "slack_signature" || got.OutgoingAuth[0].Type != "token" {
+		t.Fatalf("missing updated auth %v", got)
+	}
+	got.IncomingAuth, got.OutgoingAuth = nil, nil
+	if !reflect.DeepEqual(got, original) {
+		t.Errorf("custom fields changed: %+v", got)
+	}
+	updateIntegration(plugins.Integration{Name: "slack", Destination: "https://new.example"})
+	list, err = readConfig()
+	if err != nil || len(list) != 1 || list[0].TLSInsecureSkipVerify {
+		t.Fatalf("TLS exception carried to different destination %v, %v", list, err)
+	}
+}
+
+func TestCLIRejectsAmbiguousEdits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	good := "integrations: [{name: foo}]\n"
+	for _, tc := range []struct {
+		args  []string
+		input string
+	}{
+		{[]string{"delete", "foo", "-file", "other.yaml"}, good},
+		{[]string{"list", "-file", "other.yaml"}, good},
+		{[]string{"delete", "missing"}, good},
+		{[]string{"slack", "-name", "bad name", "-token", "t", "-signing-secret", "s"}, good},
+		{[]string{"update", "slack", "-name", "foo", "-token", "t", "-signing-secret", "s"}, "integrations: [{name: foo, incoming_auth: [{type: mtls}]}]"},
+		{[]string{"update", "slack", "-name", "foo", "-token", "t", "-signing-secret", "s"}, "integrations: [{name: foo, outgoing_auth: [{type: jwt}]}]"},
+		{[]string{"delete", "foo"}, good + "---\nintegrations: []\n"},
+		{[]string{"delete", "foo"}, "integrations: [{name: foo}, null]"},
+		{[]string{"delete", "foo"}, "integrations: [{name: foo}, {name: FOO}]"},
+		{[]string{"delete", "foo"}, "integrations: [{name: foo, in_rate_limit: PRIVATE}]"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestMainHelper$", "--"}, tc.args...)...)
+		cmd.Env = append(os.Environ(), "GO_WANT_INTEGRATIONS_HELPER=1")
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err == nil || len(out) == 0 || strings.Contains(string(out), "PRIVATE") {
+			t.Errorf("expected redacted failure for %v, got %q, %v", tc.args, out, err)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != tc.input {
+			t.Fatalf("%v modified input: %v", tc.args, err)
+		}
+	}
+}
+
+func TestTokenRotationPreservesIncomingChecks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	prev := *file
+	*file = path
+	t.Cleanup(func() { *file = prev })
+	original := plugins.Twilio("svc", "env:OLD")
+	original.IncomingAuth = []plugins.AuthPluginConfig{{Type: "mtls", Params: map[string]any{"subjects": []any{"internal"}}}}
+	if err := writeConfig([]plugins.Integration{original}); err != nil {
+		t.Fatal(err)
+	}
+	updateIntegration(plugins.Twilio("svc", "env:NEW"))
+	list, err := readConfig()
+	if err != nil || len(list) != 1 || !reflect.DeepEqual(original.IncomingAuth, list[0].IncomingAuth) {
+		t.Fatalf("lost inbound requirement: %+v, %v", list, err)
+	}
+	if len(list[0].OutgoingAuth) != 1 || !reflect.DeepEqual(list[0].OutgoingAuth[0].Params["secrets"], []any{"env:NEW"}) {
+		t.Errorf("did not rotate credentials: %v", list)
 	}
 }

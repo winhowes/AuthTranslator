@@ -43,12 +43,11 @@ each integration exposes.
 
 ```bash
 # Append a Slack integration to config.yaml
-go run ./cmd/integrations slack \
-  -file config.yaml \
+go run ./cmd/integrations -file config.yaml slack \
   -token env:SLACK_TOKEN -signing-secret env:SLACK_SIGNING
 ```
 
-The CLI modifies `config.yaml` in place.
+The CLI replaces `config.yaml` with a private file. See [file handling and updates](cli.md) before editing a shared configuration.
 
 ---
 
