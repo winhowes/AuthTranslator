@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/big"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -99,7 +98,9 @@ func numericText(v any) (string, bool) {
 	switch n := v.(type) {
 	case json.Number:
 		return string(n), true
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+	case int:
+		return strconv.Itoa(n), true
+	case int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		return fmt.Sprint(v), true
 	}
 	return "", false
@@ -121,7 +122,35 @@ func numericEqual(data, rule any) bool {
 	if a != "-0" && b != "-0" && !strings.ContainsAny(a, ".eE") && !strings.ContainsAny(b, ".eE") {
 		return false
 	}
-	left, lok := new(big.Rat).SetString(a)
-	right, rok := new(big.Rat).SetString(b)
-	return lok && rok && left.Cmp(right) == 0
+	return exactDecimal(a) == exactDecimal(b)
+}
+
+// A finite decimal has a unique sign, significant digits and power of ten
+// once leading and trailing zeroes are removed. Never expand the exponent.
+// The input is a bounded JSON number or the formatted form of a Go number.
+type decimal struct {
+	negative bool
+	digits   string
+	power    int
+}
+
+func exactDecimal(s string) decimal {
+	s, negative := strings.CutPrefix(s, "-")
+	power := 0
+	if pos := strings.IndexAny(s, "eE"); pos != -1 {
+		// The policy decoder already validated and bounded the exponent.
+		power, _ = strconv.Atoi(s[pos+1:])
+		s = s[:pos]
+	}
+	if whole, fraction, ok := strings.Cut(s, "."); ok {
+		fraction = strings.TrimRight(fraction, "0")
+		power -= len(fraction)
+		s = whole + fraction
+	}
+	s = strings.TrimLeft(s, "0")
+	if s == "" {
+		return decimal{} // all forms of signed zero
+	}
+	digits := strings.TrimRight(s, "0")
+	return decimal{negative, digits, power + len(s) - len(digits)}
 }

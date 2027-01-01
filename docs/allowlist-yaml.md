@@ -104,7 +104,7 @@ Every field you specify must match. You may omit unrelated fields from the rule.
 
 For example, `query: {scope: [read]}` permits `?scope=read&limit=2` and rejects `?scope=read&scope=write`. To permit two alternatives, write separate rules. A malformed query fails a query constraint.
 
-For body checks, send exactly one `Content-Type` with `application/json`, `application/*+json` or `application/x-www-form-urlencoded`. Omit `Content-Encoding`. The only supported explicit charset is UTF-8. JSON must contain one object. Processing is limited to 128 nested levels, 100,000 JSON values and 256 characters per number with a decimal exponent between −1024 and 1024. For long identifiers use quoted strings in the policy and the request.
+For body checks, send exactly one `Content-Type` with `application/json`, `application/*+json` or `application/x-www-form-urlencoded`. Omit `Content-Encoding`. The only supported explicit charset is UTF-8. JSON must contain one object. Processing is limited to 128 nested levels, 100,000 JSON values and 256 characters per number with a decimal exponent between −1024 and 1024. The proxy compares decimals without rounding request numbers to floating point. For example, `1.0` matches `1`, and `1.00000000000000001` does not. For long identifiers use quoted strings in the policy and the request.
 
 For example, this rule
 

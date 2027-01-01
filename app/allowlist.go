@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"mime"
 	"net/http"
@@ -423,59 +424,64 @@ func matchBodyMapReason(data map[string]interface{}, rule map[string]interface{}
 	return matchValueReason(data, rule, "")
 }
 
-func matchValueReason(data, rule interface{}, path string) (bool, string) {
+func matchValueReason(data, rule any, path string) (bool, string) {
+	field, problem := valueMismatch(data, rule, true)
+	if problem == "" {
+		return true, ""
+	}
+	if path != "" && field != "" {
+		path += "."
+	}
+	return false, fmt.Sprintf(problem, path+field)
+}
+
+func matchValue(data, rule any) bool {
+	_, problem := valueMismatch(data, rule, false)
+	return problem == ""
+}
+
+// Return a field and a static format string. Only build the path while
+// unwinding a failed constraint. Array candidates need no diagnostics:
+// thousands of nonmatches can be followed by a single successful match.
+func valueMismatch(data, rule any, report bool) (string, string) {
 	switch rv := rule.(type) {
-	case map[string]interface{}:
-		dm, ok := data.(map[string]interface{})
+	case map[string]any:
+		dm, ok := data.(map[string]any)
 		if !ok {
-			return false, fmt.Sprintf("body field %s not object", path)
+			return "", "body field %s not object"
 		}
 		for k, v := range rv {
 			dv, ok := dm[k]
-			p := k
-			if path != "" {
-				p = path + "." + k
-			}
 			if !ok {
-				return false, "missing body field " + p
+				return k, "missing body field %s"
 			}
-			if ok2, reason := matchValueReason(dv, v, p); !ok2 {
-				return false, reason
+			if child, problem := valueMismatch(dv, v, report); problem != "" {
+				if report && child != "" {
+					k += "." + child
+				}
+				return k, problem
 			}
 		}
-		return true, ""
-	case []interface{}:
-		da, ok := data.([]interface{})
+	case []any:
+		da, ok := data.([]any)
 		if !ok {
-			return false, fmt.Sprintf("body field %s not array", path)
+			return "", "body field %s not array"
 		}
 		for _, want := range rv {
-			found := false
-			for _, elem := range da {
-				if ok2, _ := matchValueReason(elem, want, path); ok2 {
-					found = true
-					break
-				}
+			// Format a numeric rule once for the entire candidate scan.
+			if text, ok := numericText(want); ok {
+				want = json.Number(text)
 			}
-			if !found {
-				return false, fmt.Sprintf("body field %s missing element", path)
+			if !slices.ContainsFunc(da, func(elem any) bool { return matchValue(elem, want) }) {
+				return "", "body field %s missing element"
 			}
 		}
-		return true, ""
 	default:
-		if numericEqual(data, rule) {
-			return true, ""
+		if !numericEqual(data, rule) && data != rule {
+			return "", "body field %s value mismatch"
 		}
-		if data == rule {
-			return true, ""
-		}
-		return false, fmt.Sprintf("body field %s value mismatch", path)
 	}
-}
-
-func matchValue(data, rule interface{}) bool {
-	ok, _ := matchValueReason(data, rule, "")
-	return ok
+	return "", ""
 }
 
 // findConstraint returns the first path and method match, without checking a body.
