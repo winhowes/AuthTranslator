@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/fsnotify/fsnotify"
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/websocket"
 )
@@ -1414,6 +1415,13 @@ func TestMainHelper(t *testing.T) {
 	http.HandleFunc("/library-status", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	})
+	if os.Getenv("GO_TEST_CLOSED_WATCH") == "1" {
+		newWatcher = func() (fileWatcher, error) {
+			mw := &mockWatcher{events: make(chan fsnotify.Event), errors: make(chan error)}
+			close(mw.events)
+			return mw, nil
+		}
+	}
 	flag.CommandLine.Parse(os.Args[1:])
 	main()
 	os.Exit(0)
@@ -1462,7 +1470,11 @@ func writeTempFile(t *testing.T, data string) string {
 }
 
 func runMainCmd(args ...string) *exec.Cmd {
-	cmd := exec.Command(os.Args[0], append([]string{"-test.run=TestMainHelper", "--"}, args...)...)
+	return runMainCmdContext(context.Background(), args...)
+}
+
+func runMainCmdContext(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=TestMainHelper", "--"}, args...)...)
 	cmd.Env = append(os.Environ(), "GO_WANT_MAIN_HELPER=1")
 	return cmd
 }
@@ -1712,81 +1724,107 @@ func TestMainTLSMissingKey(t *testing.T) {
 }
 
 func TestMainWatchReload(t *testing.T) {
-	cfg := writeTempFile(t, `{"integrations":[{"name":"test","destination":"http://example.com"}]}`)
-	defer os.Remove(cfg)
-	al := writeTempFile(t, `[]`)
-	defer os.Remove(al)
-
-	addr := freeAddr(t)
-	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", addr, "-watch")
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start failed: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	defer func() {
-		cmd.Process.Signal(os.Interrupt)
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			cmd.Process.Kill()
-			<-done
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(upstream.Close)
+	dir := t.TempDir()
+	cfg, al, dl := dir+"/config", dir+"/allow", dir+"/deny"
+	write := func(path, contents string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
 		}
-	}()
-
-	time.Sleep(200 * time.Millisecond)
-
-	getReload := func() string {
-		resp, err := httpClient.Get("http://" + addr + "/_at_internal/healthz")
-		if err != nil {
-			t.Fatalf("request failed: %v", err)
-		}
-		defer resp.Body.Close()
-		return resp.Header.Get("X-Last-Reload")
 	}
-
-	first := getReload()
-	if first == "" {
-		t.Fatal("missing initial reload header")
-	}
-	firstTime, err := time.Parse(time.RFC3339, first)
+	route := fmt.Sprintf(`{"integrations":[{"name":"test","destination":%q}]}`, upstream.URL)
+	write(cfg, route)
+	write(al, "[]")
+	write(dl, "[]")
+	logs, err := os.Create(dir + "/test.log")
 	if err != nil {
-		t.Fatalf("invalid reload time: %v", err)
+		t.Fatal(err)
 	}
-
-	time.Sleep(time.Second)
-
-	// write same contents with a newline to trigger a write event
-	if err := os.WriteFile(cfg, []byte(`{"integrations":[{"name":"test","destination":"http://example.com"}]}`+"\n"), 0o644); err != nil {
-		t.Fatalf("write config: %v", err)
+	t.Cleanup(func() { logs.Close() })
+	addr := freeAddr(t)
+	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-denylist", dl, "-addr", addr, "-watch")
+	cmd.Stdout, cmd.Stderr = logs, logs
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
 	}
+	waitForHTTP(t, cmd, addr)
 
-	var second string
-	start := time.Now()
-	for time.Since(start) < 3*time.Second {
-		time.Sleep(100 * time.Millisecond)
-		second = getReload()
-		if second != "" && second != first {
+	client := http.Client{Timeout: time.Second}
+	check := func(want int) {
+		t.Helper()
+		got := 0
+		for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+			req, err := http.NewRequest("GET", "http://"+addr+"/data", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = "test"
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			got = resp.StatusCode
+			if got == want {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		data, _ := os.ReadFile(logs.Name())
+		t.Fatalf("proxy returned %d, want %d\n%s", got, want, data)
+	}
+	check(http.StatusNoContent)
+	// Revoke access as soon as the listener is ready. No startup sleep.
+	write(al, `[{"integration":"test","callers":[]}]`)
+	check(http.StatusForbidden)
+	write(cfg, "{")
+	for deadline := time.Now().Add(4 * time.Second); ; {
+		data, err := os.ReadFile(logs.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte("reload failed; keeping existing configuration")) {
 			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatalf("missing reload failure: %s", data)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if second == "" {
-		t.Fatal("config change did not trigger reload")
+	check(http.StatusForbidden)
+	// Fix the configuration and atomically publish the new policy.
+	write(cfg, route)
+	write(al+".next", "[]")
+	if err := os.Rename(al+".next", al); err != nil {
+		t.Fatal(err)
 	}
-	secondTime, err := time.Parse(time.RFC3339, second)
-	if err != nil {
-		t.Fatalf("invalid reload time: %v", err)
-	}
-	if !secondTime.After(firstTime) {
-		t.Fatal("config change did not trigger reload")
-	}
+	check(http.StatusNoContent)
+}
 
-	if err := os.WriteFile(cfg, []byte("{"), 0o644); err != nil {
-		t.Fatalf("write invalid config: %v", err)
+func TestMainWatchFailure(t *testing.T) {
+	dir := t.TempDir()
+	cfg := dir + "/config"
+	if err := os.WriteFile(cfg, []byte(`{"integrations":[]}`), 0600); err != nil {
+		t.Fatal(err)
 	}
-	time.Sleep(800 * time.Millisecond)
-	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
-		t.Fatalf("process exited after failed watch reload: %v", err)
+	for _, tc := range []struct {
+		file, message string
+		stop          bool
+	}{{dir + "/missing/config", "configuration watch setup failed", false}, {cfg, "configuration watcher stopped unexpectedly", true}} {
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		cmd := runMainCmdContext(ctx, "-config", tc.file, "-allowlist=", "-denylist=", "-watch", "-addr", "127.0.0.1:0")
+		if tc.stop {
+			cmd.Env = append(cmd.Env, "GO_TEST_CLOSED_WATCH=1")
+		}
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err == nil || !bytes.Contains(out, []byte(tc.message)) {
+			t.Fatalf("expected %q, got %v: %s", tc.message, err, out)
+		}
 	}
 }
 

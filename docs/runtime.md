@@ -27,7 +27,15 @@ Each reload validates the configuration and both policies before publishing any 
 - Each file must contain one YAML document of at most 16 MiB. Blank files, null entries and additional documents fail validation. To clear a policy use `[]`. To clear all routes use `integrations: []`.
 - Each policy entry must name a configured integration. Use `callers: []` in an allowlist entry to block everyone for that integration. An integration without an allowlist entry has no allowlist restriction.
 
-Send `SIGHUP` or run with `-watch` to reload the configuration, allowlist, and denylist files without dropping connections. The watcher monitors each file's containing directory and debounces event bursts, so edits, atomic file replacement, and Kubernetes projected ConfigMap/Secret symlink updates trigger a single reload. In Kubernetes, mount the whole ConfigMap/Secret volume rather than individual keys with `subPath`; subPath-mounted files are not updated by Kubernetes after the pod starts. **`-watch` only tracks local file paths** – if you supply `-config-url`, `-allowlist-url`, or `-denylist-url` (including `file://` URIs) the daemon skips file watching, so use `SIGHUP` or another orchestrated reload instead. Remote sources require HTTPS except on loopback. The client accepts direct responses only, ignores cookies, and rejects URL userinfo and fragments. Signed query parameters are supported. Logs include only the URL origin. Set `-remote-fetch-timeout` to a positive duration (default 10&nbsp;seconds). Use an absolute `file:///` path without a query or fragment for a file URL.
+Send `SIGHUP` or run with `-watch` to reload configuration and policies without dropping connections. Invalid updates leave the last valid configuration active.
+
+With `-watch`, the proxy registers local directories before the initial load. It groups event bursts into a single reload, including edits and atomic file replacements. If the operating system drops events due to queue overflow, the proxy reloads the files. Watch setup failures prevent startup. An unexpected watcher shutdown stops the process with an error.
+
+For Kubernetes projected ConfigMaps and Secrets, mount the whole volume. The watcher recognizes updates to the `..data` symlink. Kubernetes does not update individual `subPath` mounts after the pod starts.
+
+**Watched files** include local paths supplied through `-config`, `-allowlist` and `-denylist`. URL sources, including `file://`, and referenced files such as `tls_ca` bundles require a separate reload. Send `SIGHUP` after changing them.
+
+Remote sources require HTTPS except on loopback. The client accepts direct responses only, ignores cookies, and rejects URL userinfo and fragments. Signed query parameters are supported. Logs include only the URL origin. Set `-remote-fetch-timeout` to a positive duration (default 10&nbsp;seconds). Use an absolute `file:///` path without a query or fragment for a file URL.
 
 ---
 
