@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
 var denylists = struct {
@@ -32,20 +34,24 @@ func buildDenylist(name string, callers []DenylistCaller) (map[string][]CallRule
 }
 
 func SetDenylist(name string, callers []DenylistCaller) error {
+	name = endpoint.IntegrationName(name)
+	if name == "" {
+		return fmt.Errorf("invalid integration name")
+	}
 	processed, err := buildDenylist(name, callers)
 	if err != nil {
 		return err
 	}
 
 	denylists.Lock()
-	denylists.m[strings.ToLower(name)] = processed
+	denylists.m[name] = processed
 	denylists.Unlock()
 	return nil
 }
 
 func GetDenylist(name string) []DenylistCaller {
 	denylists.RLock()
-	callers := denylists.m[strings.ToLower(name)]
+	callers := denylists.m[endpoint.IntegrationName(name)]
 	res := make([]DenylistCaller, 0, len(callers))
 	for id, rules := range callers {
 		copyRules := make([]CallRule, len(rules))
@@ -60,7 +66,7 @@ func GetDenylist(name string) []DenylistCaller {
 
 func matchDenylist(i *Integration, callerID string, r *http.Request) (bool, string) {
 	denylists.RLock()
-	callers := denylists.m[strings.ToLower(i.Name)]
+	callers := denylists.m[endpoint.IntegrationName(i.Name)]
 	denylists.RUnlock()
 	return (&requestCheck{r: r}).denied(callers, callerID)
 }

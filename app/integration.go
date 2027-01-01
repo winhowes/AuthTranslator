@@ -14,13 +14,9 @@ import (
 	"net/url"
 	"os"
 	"reflect"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-
-	"golang.org/x/net/publicsuffix"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
 	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
@@ -281,18 +277,16 @@ var integrations = struct {
 	m map[string]*Integration
 }{m: make(map[string]*Integration)}
 
-var nameRegexp = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-
 // prepareIntegration validates the config and populates parsed fields
 // without storing it in the global map.
 func prepareIntegration(i *Integration) error {
-	i.Name = strings.ToLower(i.Name)
-	if !nameRegexp.MatchString(i.Name) {
+	i.Name = endpoint.IntegrationName(i.Name)
+	if i.Name == "" {
 		return errors.New("invalid integration name")
 	}
 
 	u, err := parseURL(i.Destination)
-	if err != nil || !validDestination(u) {
+	if err != nil || !endpoint.ValidDestination(u) {
 		return errors.New("invalid destination URL, host, port or wildcard")
 	}
 	i.destinationURL = u
@@ -388,7 +382,7 @@ func prepareIntegration(i *Integration) error {
 	written := make(map[string]bool)
 	bodySigned := false
 	for idx, a := range i.OutgoingAuth {
-		if a.Type == "mtls" && transportScheme(u.Scheme) != "https" {
+		if a.Type == "mtls" && endpoint.TransportScheme(u.Scheme) != "https" {
 			return errors.New("outgoing mtls requires HTTPS or WSS with server verification")
 		}
 		p := authplugins.GetOutgoing(a.Type)
@@ -464,7 +458,7 @@ func prepareIntegration(i *Integration) error {
 
 	i.proxy.Transport = upstreamTransport{tr}
 	i.webSocketProxy = nil
-	if transportScheme(u.Scheme) == "https" {
+	if endpoint.TransportScheme(u.Scheme) == "https" {
 		i.webSocketProxy = newWebSocketProxy(i.proxy, tr)
 	}
 	return nil
@@ -653,48 +647,11 @@ func rewriteProxyRequest(pr *httputil.ProxyRequest) {
 	}
 }
 
-func validDestination(u *url.URL) bool {
-	scheme := transportScheme(u.Scheme)
-	if scheme != "http" && scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" ||
-		strings.Contains(u.Path, "*") || strings.Contains(u.RawQuery, "*") || !validProxyPath(u.Path) {
-		return false
-	}
-	if _, err := url.ParseQuery(u.RawQuery); err != nil {
-		return false
-	}
-	host := u.Hostname()
-	if last := strings.LastIndexByte(host, '*'); last >= 0 {
-		// Every wildcard must be scoped below a fixed registrable domain.
-		// A bare wildcard or an arbitrary suffix cannot pin the credential recipient.
-		base, ok := strings.CutPrefix(host[last+1:], ".")
-		if !ok {
-			return false
-		}
-		if _, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(base)); err != nil {
-			return false
-		}
-		host = strings.ReplaceAll(host, "*", "a")
-	}
-	return endpoint.ValidAuthority(u, host)
-}
-
-func validProxyPath(path string) bool {
-	if strings.Contains(path, "\\") || strings.IndexFunc(path, unicode.IsControl) >= 0 {
-		return false
-	}
-	for segment := range strings.SplitSeq(path, "/") {
-		if segment == "." || segment == ".." {
-			return false
-		}
-	}
-	return true
-}
-
 func applyResolvedDestination(req *http.Request, dest *url.URL) {
 	path, rawPath := joinProxyPath(dest, req)
 	targetQuery := dest.RawQuery
 
-	req.URL.Scheme = transportScheme(dest.Scheme)
+	req.URL.Scheme = endpoint.TransportScheme(dest.Scheme)
 	req.URL.Host = dest.Host
 	req.Host = dest.Host
 	req.URL.Path = path
@@ -813,7 +770,7 @@ type requestConfig struct {
 }
 
 func configForRequest(name string) requestConfig {
-	name = strings.ToLower(name)
+	name = endpoint.IntegrationName(name)
 	integrations.RLock()
 	defer integrations.RUnlock()
 	cfg := requestConfig{integration: integrations.m[name]}
@@ -831,7 +788,7 @@ func configForRequest(name string) requestConfig {
 // GetIntegration retrieves an integration by name.
 func GetIntegration(name string) (*Integration, bool) {
 	integrations.RLock()
-	i, ok := integrations.m[strings.ToLower(name)]
+	i, ok := integrations.m[endpoint.IntegrationName(name)]
 	integrations.RUnlock()
 	return i, ok
 }
@@ -865,7 +822,7 @@ func UpdateIntegration(i *Integration) error {
 
 // DeleteIntegration removes an integration by name.
 func DeleteIntegration(name string) {
-	n := strings.ToLower(name)
+	n := endpoint.IntegrationName(name)
 	integrations.Lock()
 	if old, ok := integrations.m[n]; ok {
 		old.stop()

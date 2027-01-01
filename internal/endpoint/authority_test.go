@@ -20,3 +20,26 @@ func TestValidAuthority(t *testing.T) {
 		}
 	}
 }
+
+func TestDestination(t *testing.T) {
+	for _, raw := range []string{"https://example.org/base?a=1&b=2", "http://backend_1:8080", "ws://[::1]:9000/room", "wss://*.example.org/chat"} {
+		u, err := url.Parse(raw)
+		if err != nil || !ValidDestination(u) {
+			t.Errorf("rejected %q", raw)
+		}
+	}
+	for _, raw := range []string{"https://host/?q=%zz", "https://user@host", "ftp://host", "https://*example.org", "wss://*.com", "wss://localhost:0", "https://host/a/%2e%2e/secret", "http://host/%5c", "https://host/a%00b", "https://host:443/#fragment"} {
+		u, err := url.Parse(raw)
+		if err != nil || ValidDestination(u) {
+			t.Errorf("expected parsed, rejected URL %q, parse error %v", raw, err)
+		}
+	}
+}
+
+func TestIntegrationName(t *testing.T) {
+	for raw, want := range map[string]string{"": "", "events.2": "events.2", "API_PROD-v1": "api_prod-v1", "K": "k", "K": "", "k ": "", "k!": "", "key\x00": "", "foo/bar": "", "café": "", "k\xff": ""} {
+		if got := IntegrationName(raw); got != want {
+			t.Errorf("%q produced %q, want %q", raw, got, want)
+		}
+	}
+}

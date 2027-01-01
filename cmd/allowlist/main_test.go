@@ -1090,7 +1090,12 @@ func TestCommandsPreserveInvalidOrAmbiguousDocuments(t *testing.T) {
 	old := *file
 	t.Cleanup(func() { *file = old })
 	*file = filepath.Join(t.TempDir(), "allow.yaml")
-	for _, doc := range []string{"", "null", "-", "[]\n---\n[]", "[{integration: test, unknown: value}]"} {
+	for _, doc := range []string{"", "null", "-", "[]\n---\n[]", "[{integration: test, unknown: value}]",
+		"[{integration: test}]",
+		"[{integration: Key, callers: []}]",
+		"[{integration: test, callers: []}, {integration: TEST, callers: []}]",
+		"[{integration: test, callers: [{id: ' a', rules: []}]}]",
+		"[{integration: test, callers: [{id: '*', rules: []}, {rules: []}]}]"} {
 		if err := os.WriteFile(*file, []byte(doc), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -1211,5 +1216,33 @@ func TestNamedCapabilityEdits(t *testing.T) {
 	entries, err = readEntries(false)
 	if err != nil || len(entries[0].Callers) != 0 {
 		t.Fatal("kept a revoked grant", entries, err)
+	}
+}
+
+func TestEditTargetValidation(t *testing.T) {
+	old := *file
+	t.Cleanup(func() { *file = old })
+	*file = filepath.Join(t.TempDir(), "allowlist.yaml")
+	args := func(name, id string) []string {
+		return []string{"-integration", name, "-caller", id, "-capability", fullAccessCapability}
+	}
+	for _, id := range []string{"*", "Key", "service principal", "部署"} {
+		if !addEntry(args("KEY", id)) {
+			t.Fatal("valid caller rejected", id)
+		}
+	}
+	initial, err := os.ReadFile(*file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range [][]string{args("Key", "*"), args("key", " trailing "), args("key", "a\nb"), args("bad/name", "*")} {
+		for _, edit := range []func([]string) bool{addEntry, removeEntry} {
+			if edit(target) {
+				t.Fatal("accepted invalid target", target)
+			}
+			if data, err := os.ReadFile(*file); err != nil || !bytes.Equal(data, initial) {
+				t.Fatalf("changed policy for %q: %v", target, err)
+			}
+		}
 	}
 }

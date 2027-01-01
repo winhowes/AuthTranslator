@@ -38,6 +38,7 @@ import (
 	_ "github.com/winhowes/AuthTranslator/app/metrics/plugins"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
+	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
 // version is the application version. It can be overridden at build time using
@@ -892,8 +893,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	route := r.Header.Values(integrationHeader)
 	useRoute := !*disableXATInt && (*xAtIntHost == "" || strings.EqualFold(r.Host, *xAtIntHost)) && len(route) > 0
-	if useRoute && (len(route) != 1 || !nameRegexp.MatchString(route[0])) ||
-		r.Method == http.MethodConnect || r.URL.User != nil || r.URL.Opaque != "" || !validProxyPath(r.URL.Path) {
+	if useRoute && len(route) != 1 ||
+		r.Method == http.MethodConnect || r.URL.User != nil || r.URL.Opaque != "" || !endpoint.ValidProxyPath(r.URL.Path) {
 		metrics.IncRequest("unknown")
 		rejectTarget(w, "unknown")
 		return
@@ -904,6 +905,11 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	cfg := configForRequest(host)
 	integ := cfg.integration
 	if integ == nil {
+		if useRoute && endpoint.IntegrationName(host) == "" {
+			metrics.IncRequest("unknown")
+			rejectTarget(w, "unknown")
+			return
+		}
 		logger.Warn("no integration configured")
 		metrics.IncRequest("unknown")
 		metrics.IncInternalResponse("unknown", http.StatusNotFound, internalReasonIntegrationNotFound)

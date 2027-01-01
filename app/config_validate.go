@@ -4,8 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
+
+	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
 // validateConfig ensures the Config contains sane values before use.
@@ -16,9 +17,9 @@ func validateConfig(c *Config) error {
 		if i.Name == "" {
 			return fmt.Errorf("integration at index %d missing name", idx)
 		}
-		lower := strings.ToLower(i.Name)
-		if !nameRegexp.MatchString(lower) {
-			return fmt.Errorf("integration %s has invalid name", i.Name)
+		lower := endpoint.IntegrationName(i.Name)
+		if lower == "" {
+			return fmt.Errorf("integration at index %d has invalid name", idx)
 		}
 		if _, dup := names[lower]; dup {
 			return fmt.Errorf("duplicate integration name %s", i.Name)
@@ -29,7 +30,7 @@ func validateConfig(c *Config) error {
 			return fmt.Errorf("integration %s missing destination", i.Name)
 		}
 		u, err := url.Parse(i.Destination)
-		if err != nil || !validDestination(u) {
+		if err != nil || !endpoint.ValidDestination(u) {
 			return fmt.Errorf("integration %s has invalid destination", i.Name)
 		}
 		if i.RateLimitWindow != "" {
@@ -55,7 +56,7 @@ func validateConfig(c *Config) error {
 // Validate the same settings on file loads and programmatic updates.
 // This step performs no I/O and preserves unspecified transport defaults.
 func (i *Integration) applyTransportSettings(tr *http.Transport, scheme string) error {
-	if i.TLSCA != "" && transportScheme(scheme) != "https" {
+	if i.TLSCA != "" && endpoint.TransportScheme(scheme) != "https" {
 		return fmt.Errorf("tls_ca requires an HTTPS or WSS destination")
 	}
 	for _, timeout := range []struct {

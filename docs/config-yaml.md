@@ -27,7 +27,9 @@ integrations:
     rate_limit_window: 1m
 ```
 
-The integration name (`slack` above) is referenced by the allowlist. Incoming plugins run sequentially and **each** must authorise the request; plugins that implement the identifier interface can set the caller ID and those that implement the stripper interface remove the original credential before proxying. Outgoing plugins modify each request before forwarding it to the `destination` URL. Names are lowercased automatically and may include letters, numbers, dashes, underscores, and dots.
+Choose a name using ASCII letters, digits, dots, underscores and hyphens. Route names ignore case in requests, policies and CLI commands. Caller IDs are case-sensitive.
+
+Every incoming plugin must accept the request. Plugins can identify the caller and remove its credentials. The [outgoing plugins](auth-plugins.md) add the credentials the destination expects.
 
 Wildcard destinations such as `https://*.example.com` require a fixed domain after the last wildcard. The suffix must contain a registrable domain. Use only domains where you control **every** matching host. For each request supply exactly one `X-AT-Destination` origin, for example `https://team.example.com`. Use the configured scheme and port, or omit the port to inherit it. The header cannot contain a path beyond `/`, user info, query parameters or a fragment. Use ASCII hostnames or Punycode.
 
