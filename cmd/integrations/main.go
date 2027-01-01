@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	yaml "go.yaml.in/yaml/v3"
+	yaml "go.yaml.in/yaml/v4"
 
 	"github.com/winhowes/AuthTranslator/cmd/integrations/plugins"
 	"github.com/winhowes/AuthTranslator/internal/configfile"

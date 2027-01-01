@@ -24,7 +24,7 @@ Restart the process to change the listener certificate, key or client CA bundle.
 Each reload validates the configuration and both policies before publishing any changes. Successful reloads keep [rate limits](rate-limiting.md) for unchanged budgets. If a file cannot be read or validated, startup fails. A running server keeps its last successful configuration, policies, rate limits and secret cache. Replace related files together before signalling the server.
 
 - An implicit `allowlist.yaml` or `denylist.yaml` may be absent until it is first loaded. Explicit file paths and URLs are required even on first startup. Use `-allowlist=` or `-denylist=` to disable local discovery.
-- Each file must contain one YAML document of at most 16 MiB. Blank files, null entries and additional documents fail validation. To clear a policy use `[]`. To clear all routes use `integrations: []`.
+- Each file must contain one YAML document of at most 16 MiB. The proxy and both CLIs use [go-yaml v4](https://pkg.go.dev/go.yaml.in/yaml/v4) with v3-compatible defaults. They parse each file once and check the same document for structural errors and unknown fields. Blank files, duplicate keys, null entries in configuration lists and additional documents fail validation. To clear a policy use `[]`. To clear all routes use `integrations: []`.
 - Each policy entry must name a configured integration. Use `callers: []` in an allowlist entry to block everyone for that integration. An integration without an allowlist entry has no allowlist restriction.
 
 Send `SIGHUP` or run with `-watch` to reload configuration and policies without dropping connections. Invalid updates leave the last valid configuration active.

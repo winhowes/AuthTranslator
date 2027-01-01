@@ -2,13 +2,12 @@
 package configfile
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
 
-	yaml "go.yaml.in/yaml/v3"
+	yaml "go.yaml.in/yaml/v4"
 )
 
 // A truncated document, an extra YAML document, or a partial read must not
@@ -37,21 +36,17 @@ func Decode(f io.Reader, dest any) error {
 
 	// YAML silently discards null elements when decoding into slices of
 	// structs. Inspect the structure before decoding into the strict schema.
-	dec := yaml.NewDecoder(bytes.NewReader(data))
+	// Load requires exactly one document, including when the input ends
+	// in an incomplete second document. Reuse the parsed tree below.
 	var doc yaml.Node
-	if err := dec.Decode(&doc); err != nil {
-		return documentError("missing or malformed YAML document", err)
-	}
-	if err := dec.Decode(&yaml.Node{}); err != io.EOF {
-		return errors.New("expected exactly one YAML document")
+	if err := yaml.Load(data, &doc, yaml.WithV3Defaults()); err != nil {
+		return documentError("expected one complete YAML document", err)
 	}
 	if err := validateStructure(&doc, make(map[*yaml.Node]bool)); err != nil {
 		return err
 	}
 
-	dec = yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	if err := dec.Decode(dest); err != nil {
+	if err := doc.Load(dest, yaml.WithV3Defaults(), yaml.WithKnownFields()); err != nil {
 		return documentError("unknown field or invalid YAML value", err)
 	}
 	return nil
