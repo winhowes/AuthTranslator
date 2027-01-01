@@ -28,7 +28,7 @@ type inParams struct {
 type JWTAuth struct{}
 
 func (p *inParams) IncomingFields() authplugins.IncomingFields {
-	return authplugins.IncomingFields{Headers: []string{p.Header}, ProvidesVerifiedToken: true}
+	return authplugins.IncomingFields{Headers: []string{p.Header}, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true}
 }
 
 func (j *JWTAuth) Name() string             { return "jwt" }

@@ -40,7 +40,7 @@ Both `token` directions default to `Authorization: Bearer <token>`. Setting `hea
 
 For `basic`, store `username:password` in each secret. The username identifies the caller. Passwords may contain colons. The default is `Authorization: Basic <base64>`. Use TLS.
 
-Incoming header credentials require one value. [Basic and Bearer](https://www.rfc-editor.org/rfc/rfc9110#section-11.1) accept mixed-case schemes and one or more spaces. Custom prefixes and credential bytes must match exactly.
+Incoming header credentials require one value. [Basic and Bearer](https://www.rfc-editor.org/rfc/rfc9110#section-11.1) accept mixed-case schemes and one or more spaces. Custom prefixes and credential bytes must match exactly. On a local 401 the failed check advertises [Basic](https://www.rfc-editor.org/rfc/rfc7617#section-2) or [Bearer](https://www.rfc-editor.org/rfc/rfc6750#section-3) in `WWW-Authenticate` for standard `Authorization` credentials. Each integration has its own realm. Custom headers and raw keys trigger no password prompt.
 
 ## Inbound `jwt`
 

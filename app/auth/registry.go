@@ -87,7 +87,10 @@ func AuthenticateRequest(p IncomingAuthPlugin, r *http.Request, cfg any) (string
 // ProvidesVerifiedToken means the step can supply a subject token for an
 // OAuth exchange. The verified subject must still match the request caller.
 type IncomingFields struct {
-	Headers               []string
+	Headers []string
+	// CredentialPrefix identifies an HTTP credential scheme for a single
+	// input field. Leave it empty for raw keys and signature formats.
+	CredentialPrefix      string
 	ProvidesVerifiedToken bool
 }
 

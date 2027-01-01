@@ -15,7 +15,7 @@ import (
 type TokenAuth struct{}
 
 func (p *params) IncomingFields() authplugins.IncomingFields {
-	return authplugins.IncomingFields{Headers: []string{p.Header}}
+	return authplugins.IncomingFields{Headers: []string{p.Header}, CredentialPrefix: p.Prefix}
 }
 
 func (t *TokenAuth) Name() string             { return "token" }

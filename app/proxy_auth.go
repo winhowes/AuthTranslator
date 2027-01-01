@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/metrics"
@@ -10,13 +11,15 @@ import (
 
 // Verify each credential before stripping it. The last identifying step
 // supplies the caller for policy, rate limiting and outgoing credentials.
-func (i *Integration) authenticateCaller(r *http.Request) (string, bool) {
-	caller := "*"
-	for _, step := range i.IncomingAuth {
+// On failure only the failing step can tell the client how to authenticate.
+func (i *Integration) authenticateCaller(r *http.Request) (caller string, failed *AuthPluginConfig) {
+	caller = "*"
+	for index := range i.IncomingAuth {
+		step := &i.IncomingAuth[index]
 		p := authplugins.GetIncoming(step.Type)
 		id, ok := authplugins.AuthenticateRequest(p, r, step.parsed)
 		if !ok {
-			return "", false
+			return "", step
 		}
 		if id != "" {
 			caller = id
@@ -25,7 +28,29 @@ func (i *Integration) authenticateCaller(r *http.Request) (string, bool) {
 			stripper.StripAuth(r, step.parsed)
 		}
 	}
-	return caller, true
+	return caller, nil
+}
+
+// Advertise only standard Authorization schemes the client can supply.
+// In particular, never prompt for a password on a custom header or use a
+// configurable prefix as the challenge. Route names are validated ASCII.
+func (step *AuthPluginConfig) challenge(realm string) string {
+	reader, ok := step.parsed.(authplugins.FieldReader)
+	if !ok {
+		return ""
+	}
+	fields := reader.IncomingFields()
+	if len(fields.Headers) != 1 || !strings.EqualFold(fields.Headers[0], "Authorization") {
+		return ""
+	}
+	switch {
+	case step.Type == "basic" && strings.EqualFold(fields.CredentialPrefix, "Basic "):
+		return `Basic realm="` + realm + `"`
+	case step.Type != "basic" && strings.EqualFold(fields.CredentialPrefix, "Bearer "):
+		return `Bearer realm="` + realm + `"`
+	default:
+		return ""
+	}
 }
 
 func (i *Integration) addCredentials(r *http.Request) (string, error) {

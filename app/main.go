@@ -925,8 +925,11 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	integrationName = integ.Name
 	metrics.IncRequest(integ.Name)
 
-	callerID, ok := integ.authenticateCaller(r)
-	if !ok {
+	callerID, failed := integ.authenticateCaller(r)
+	if failed != nil {
+		if challenge := failed.challenge(integ.Name); challenge != "" {
+			w.Header().Set("WWW-Authenticate", challenge)
+		}
 		logger.Warn("authentication failed", "integration", integ.Name, "remote", r.RemoteAddr)
 		authError(w, integ.Name, http.StatusUnauthorized, "authentication failed", internalReasonIncomingAuthFailure)
 		return
