@@ -504,7 +504,7 @@ func TestRedisConfigurationErrors(t *testing.T) {
 		{"", "env:TEST_REDIS_PRIVATE", ""}, {"", "", invalidCA}, {"host:6379", "", invalidCA},
 		{"rediss://127.0.0.1:1", "", invalidCA}, {"rediss://localhost:1", "", invalidCA + ".private"},
 		{"redis://private@127.0.0.1:6379", "", ""}, {"redis://private:@127.0.0.1:6379", "", ""},
-		{"redis://:private@example.org:6379", "", ""}, {"redis://:private@192.0.2.1:6379", "", ""},
+		{"redis://:private@localhost.example:6379", "", ""}, {"redis://:private@example.org:6379", "", ""}, {"redis://:private@192.0.2.1:6379", "", ""},
 		{"rediss://:private%zz@cache:6379", "", ""}, {"redis://cache:6379/0#", "", ""}, {"redis://cache:6379/?", "", ""},
 		{"rediss://host:6379/%31", "", ""}, {"redis://host:6379//1", "", ""}, {"host:6379/1", "", ""},
 		{"private@host:6379", "", ""}, {"host", "", ""}, {":6379", "", ""}, {"host:0", "", ""}, {"host:65536", "", ""},
@@ -534,7 +534,7 @@ func TestRedisConfiguration(t *testing.T) {
 		cfg.tls.RootCAs == nil || cfg.tls.InsecureSkipVerify {
 		t.Fatal("failed to resolve verified Redis TLS settings", err)
 	}
-	for _, addr := range []string{"redis://redis:6379/", "[::1]:6379", "redis://:pw@[::1]:6379/0", "127.0.0.1:6379"} {
+	for _, addr := range []string{"redis://redis:6379/", "redis://user:pw@LOCALHOST:6379", "redis://:pw@localhost.:6379", "[::1]:6379", "redis://:pw@[::1]:6379/0", "127.0.0.1:6379"} {
 		if cfg, err := configureRedis(addr, "", "", time.Second); err != nil || cfg.tls != nil || cfg.database != "" {
 			t.Errorf("invalid plaintext configuration %s, %v", addr, err)
 		}
