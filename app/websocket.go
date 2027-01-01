@@ -102,7 +102,7 @@ func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
 	if r.Header.Get("Sec-WebSocket-Version") != "13" || len(r.Header.Values("Sec-WebSocket-Version")) != 1 {
 		return false, http.StatusUpgradeRequired
 	}
-	if _, ok := offeredProtocols(r.Header); !ok {
+	if _, ok := offeredProtocols(r.Header); !ok || !validExtensions(r.Header.Values("Sec-WebSocket-Extensions"), nil) {
 		return false, http.StatusBadRequest
 	}
 	return true, 0
@@ -128,15 +128,59 @@ func offeredProtocols(h http.Header) (map[string]bool, bool) {
 	return offered, true
 }
 
+// RFC 6455 section 9.1 requires each unescaped parameter value to be
+// an HTTP token, even when quoted. Delimiters cannot occur in a valid
+// value, so splitting on commas and semicolons needs no quoted-string state.
+func validExtensions(lines []string, accept func(string) bool) bool {
+	for _, line := range lines {
+		for item := range strings.SplitSeq(line, ",") {
+			name, params, more := strings.Cut(item, ";")
+			name = strings.Trim(name, " \t")
+			if !httpguts.ValidHeaderFieldName(name) || accept != nil && !accept(name) {
+				return false
+			}
+			for more {
+				var param string
+				param, params, more = strings.Cut(params, ";")
+				key, value, hasValue := strings.Cut(param, "=")
+				if !httpguts.ValidHeaderFieldName(strings.Trim(key, " \t")) ||
+					hasValue && !validExtensionValue(strings.Trim(value, " \t")) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func validExtensionValue(value string) bool {
+	if len(value) < 3 || value[0] != '"' || value[len(value)-1] != '"' {
+		return httpguts.ValidHeaderFieldName(value)
+	}
+	for value = value[1 : len(value)-1]; len(value) > 0; value = value[1:] {
+		if value[0] == '\\' {
+			value = value[1:]
+		}
+		if len(value) == 0 || !httpguts.IsTokenRune(rune(value[0])) {
+			return false
+		}
+	}
+	return true
+}
+
 // A 101 makes ReverseProxy hand off both connections. Check the opening
 // response first so an unrelated upgrade cannot become an authenticated stream.
 func validWebSocketResponse(resp *http.Response) bool {
 	req, h := resp.Request, resp.Header
-	if req.Method != http.MethodGet || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") ||
+	// Upgrades require HTTP/1.1. Informational responses have no HTTP
+	// message body, including a 101 followed by WebSocket frames.
+	if resp.ProtoMajor != 1 || resp.ProtoMinor != 1 || resp.ContentLength > 0 ||
+		req.Method != http.MethodGet || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") ||
 		len(req.Header.Values("Sec-WebSocket-Key")) != 1 ||
 		len(h.Values("Upgrade")) != 1 || !strings.EqualFold(h.Get("Upgrade"), "websocket") ||
 		!httpguts.HeaderValuesContainsToken(h.Values("Connection"), "upgrade") ||
-		len(h.Values("Sec-WebSocket-Accept")) != 1 {
+		len(h.Values("Content-Length")) != 0 || len(h.Values("Transfer-Encoding")) != 0 ||
+		len(resp.TransferEncoding) != 0 || len(h.Values("Sec-WebSocket-Accept")) != 1 {
 		return false
 	}
 	// RFC 6455 section 4.2.2 mandates this challenge response.
@@ -147,7 +191,26 @@ func validWebSocketResponse(resp *http.Response) bool {
 	}
 	if selected := h.Values("Sec-WebSocket-Protocol"); len(selected) > 0 {
 		offers, ok := offeredProtocols(req.Header)
-		return ok && len(selected) == 1 && offers[selected[0]]
+		if !ok || len(selected) != 1 || !offers[selected[0]] {
+			return false
+		}
 	}
-	return true
+	selected := h.Values("Sec-WebSocket-Extensions")
+	if len(selected) == 0 {
+		return true
+	}
+	// Clients may offer alternatives for one extension. A server selects
+	// at most one, with parameters governed by the particular extension.
+	offered := make(map[string]bool)
+	if !validExtensions(req.Header.Values("Sec-WebSocket-Extensions"), func(name string) bool {
+		offered[name] = true
+		return true
+	}) {
+		return false
+	}
+	return validExtensions(selected, func(name string) bool {
+		ok := offered[name]
+		delete(offered, name)
+		return ok
+	})
 }

@@ -48,10 +48,14 @@ func TestProxyHandlerWebSocket(t *testing.T) {
 			t.Fatalf("hijack failed: %v", err)
 		}
 		defer conn.Close()
+		if r.Header.Get("Sec-WebSocket-Extensions") != "permessage-deflate; client_max_window_bits" {
+			t.Error("extension offer lost")
+		}
 		accept := wsAccept(r.Header.Get("Sec-WebSocket-Key"))
 		fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\n")
 		fmt.Fprintf(buf, "Upgrade: websocket\r\n")
 		fmt.Fprintf(buf, "Connection: Upgrade\r\n")
+		fmt.Fprintf(buf, "Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover\r\n")
 		fmt.Fprintf(buf, "Sec-WebSocket-Accept: %s\r\n\r\n", accept)
 		buf.Flush()
 	}))
@@ -80,12 +84,16 @@ func TestProxyHandlerWebSocket(t *testing.T) {
 	fmt.Fprintf(conn, "Upgrade: websocket\r\n")
 	fmt.Fprintf(conn, "Connection: keep-alive, Upgrade\r\n")
 	fmt.Fprintf(conn, "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n")
+	fmt.Fprintf(conn, "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n")
 	fmt.Fprintf(conn, "Sec-WebSocket-Version: 13\r\n\r\n")
 
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
 		t.Fatalf("read response: %v", err)
+	}
+	if resp.Header.Get("Sec-WebSocket-Extensions") != "permessage-deflate; server_no_context_takeover" {
+		t.Fatal("upstream extension selection lost")
 	}
 	if resp.Header.Get("X-AT-Upstream-Error") != "" {
 		t.Fatal("successful upgrade marked as an upstream error")
@@ -297,6 +305,7 @@ func TestWebSocketHandshakeGates(t *testing.T) {
 		{"missing connection", func(r *http.Request) { r.Header.Del("Connection") }, 400},
 		{"bad key", func(r *http.Request) { r.Header.Set("Sec-WebSocket-Key", "abc") }, 400},
 		{"invalid base64", func(r *http.Request) { r.Header.Set("Sec-WebSocket-Key", strings.Repeat("!", 24)) }, 400},
+		{"invalid extension", func(r *http.Request) { r.Header.Set("Sec-WebSocket-Extensions", "broken; x=") }, 400},
 		{"bad version", func(r *http.Request) { r.Header.Set("Sec-WebSocket-Version", "12") }, 426},
 		{"http2", func(r *http.Request) { r.ProtoMajor = 2 }, 400},
 	} {
@@ -509,6 +518,15 @@ func TestUpgradeResponseValidation(t *testing.T) {
 			r.Header.Add("Sec-WebSocket-Protocol", "chat.v1")
 			r.Header.Add("Sec-WebSocket-Protocol", "chat.v2")
 		}, false},
+		{"malformed offer at handoff", func(r *http.Response) {
+			r.Request.Header.Set("Sec-WebSocket-Extensions", "chat;")
+			r.Header.Set("Sec-WebSocket-Extensions", "chat")
+		}, false},
+		{"old HTTP version", func(r *http.Response) { r.ProtoMinor = 0 }, false},
+		{"nonzero length", func(r *http.Response) { r.ContentLength = 1 }, false},
+		{"content length", func(r *http.Response) { r.Header.Set("Content-Length", "0") }, false},
+		{"chunked", func(r *http.Response) { r.TransferEncoding = []string{"chunked"} }, false},
+		{"response framing header", func(r *http.Response) { r.Header.Set("Transfer-Encoding", "chunked") }, false},
 		{"missing accept", func(r *http.Response) { r.Header.Del("Sec-WebSocket-Accept") }, false},
 		{"wrong accept", func(r *http.Response) { r.Header.Set("Sec-WebSocket-Accept", wsAccept("another")) }, false},
 		{"two accepts", func(r *http.Response) { r.Header.Add("Sec-WebSocket-Accept", r.Header.Get("Sec-WebSocket-Accept")) }, false},
@@ -517,7 +535,7 @@ func TestUpgradeResponseValidation(t *testing.T) {
 		{"ordinary request", func(r *http.Response) { r.Request = httptest.NewRequest("GET", "/", nil) }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp := &http.Response{StatusCode: 101, Request: openingRequest(), Header: make(http.Header)}
+			resp := &http.Response{StatusCode: 101, ProtoMajor: 1, ProtoMinor: 1, Request: openingRequest(), Header: make(http.Header)}
 			resp.Request.Header.Set("Sec-WebSocket-Protocol", "chat.v1, chat.v2")
 			resp.Header.Set("Connection", "keep-alive, Upgrade")
 			resp.Header.Set("Upgrade", "WebSocket")
@@ -533,42 +551,107 @@ func TestUpgradeResponseValidation(t *testing.T) {
 }
 
 func TestInvalidUpgradeClosedBeforeHandoff(t *testing.T) {
-	closed := make(chan error, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, rw, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			closed <- err
-			return
-		}
-		defer conn.Close()
-		conn.SetDeadline(time.Now().Add(4 * time.Second))
-		fmt.Fprint(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: invalid\r\n\r\n")
-		if err := rw.Flush(); err != nil {
-			closed <- err
-			return
-		}
-		_, err = rw.ReadByte()
-		closed <- err
-	}))
-	defer srv.Close()
-	i := &Integration{Name: "bad-handshake", Destination: srv.URL}
-	if err := AddIntegration(i); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name     string
+		response string
+	}{
+		{"wrong challenge", "Sec-WebSocket-Accept: invalid"},
+		{"unsolicited extension", "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Extensions: permessage-deflate"},
+		{"transfer encoding", "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nTransfer-Encoding: chunked"},
+		{"response framing", "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nContent-Length: 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closed := make(chan error, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, rw, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					closed <- err
+					return
+				}
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(4 * time.Second))
+				fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n%s\r\n\r\n", tc.response)
+				if err := rw.Flush(); err != nil {
+					closed <- err
+					return
+				}
+				_, err = rw.ReadByte()
+				closed <- err
+			}))
+			defer srv.Close()
+			i := &Integration{Name: "bad-handshake", Destination: srv.URL}
+			if err := AddIntegration(i); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { DeleteIntegration(i.Name) })
+			r := openingRequest()
+			r.Host = i.Name
+			w := httptest.NewRecorder()
+			proxyHandler(w, r)
+			if w.Code != 502 || w.Header().Get("X-AT-Upstream-Error") != "false" || w.Header().Get("X-AT-Error-Reason") != "invalid websocket response" || w.Header().Get("Upgrade") != "" {
+				t.Fatalf("unexpected error %d %v", w.Code, w.Header())
+			}
+			select {
+			case err := <-closed:
+				if err != io.EOF {
+					t.Fatalf("expected upstream close: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("upstream left open")
+			}
+		})
 	}
-	t.Cleanup(func() { DeleteIntegration(i.Name) })
-	r := openingRequest()
-	r.Host = i.Name
-	w := httptest.NewRecorder()
-	proxyHandler(w, r)
-	if w.Code != 502 || w.Header().Get("X-AT-Upstream-Error") != "false" || w.Header().Get("X-AT-Error-Reason") != "invalid websocket response" || w.Header().Get("Upgrade") != "" {
-		t.Fatalf("unexpected error %d %v", w.Code, w.Header())
-	}
-	select {
-	case err := <-closed:
-		if err != io.EOF {
-			t.Fatalf("expected upstream close: %v", err)
+}
+
+func TestWebSocketExtensions(t *testing.T) {
+	const ext = "Sec-WebSocket-Extensions"
+	for _, bad := range []string{
+		"", "a b", "a,", "a,,b", "a;", "a;=b", "a;x=", "a;x=b=c", "a;x=y z",
+		`a;x=""`, `a;x="y z"`, `a;x="y,z"`, `a;x="y;z"`, `a;x="unterminated`,
+		`a;x="y\"`, `a;x="y\;z"`, `a;x="y\\z"`, `a;x="x"y"`,
+	} {
+		req := openingRequest()
+		req.Header.Add(ext, "valid")
+		req.Header.Add(ext, bad)
+		if ok, status := webSocketHandshake(req, "ws"); ok || status != 400 {
+			t.Errorf("invalid extension value %q accepted", bad)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("upstream left open")
+	}
+	for _, tc := range []struct {
+		name             string
+		offers, selected []string
+		valid            bool
+	}{
+		{"declined", []string{"permessage-deflate"}, nil, true},
+		{"fallback", []string{"permessage-deflate; server_max_window_bits=10, permessage-deflate"}, []string{"permessage-deflate; server_no_context_takeover"}, true},
+		{"split selections", []string{"one, two; flag", "three; key = \"value\""}, []string{"two", `three; k="a\b"`}, true},
+		{"empty offer", nil, []string{"one"}, false},
+		{"case", []string{"one"}, []string{"ONE"}, false},
+		{"additional", []string{"one"}, []string{"one, two"}, false},
+		{"duplicate selection", []string{"one"}, []string{"one", "one; k=v"}, false},
+		{"malformed response", []string{"one"}, []string{"one; =x"}, false},
+		{"empty selection", []string{"one"}, []string{""}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := openingRequest()
+			req.Header.Set("Sec-WebSocket-Protocol", "chat")
+			for _, line := range tc.offers {
+				req.Header.Add(ext, line)
+			}
+			if ok, status := webSocketHandshake(req, "wss"); !ok || status != 0 {
+				t.Fatalf("valid offer rejected: %d", status)
+			}
+			resp := &http.Response{Request: req, StatusCode: 101, ProtoMajor: 1, ProtoMinor: 1, Header: make(http.Header)}
+			resp.Header.Set("Connection", "Upgrade")
+			resp.Header.Set("Upgrade", "websocket")
+			resp.Header.Set("Sec-WebSocket-Accept", wsAccept(req.Header.Get("Sec-WebSocket-Key")))
+			resp.Header.Set("Sec-WebSocket-Protocol", "chat")
+			for _, line := range tc.selected {
+				resp.Header.Add(ext, line)
+			}
+			if validWebSocketResponse(resp) != tc.valid {
+				t.Error("unexpected negotiation outcome")
+			}
+		})
 	}
 }
