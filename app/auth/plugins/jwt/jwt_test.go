@@ -350,14 +350,94 @@ func TestJWTOutgoingParseParams(t *testing.T) {
 }
 
 func makeHS256ClaimsToken(key string, claims map[string]interface{}) string {
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`))
 	payloadBytes, _ := json.Marshal(claims)
+	return signHS256Payload(key, payloadBytes)
+}
+
+func signHS256Payload(key string, payloadBytes []byte) string {
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`))
 	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
 	signingInput := header + "." + payload
 	h := hmac.New(sha256.New, []byte(key))
 	h.Write([]byte(signingInput))
 	sig := base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 	return signingInput + "." + sig
+}
+
+func TestJWTClaimIdentity(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	t.Setenv("CLAIM_ID_KEY", signingSecret)
+	p := JWTAuth{}
+	cfg, err := p.ParseParams(map[string]any{
+		"algorithm": "HS256", "secrets": []string{"env:CLAIM_ID_KEY"}, "require_exp": false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &http.Request{Header: http.Header{}}
+	for _, tc := range []struct {
+		claims string
+		wantID string
+	}{
+		{`{"sub":"\ud83d\ude80\ufffd","SUB":"other"}`, "\U0001f680\ufffd"},
+		{`{"sub":"a\ud800"}`, ""},
+		{`{"sub":"a\udfff"}`, ""},
+		{"{\"sub\":\"a\xff\"}", ""},
+		{`{"sub":"one","s\u0075b":"two"}`, ""},
+		{`{"sub":"a","sub":"a"}`, ""},
+		{`{"sub":"a","ext":{"id":1,"id":2}}`, ""},
+		{`null`, ""},
+		{`{"sub":"user","aud":["first","second"]}`, "user"},
+	} {
+		raw := signHS256Payload(signingSecret, []byte(tc.claims))
+		r.Header.Set("Authorization", "Bearer "+raw)
+		accepted := p.Authenticate(t.Context(), r, cfg)
+		id, ok := p.Identify(r, cfg)
+		if accepted != (tc.wantID != "") || ok != accepted || id != tc.wantID {
+			t.Errorf("claims %q returned valid=%v id=%q", tc.claims, accepted, id)
+		}
+	}
+}
+
+func BenchmarkJWTVerification(b *testing.B) {
+	secrets.ClearCache()
+	b.Cleanup(secrets.ClearCache)
+	b.Setenv("JWT_VERIFY_ACTIVE", signingSecret)
+	b.Setenv("JWT_VERIFY_OLD", strings.Repeat("x", 32))
+	p := JWTAuth{}
+	for _, tc := range []struct {
+		name  string
+		refs  []string
+		extra any
+	}{
+		{"single", []string{"env:JWT_VERIFY_ACTIVE"}, nil},
+		{"rotating", []string{"env:JWT_VERIFY_OLD", "env:JWT_VERIFY_ACTIVE"}, nil},
+		{"nested", []string{"env:JWT_VERIFY_ACTIVE"}, map[string]any{"features": strings.Split(strings.Repeat("enabled ", 64), " ")}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			cfg, err := p.ParseParams(map[string]any{"algorithm": "HS256", "secrets": tc.refs, "issuer": "issuer", "audience": "api"})
+			if err != nil {
+				b.Fatal(err)
+			}
+			claims := map[string]any{"sub": "alice", "iss": "issuer", "aud": "api", "exp": time.Now().Add(time.Hour).Unix()}
+			if tc.extra != nil {
+				claims["ext"] = tc.extra
+			}
+			raw := makeHS256ClaimsToken(signingSecret, claims)
+			h := http.Header{"Authorization": {"Bearer " + raw}}
+			b.ReportAllocs()
+			for b.Loop() {
+				r := &http.Request{Header: h}
+				if !p.Authenticate(b.Context(), r, cfg) {
+					b.Fatal("valid credential rejected")
+				}
+				if id, ok := p.Identify(r, cfg); !ok || id != "alice" {
+					b.Fatal("missing subject")
+				}
+			}
+		})
+	}
 }
 
 func TestJWTAuthAudienceIssuerMismatch(t *testing.T) {

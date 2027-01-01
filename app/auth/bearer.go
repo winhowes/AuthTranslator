@@ -57,7 +57,9 @@ func Credential(r *http.Request, header, prefix string) (string, bool) {
 			return "", false
 		}
 	}
-	return v, v != "" && !strings.ContainsAny(v, " \t\r\n")
+	// IndexByte uses optimized byte scans for long bearer credentials.
+	return v, v != "" && strings.IndexByte(v, ' ') < 0 && strings.IndexByte(v, '\t') < 0 &&
+		strings.IndexByte(v, '\r') < 0 && strings.IndexByte(v, '\n') < 0
 }
 
 // ValidPathSegment excludes relative paths, delimiters and controls from a

@@ -1110,6 +1110,8 @@ func TestGoogleOIDCClaimsAndHeaders(t *testing.T) {
 		{"out of range expiration", map[string]any{"exp": 1e80}, false},
 		{"early", map[string]any{"nbf": time.Now().Add(time.Hour).Unix()}, false},
 		{"no subject", map[string]any{"sub": nil}, false},
+		{"unpaired surrogate", map[string]any{"sub": json.RawMessage(`"a\ud800"`)}, false},
+		{"valid pair", map[string]any{"sub": json.RawMessage(`"a\ud83d\ude80"`)}, true},
 		{"wildcard", map[string]any{"sub": "*"}, false},
 		{"space", map[string]any{"sub": " user "}, false},
 		{"control", map[string]any{"sub": "u\u0000ser"}, false},

@@ -92,7 +92,7 @@ func TestBearerCredentialsAndVerifiedIdentity(t *testing.T) {
 	if _, ok := Credential(r, header, prefix); ok {
 		t.Fatal("accepted missing credentials")
 	}
-	for _, input := range []string{"Bearer ", "Bearer a b", "Token abc", "Bearer abc\tdef"} {
+	for _, input := range []string{"Bearer ", "Bearer a b", "Token abc", "Bearer abc\tdef", "Bearer abc\rdef", "Bearer abc\ndef"} {
 		r.Header.Set(header, input)
 		if _, ok := Credential(r, header, prefix); ok {
 			t.Fatalf("accepted %q", input)
@@ -250,7 +250,25 @@ func TestValidIdentityURI(t *testing.T) {
 	}
 }
 
+func TestJWTClaimsJSON(t *testing.T) {
+	var claims JWTClaims
+	if err := json.Unmarshal([]byte(`{"sub":"\ud83d\ude80","SUB":"other","iat":12.5}`), &claims); err != nil {
+		t.Fatal(err)
+	}
+	if sub, err := claims.GetSubject(); err != nil || sub != "\U0001f680" || !ValidNumericDates(claims.MapClaims) {
+		t.Fatal("valid claims changed")
+	}
+	for _, body := range []string{`{"sub":"a","s\u0075b":"b"}`, `{"sub":"a\ud800"}`, `[]`} {
+		if err := json.Unmarshal([]byte(body), &JWTClaims{}); err == nil {
+			t.Errorf("accepted %q", body)
+		}
+	}
+}
+
 func TestValidNumericDates(t *testing.T) {
+	if ValidNumericDates(nil) {
+		t.Error("accepted an absent claims object")
+	}
 	if !ValidNumericDates(map[string]any{"name": "no dates"}) {
 		t.Error("optional dates became mandatory")
 	}

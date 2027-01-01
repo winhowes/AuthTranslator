@@ -78,36 +78,43 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 	if !ok {
 		return false
 	}
-	token, err := cfg.parser.Parse(raw, func(token *jose.Token) (any, error) {
-		if !authplugins.ValidNumericDates(token.Claims.(jose.MapClaims)) {
+	var claims authplugins.JWTClaims
+	token, err := cfg.parser.ParseWithClaims(raw, &claims, func(token *jose.Token) (any, error) {
+		if !authplugins.ValidNumericDates(claims.MapClaims) {
 			return nil, errors.New("invalid JWT date")
 		}
 		if _, critical := token.Header["crit"]; critical {
 			return nil, errors.New("unsupported critical JWT headers")
 		}
+		if len(cfg.Secrets) == 1 {
+			return cfg.verificationKey(ctx, cfg.Secrets[0])
+		}
 		keys := jose.VerificationKeySet{Keys: make([]jose.VerificationKey, 0, len(cfg.Secrets))}
 		for _, ref := range cfg.Secrets {
-			material, err := secrets.LoadSecret(ctx, ref)
-			if err != nil {
-				continue
-			}
-			key, err := cfg.keys.get(cfg.Algorithm, material, false, len(cfg.Secrets))
-			if err == nil {
+			if key, err := cfg.verificationKey(ctx, ref); err == nil {
 				keys.Keys = append(keys.Keys, key)
 			}
 		}
 		return keys, nil
 	})
-	if err != nil || !token.Valid || token.Claims.(jose.MapClaims) == nil {
+	if err != nil || !token.Valid {
 		return false
 	}
-	subject, err := token.Claims.GetSubject()
-	_, hasSubject := token.Claims.(jose.MapClaims)["sub"]
+	subject, err := claims.GetSubject()
+	_, hasSubject := claims.MapClaims["sub"]
 	if err != nil || (hasSubject && !authplugins.ValidCallerID(subject)) {
 		return false
 	}
 	authplugins.SetVerifiedToken(r, cfg, raw, subject)
 	return true
+}
+
+func (cfg *inParams) verificationKey(ctx context.Context, ref string) (any, error) {
+	material, err := secrets.LoadSecret(ctx, ref)
+	if err != nil {
+		return nil, errors.New("cannot load JWT verification key")
+	}
+	return cfg.keys.get(cfg.Algorithm, material, false, len(cfg.Secrets))
 }
 
 func (j *JWTAuth) Identify(r *http.Request, p any) (string, bool) {
