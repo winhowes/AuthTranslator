@@ -147,12 +147,28 @@ func credential(ctx context.Context, ref, field string) (string, error) {
 	return value, nil
 }
 
-func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url.Values) (*http.Request, error) {
+// Finish local setup before starting a provider request. Loading a client
+// secret or certificate can take longer than a short-lived access token.
+type providerRequest struct {
+	client  *http.Client
+	request *http.Request
+}
+
+func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url.Values) (providerRequest, error) {
+	client := HTTPClient
+	if c.tlsClient != nil {
+		var err error
+		client, err = c.tlsClient()
+		if err != nil {
+			return providerRequest{}, err
+		}
+	}
+
 	var secret string
 	if c.signer != nil {
 		assertion, err := c.signer.Sign(ctx, "")
 		if err != nil {
-			return nil, errors.New("cannot sign OAuth client assertion")
+			return providerRequest{}, errors.New("cannot sign OAuth client assertion")
 		}
 		form.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
 		form.Set("client_assertion", assertion)
@@ -160,7 +176,7 @@ func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url
 		var err error
 		secret, err = credential(ctx, c.ClientSecret, "client_secret")
 		if err != nil {
-			return nil, err
+			return providerRequest{}, err
 		}
 	}
 	if c.ClientAuth != "basic" && c.ClientID != "" {
@@ -169,12 +185,9 @@ func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url
 	if c.ClientAuth == "body" && secret != "" {
 		form.Set("client_secret", secret)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, errors.New("cannot build OAuth request")
+		return providerRequest{}, errors.New("cannot build OAuth request")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -182,19 +195,14 @@ func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url
 		// RFC 6749 section 2.3.1 encodes both components before HTTP Basic.
 		req.SetBasicAuth(url.QueryEscape(c.ClientID), url.QueryEscape(secret))
 	}
-	return req, nil
+	if err := ctx.Err(); err != nil {
+		return providerRequest{}, err
+	}
+	return providerRequest{client: client, request: req}, nil
 }
 
-func (c *clientParams) post(req *http.Request) (map[string]any, error) {
-	client := HTTPClient
-	if c.tlsClient != nil {
-		var err error
-		client, err = c.tlsClient()
-		if err != nil {
-			return nil, err
-		}
-	}
-	body, _, err := credentials.Request(client, req)
+func (p providerRequest) post() (map[string]any, error) {
+	body, _, err := credentials.Request(p.client, p.request)
 	if err != nil {
 		return nil, err
 	}

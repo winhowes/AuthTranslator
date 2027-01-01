@@ -105,7 +105,7 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 	if err != nil {
 		return false
 	}
-	claims, err := p.post(req)
+	claims, err := req.post()
 	if _, failed := claims["error"]; err != nil || claims["active"] != true || failed {
 		return false
 	}

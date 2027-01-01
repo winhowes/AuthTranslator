@@ -336,28 +336,31 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 			form.Set("requested_token_type", cfg.RequestedTokenType)
 		}
 	}
-	now := time.Now()
-	req, err := cfg.newRequest(ctx, cfg.TokenURL, form)
+	exchange, err := cfg.newRequest(ctx, cfg.TokenURL, form)
 	if err != nil {
 		return issuedToken{}, err
 	}
 	if cfg.GrantType != "refresh_token" {
-		return requestToken(req, cfg, now)
+		return requestToken(exchange, cfg)
 	}
 	// A single-use grant can be consumed as soon as the POST arrives.
 	// Keep queueing and secret resolution cancelable, then give the
 	// exchange its own deadline and share its outcome with all waiters.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerTimeout)
 	defer cancel()
-	token, err := requestToken(req.WithContext(ctx), cfg, now)
+	exchange.request = exchange.request.WithContext(ctx)
+	token, err := requestToken(exchange, cfg)
 	if err != nil {
 		return token, credentials.DetachedError{Err: err}
 	}
 	return token, nil
 }
 
-func requestToken(req *http.Request, cfg *oauth2Params, now time.Time) (issuedToken, error) {
-	fields, err := cfg.post(req)
+func requestToken(req providerRequest, cfg *oauth2Params) (issuedToken, error) {
+	// Bound the lifetime conservatively from dispatch. Time spent in
+	// transit still counts, including a slow response body.
+	started := time.Now()
+	fields, err := req.post()
 	if err != nil {
 		return issuedToken{}, err
 	}
@@ -390,7 +393,7 @@ func requestToken(req *http.Request, cfg *oauth2Params, now time.Time) (issuedTo
 			return issuedToken{}, errors.New("invalid OAuth exchange token type")
 		}
 	}
-	exp := now.Add(parseExpiresIn(fields))
+	exp := started.Add(parseExpiresIn(fields))
 	if !time.Now().Before(exp) {
 		return rotated, errors.New("invalid or expired OAuth token lifetime")
 	}
