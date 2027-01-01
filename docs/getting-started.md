@@ -1,26 +1,24 @@
 # Getting started
 
-The [Slack example](../examples/config.yaml) accepts a caller credential in `X-Auth`, strips that header and supplies a separate Slack bearer token to the upstream. A local check works without a Slack account.
+## See a successful request
 
-## Run locally
+From the repository root, run `make demo` or the equivalent Go command.
 
-Start at the repository root. Choose either Docker or Go 1.26.12 or later. The Go command prefers 1.27.5 and can [download it automatically](https://go.dev/doc/toolchain). Set `GOTOOLCHAIN=local` to use an installed, supported version offline. The following commands bind only to loopback and leave the Slack token empty.
-
-### Docker
-
-```bash
-docker run --rm -p 127.0.0.1:8080:8080 \
-  -e CALLER_TOKEN=local-caller -e SLACK_TOKEN= \
-  -v "$PWD/examples:/conf:ro" \
-  ghcr.io/winhowes/authtranslator:latest \
-    -config /conf/config.yaml \
-    -allowlist /conf/allowlist.yaml \
-    -denylist /conf/denylist.yaml
+```sh
+go test -v -count=1 -run '^TestSlackExample$' ./app
 ```
+
+The demo starts a proxy and a local TLS server, loads the [three Slack files](../examples/), and verifies the translated request and response. Only the approved post reaches the server. Both servers stop automatically.
+
+Use Go 1.26.12 or newer. The [toolchain directive](https://go.dev/doc/toolchain) selects Go 1.27.5. Use `GOTOOLCHAIN=local` to run an installed supported version.
+
+## Run a proxy
+
+Pick one command. Both listen on loopback and leave the upstream credential empty so the sample can’t post to Slack.
 
 ### From source
 
-```bash
+```sh
 CALLER_TOKEN=local-caller SLACK_TOKEN='' go run ./app \
   -addr 127.0.0.1:8080 \
   -config examples/config.yaml \
@@ -28,31 +26,35 @@ CALLER_TOKEN=local-caller SLACK_TOKEN='' go run ./app \
   -denylist examples/denylist.yaml
 ```
 
+### Docker
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e CALLER_TOKEN=local-caller -e SLACK_TOKEN= \
+  -v "$PWD/examples:/conf:ro" ghcr.io/winhowes/authtranslator:latest \
+  -config /conf/config.yaml \
+  -allowlist /conf/allowlist.yaml \
+  -denylist /conf/denylist.yaml
+```
+
 ## Check the policies
 
-From a second terminal, check readiness and send one request to the blocked channel.
+From another terminal, check health (`200`) and try a denied channel (`403`).
 
-```bash
+```sh
 curl -i http://127.0.0.1:8080/_at_internal/healthz
-curl -i -H 'Host: slack' -H 'X-Auth: local-caller' \
+curl -i -H 'X-AT-Int: slack' -H 'X-Auth: local-caller' \
   -H 'Content-Type: application/json' \
   --data '{"channel":"bad-channel","username":"AuthTranslator","text":"test"}' \
   http://127.0.0.1:8080/api/chat.postMessage
 ```
 
-Expect `200` for readiness and `403` for the [denied channel](../examples/denylist.yaml). Removing `X-Auth` produces `401`. The proxy handles all three requests locally. Clients that cannot set `Host` can send `X-AT-Int: slack` with the default [routing settings](runtime.md#integration-routing).
-
-To check the authorized path, run this test from the repository root. It loads the same three YAML files, uses synthetic credentials and inspects the outgoing request without contacting Slack.
-
-```bash
-go test -count=1 -run '^TestSlackExample$' ./app
-```
+Omit `X-Auth` to see `401`. With the default [routing settings](runtime.md#integration-routing), `Host: slack` also selects this route. Stop the proxy with Ctrl+C.
 
 ## Connect a real integration
 
-- Replace `local-caller` with a private caller credential. Supply the proxy with an independent `SLACK_TOKEN` via a [secret backend](secret-backends.md). Give callers only their caller credential. If you previously shared a Slack token with callers, replace it.
-- The sample `token` plugin leaves the caller anonymous. For one named service, [set `caller_id`](auth-plugins.md#inbound-token) and use the same ID in its policies. The sample [allowlist](../examples/allowlist.yaml) uses `id: "*"` and limits the `post_as` capability to `username: AuthTranslator`. Use an [identifying plugin](auth-plugins.md) for per-caller policies.
-- Before enabling real posts, restrict the permitted channels, configure the required [Slack permissions](https://docs.slack.dev/reference/methods/chat.postMessage/) and protect the listener with TLS. Keep the demo credentials out of that configuration.
-- Change files together and send `SIGHUP`, or use [file watching](runtime.md#hot-reload). Restart after changing process environment variables.
+1. [Generate a route](cli.md) or copy an [example](../examples/). Replace the demo values with separate caller and upstream [secret references](secret-backends.md). Give the caller only its own credential.
+2. Grant the [actions and resources](capabilities.md) it needs. The sample wildcard grant allows posting as `AuthTranslator`. For Slack, narrow it to channel IDs and check the [API permissions](https://docs.slack.dev/reference/methods/chat.postMessage/).
+3. [Check the files](runtime.md#check-configuration-before-starting) and use [TLS](runtime.md#tls-listeners) before sending real credentials. [Reload](runtime.md#hot-reload) after file changes. Restart after changing process environment variables.
 
-See [OAuth 2.0](oauth2.md), [JWT signing](auth-plugins.md#outbound-jwt), [WebSockets](config-yaml.md#websockets), [Docker Compose](docker-compose.md) and [Helm](helm.md) for additional examples.
+Using a release archive? Its [`conf/`](../conf/) example expects `IN_CREDENTIALS` in the form `sample:<password>` and a separate `OUT_TOKEN`. Replace the placeholder destination and use the three packaged files together. The allowed request is `GET /search?q=example`.

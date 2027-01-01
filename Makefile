@@ -1,4 +1,4 @@
-.PHONY: fmt vet lint test race tidy docker precommit ci coverage check-coverage
+.PHONY: fmt vet lint test race tidy docker precommit ci coverage check-coverage demo
 
 PROFILE ?= coverage.out
 EXAMPLES := ./app/auth/plugins/example ./app/metrics/plugins/example ./app/secrets/plugins/example ./cmd/integrations/plugins/example
@@ -20,6 +20,9 @@ lint:
 	fi
 test:
 	go test ./...
+
+demo:
+	@go test -v -count=1 -run '^TestSlackExample$$' ./app
 
 race:
 	go test -race -shuffle=on -count=1 -tags example ./...
