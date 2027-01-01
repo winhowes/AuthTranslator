@@ -56,7 +56,7 @@ var errUnknownKey = errors.New("unknown Google signing key")
 type GoogleOIDCAuth struct{}
 
 func (p *inParams) IncomingFields() authplugins.IncomingFields {
-	return authplugins.IncomingFields{Headers: []string{p.Header}, ProvidesVerifiedToken: true}
+	return authplugins.IncomingFields{Headers: []string{p.Header}, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true}
 }
 
 func (g *GoogleOIDCAuth) Name() string { return "google_oidc" }

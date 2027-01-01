@@ -25,7 +25,7 @@ type inParams struct {
 type BasicAuth struct{}
 
 func (p *inParams) IncomingFields() authplugins.IncomingFields {
-	return authplugins.IncomingFields{Headers: []string{p.Header}}
+	return authplugins.IncomingFields{Headers: []string{p.Header}, CredentialPrefix: p.Prefix}
 }
 
 func (b *BasicAuth) Name() string             { return "basic" }

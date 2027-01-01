@@ -31,7 +31,7 @@ type incomingParams struct {
 }
 
 func (p *incomingParams) IncomingFields() authplugins.IncomingFields {
-	return authplugins.IncomingFields{Headers: []string{p.Header}, ProvidesVerifiedToken: true}
+	return authplugins.IncomingFields{Headers: []string{p.Header}, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true}
 }
 
 func (*Introspection) Name() string             { return "oauth2" }

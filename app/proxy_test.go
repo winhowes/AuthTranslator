@@ -17,6 +17,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -2612,5 +2613,79 @@ func BenchmarkWildcardOrigin(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestProxyAuthenticationChallenge(t *testing.T) {
+	basic := []string{`Basic realm="reports"`}
+	bearer := []string{`Bearer realm="reports"`}
+	upstream := []string{`Bearer realm="upstream", error="invalid_token"`, `Basic realm="other"`}
+	key := []string{"env:CHALLENGE_KEY"}
+	t.Setenv("CHALLENGE_KEY", "worker:read")
+	step := func(name string, params map[string]any) AuthPluginConfig {
+		return AuthPluginConfig{Type: name, Params: params}
+	}
+	password := step("basic", map[string]any{"secrets": key})
+	apiKey := step("token", map[string]any{"header": "X-Client", "secrets": key})
+	token := step("token", map[string]any{"secrets": key})
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Client") != "" {
+			t.Error("caller credential reached the upstream")
+		}
+		for _, challenge := range upstream {
+			w.Header().Add("WWW-Authenticate", challenge)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer up.Close()
+	for _, tc := range []struct {
+		name                string
+		want                []string
+		steps               []AuthPluginConfig
+		clientKey, password string
+	}{
+		{"basic", basic, []AuthPluginConfig{password}, "", ""},
+		{"bearer", bearer, []AuthPluginConfig{token}, "", ""},
+		{"raw", nil, []AuthPluginConfig{step("token", map[string]any{"secrets": key, "header": "Authorization"})}, "", ""},
+		{"custom", nil, []AuthPluginConfig{step("basic", map[string]any{"secrets": key, "header": "X-Auth"})}, "", ""},
+		{"custom-scheme", nil, []AuthPluginConfig{step("basic", map[string]any{"secrets": key, "prefix": "Partner "})}, "", ""},
+		{"custom-token", nil, []AuthPluginConfig{step("token", map[string]any{"secrets": key, "prefix": "Basic "})}, "", ""},
+		{"webhook", nil, []AuthPluginConfig{step("github_signature", map[string]any{"secrets": key})}, "", ""},
+		{"jwt", bearer, []AuthPluginConfig{step("jwt", map[string]any{"secrets": key, "algorithm": "RS256", "prefix": "bEaReR ", "header": "authorization"})}, "", ""},
+		{"google", bearer, []AuthPluginConfig{step("google_oidc", map[string]any{"audience": "reports"})}, "", ""},
+		{"introspection", bearer, []AuthPluginConfig{step("oauth2", map[string]any{"introspection_url": up.URL, "client_id": "reports", "client_secret": "env:CHALLENGE_KEY"})}, "", ""},
+		{"first failure", nil, []AuthPluginConfig{apiKey, password}, "", ""},
+		{"second failure", basic, []AuthPluginConfig{apiKey, password}, "worker:read", ""},
+		{"rejected password", basic, []AuthPluginConfig{password}, "", "wrong"},
+		{"upstream", upstream, []AuthPluginConfig{apiKey, password}, "worker:read", "read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route := &Integration{Name: "Reports", Destination: up.URL, IncomingAuth: tc.steps}
+			if err := AddIntegration(route); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { DeleteIntegration(route.Name) })
+			req := httptest.NewRequest("GET", "http://reports/", nil)
+			if tc.clientKey != "" {
+				req.Header.Set("X-Client", tc.clientKey)
+			}
+			if tc.password != "" {
+				req.SetBasicAuth("worker", tc.password)
+			}
+			rec := httptest.NewRecorder()
+			proxyHandler(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("got %d", rec.Code)
+			}
+			fields := rec.Result().Header.Values("WWW-Authenticate")
+			if !slices.Equal(fields, tc.want) {
+				t.Errorf("challenges %q, want %q", fields, tc.want)
+			}
+		})
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("%d upstream calls", calls.Load())
 	}
 }
