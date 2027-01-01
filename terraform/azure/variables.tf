@@ -23,8 +23,20 @@ variable "container_image" {
   type        = string
 }
 
+variable "enable_metrics" {
+  description = "Serve the metrics route on the public listener"
+  type        = bool
+  default     = false
+}
+
 variable "redis_address" {
   description = "Optional Redis host:port for distributed rate limiting"
+  type        = string
+  default     = ""
+}
+
+variable "redis_address_ref" {
+  description = "Optional secret reference for the Redis address and credentials. Takes precedence over redis_address."
   type        = string
   default     = ""
 }

@@ -2,6 +2,10 @@
 
 This Terraform configuration runs AuthTranslator on Azure Container Instances.
 
+Read the [container prerequisites and test instructions](../README.md) before applying this example.
+
+This example publishes HTTP port 8080 directly. For real credentials, move the container behind a TLS endpoint and restrict direct access, or configure TLS in AuthTranslator.
+
 ## Variables
 
 Required:
@@ -14,7 +18,9 @@ Required:
 
 Optional:
 
-- `redis_address` – address for distributed rate limiting
+- `enable_metrics` – expose the metrics route. It defaults to `false` because the example has a public IP. Secure access before enabling it.
+- `redis_address` – address without credentials for distributed rate limiting
+- `redis_address_ref` – [secret reference](../../docs/secret-backends.md) for a Redis URL, such as `env:REDIS_URL`. Takes precedence over `redis_address`.
 - `redis_ca` – CA file for verifying Redis TLS
 - `config_path` – path to the configuration file inside the container
 - `allowlist_path` – path to the allowlist file inside the container

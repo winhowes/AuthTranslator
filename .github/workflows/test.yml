@@ -52,6 +52,18 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -o authtranslator ./app
           docker build -t authtranslator:ci .
           docker run --rm --network none --read-only --cap-drop ALL authtranslator:ci -version
+          proxy=$(docker run -d --network none --read-only --cap-drop ALL \
+            -v "$PWD/terraform/quickstart/conf:/conf:ro" authtranslator:ci \
+            -config=/conf/config.yaml -allowlist=/conf/allowlist.yaml -denylist=/conf/denylist.yaml -watch)
+          trap 'docker rm -f "$proxy" >/dev/null' EXIT
+          for attempt in {1..10}; do
+            if docker exec "$proxy" wget -qO- http://127.0.0.1:8080/_at_internal/healthz; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$proxy"
+          exit 1
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:

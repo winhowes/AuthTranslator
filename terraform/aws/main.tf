@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 4.0"
+      version = "~> 6.0"
     }
   }
   required_version = ">= 1.0"
@@ -12,6 +12,17 @@ terraform {
 
 provider "aws" {
   region = var.aws_region
+}
+
+locals {
+  redis_args = var.redis_address_ref != "" ? ["-redis-addr-ref", var.redis_address_ref] : (
+    var.redis_address != "" ? ["-redis-addr", var.redis_address] : []
+  )
+  container_args = concat(
+    ["-config", var.config_path, "-allowlist", var.allowlist_path, "-denylist", var.denylist_path],
+    local.redis_args,
+    var.redis_ca != "" ? ["-redis-ca", var.redis_ca] : []
+  )
 }
 
 resource "aws_ecs_cluster" "this" {
@@ -35,14 +46,7 @@ resource "aws_ecs_task_definition" "this" {
         hostPort      = 8080
         protocol      = "tcp"
       }]
-      command = concat([
-        "./authtranslator",
-        "-config", var.config_path,
-        "-allowlist", var.allowlist_path,
-        "-denylist", var.denylist_path
-        ],
-        var.redis_address != "" ? ["-redis-addr", var.redis_address] : [],
-        var.redis_ca != "" ? ["-redis-ca", var.redis_ca] : [])
+      command = local.container_args
     }
   ])
 }
@@ -58,8 +62,4 @@ resource "aws_ecs_service" "this" {
     subnets         = var.subnet_ids
     security_groups = [var.security_group_id]
   }
-}
-
-output "service_name" {
-  value = aws_ecs_service.this.name
 }
