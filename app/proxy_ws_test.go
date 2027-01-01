@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,20 +35,49 @@ func wsAccept(key string) string {
 	return base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 
+// httptest drops a connection from its wait group at Hijack. The handler
+// can still be forwarding frames or logging the final status when Close
+// returns. Wait for both ends before later tests replace shared state.
+func startUpgradeServer(t *testing.T, useTLS bool, handler http.Handler) *httptest.Server {
+	t.Helper()
+	var active sync.WaitGroup
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		active.Add(1)
+		defer active.Done()
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		// After Close, every handler that can hijack has already called Add.
+		srv.Close()
+		active.Wait()
+	})
+	if useTLS {
+		srv.EnableHTTP2 = true
+		srv.StartTLS()
+	} else {
+		srv.Start()
+	}
+	return srv
+}
+
 func TestProxyHandlerWebSocket(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := startUpgradeServer(t, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-			t.Fatalf("expected websocket upgrade, got %q", r.Header.Get("Upgrade"))
+			t.Errorf("expected websocket upgrade, got %q", r.Header.Get("Upgrade"))
+			return
 		}
 		hij, ok := w.(http.Hijacker)
 		if !ok {
-			t.Fatal("hijacking not supported")
+			t.Error("hijacking not supported")
+			return
 		}
 		conn, buf, err := hij.Hijack()
 		if err != nil {
-			t.Fatalf("hijack failed: %v", err)
+			t.Errorf("hijack failed: %v", err)
+			return
 		}
 		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		if r.Header.Get("Sec-WebSocket-Extensions") != "permessage-deflate; client_max_window_bits" {
 			t.Error("extension offer lost")
 		}
@@ -59,7 +89,6 @@ func TestProxyHandlerWebSocket(t *testing.T) {
 		fmt.Fprintf(buf, "Sec-WebSocket-Accept: %s\r\n\r\n", accept)
 		buf.Flush()
 	}))
-	defer upstream.Close()
 
 	integ := Integration{Name: "wsint", Destination: upstream.URL, InRateLimit: 1, OutRateLimit: 1}
 	if err := AddIntegration(&integ); err != nil {
@@ -67,10 +96,9 @@ func TestProxyHandlerWebSocket(t *testing.T) {
 	}
 	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
-	proxy := httptest.NewServer(http.HandlerFunc(proxyHandler))
-	defer proxy.Close()
+	proxy := startUpgradeServer(t, false, http.HandlerFunc(proxyHandler))
 
-	conn, err := net.Dial("tcp", proxy.Listener.Addr().String())
+	conn, err := net.DialTimeout("tcp", proxy.Listener.Addr().String(), 5*time.Second)
 	if err != nil {
 		t.Fatalf("dial proxy: %v", err)
 	}
@@ -105,19 +133,23 @@ func TestProxyHandlerWebSocket(t *testing.T) {
 
 func TestProxyHandlerWebSocketEcho(t *testing.T) {
 	message := []byte{0x81, 0x05, 'h', 'e', 'l', 'l', 'o'}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := startUpgradeServer(t, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-			t.Fatalf("expected websocket upgrade, got %q", r.Header.Get("Upgrade"))
+			t.Errorf("expected websocket upgrade, got %q", r.Header.Get("Upgrade"))
+			return
 		}
 		hij, ok := w.(http.Hijacker)
 		if !ok {
-			t.Fatal("hijacking not supported")
+			t.Error("hijacking not supported")
+			return
 		}
 		conn, buf, err := hij.Hijack()
 		if err != nil {
-			t.Fatalf("hijack failed: %v", err)
+			t.Errorf("hijack failed: %v", err)
+			return
 		}
 		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		accept := wsAccept(r.Header.Get("Sec-WebSocket-Key"))
 		fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\n")
 		fmt.Fprintf(buf, "Upgrade: websocket\r\n")
@@ -126,17 +158,19 @@ func TestProxyHandlerWebSocketEcho(t *testing.T) {
 		buf.Flush()
 
 		echo := make([]byte, len(message))
-		if _, err := io.ReadFull(conn, echo); err != nil {
-			t.Fatalf("read message: %v", err)
+		if _, err := io.ReadFull(buf, echo); err != nil {
+			t.Errorf("read message: %v", err)
+			return
 		}
 		if !bytes.Equal(echo, message) {
-			t.Fatalf("server received %v, want %v", echo, message)
+			t.Errorf("server received %v, want %v", echo, message)
+			return
 		}
 		if _, err := conn.Write(echo); err != nil {
-			t.Fatalf("write echo: %v", err)
+			t.Errorf("write echo: %v", err)
+			return
 		}
 	}))
-	defer upstream.Close()
 
 	integ := Integration{Name: "wsecho", Destination: upstream.URL, InRateLimit: 1, OutRateLimit: 1}
 	if err := AddIntegration(&integ); err != nil {
@@ -144,10 +178,9 @@ func TestProxyHandlerWebSocketEcho(t *testing.T) {
 	}
 	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
-	proxy := httptest.NewServer(http.HandlerFunc(proxyHandler))
-	defer proxy.Close()
+	proxy := startUpgradeServer(t, false, http.HandlerFunc(proxyHandler))
 
-	conn, err := net.Dial("tcp", proxy.Listener.Addr().String())
+	conn, err := net.DialTimeout("tcp", proxy.Listener.Addr().String(), 5*time.Second)
 	if err != nil {
 		t.Fatalf("dial proxy: %v", err)
 	}
@@ -194,7 +227,7 @@ func TestAuthenticatedWebSocket(t *testing.T) {
 	for _, scheme := range []string{"ws", "wss", "https"} {
 		t.Run(scheme, func(t *testing.T) {
 			handshake := make(chan *http.Request, 1)
-			upstream := httptest.NewUnstartedServer(websocket.Handler(func(c *websocket.Conn) {
+			upstream := startUpgradeServer(t, scheme != "ws", websocket.Handler(func(c *websocket.Conn) {
 				handshake <- c.Request()
 				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 				for range 2 {
@@ -210,14 +243,9 @@ func TestAuthenticatedWebSocket(t *testing.T) {
 				}
 			}))
 			var trust string
-			if scheme == "ws" {
-				upstream.Start()
-			} else {
-				upstream.EnableHTTP2 = true
-				upstream.StartTLS()
+			if scheme != "ws" {
 				trust = upstreamCARef(t, upstream)
 			}
-			defer upstream.Close()
 			host := upstream.Listener.Addr().String()
 			name := "events-" + scheme
 			integ := &Integration{
@@ -233,8 +261,7 @@ func TestAuthenticatedWebSocket(t *testing.T) {
 			if err := SetAllowlist(name, []CallerConfig{{Rules: []CallRule{{Path: "/events/**", Methods: map[string]RequestConstraint{"GET": {Headers: map[string][]string{"Origin": {"https://app.example"}}}}}}}}); err != nil {
 				t.Fatal(err)
 			}
-			proxy := httptest.NewServer(http.HandlerFunc(proxyHandler))
-			defer proxy.Close()
+			proxy := startUpgradeServer(t, false, http.HandlerFunc(proxyHandler))
 			cfg, err := websocket.NewConfig("ws://"+proxy.Listener.Addr().String()+"/events/a%2Fb?room=42", "https://app.example")
 			if err != nil {
 				t.Fatal(err)
@@ -382,7 +409,7 @@ func TestSignedWebSocketExample(t *testing.T) {
 		}
 		return []string{"file:" + path}
 	}
-	upstream := httptest.NewTLSServer(websocket.Handler(func(conn *websocket.Conn) {
+	upstream := startUpgradeServer(t, true, websocket.Handler(func(conn *websocket.Conn) {
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		r := conn.Request()
 		auth := r.Header.Values("Authorization")
@@ -404,7 +431,6 @@ func TestSignedWebSocketExample(t *testing.T) {
 			t.Error(err)
 		}
 	}))
-	defer upstream.Close()
 	config, err := loadConfig("../examples/signed-websocket.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -418,8 +444,7 @@ func TestSignedWebSocketExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { DeleteIntegration(i.Name) })
-	proxy := httptest.NewServer(http.HandlerFunc(proxyHandler))
-	defer proxy.Close()
+	proxy := startUpgradeServer(t, false, http.HandlerFunc(proxyHandler))
 	cfg, err := websocket.NewConfig("ws://"+proxy.Listener.Addr().String()+"/alerts", "https://app.example")
 	if err != nil {
 		t.Fatal(err)
@@ -562,7 +587,7 @@ func TestInvalidUpgradeClosedBeforeHandoff(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			closed := make(chan error, 1)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := startUpgradeServer(t, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				conn, rw, err := w.(http.Hijacker).Hijack()
 				if err != nil {
 					closed <- err
@@ -578,7 +603,6 @@ func TestInvalidUpgradeClosedBeforeHandoff(t *testing.T) {
 				_, err = rw.ReadByte()
 				closed <- err
 			}))
-			defer srv.Close()
 			i := &Integration{Name: "bad-handshake", Destination: srv.URL}
 			if err := AddIntegration(i); err != nil {
 				t.Fatal(err)

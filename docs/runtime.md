@@ -116,7 +116,10 @@ make precommit
 make test
 make tidy
 make ci
+make race
 ```
 
 `make precommit` formats the code and vets the default build and all four example plugins. It also runs [golangci-lint v2](https://golangci-lint.run/docs/product/migration-guide/) when installed. The configuration enables `govet` with the `example` tag. Run `make vet` and `make lint` to repeat these checks without reformatting.
 `make ci` runs the precommit checks, tidies modules and executes the tests with coverage.
+
+GitHub Actions also runs `make race` on pull requests and pushes to `main`. It shuffles the suite, including example plugins, and checks for data races. The [Go race detector](https://go.dev/doc/articles/race_detector) requires cgo and a supported target. To reproduce a failure in `app`, copy the seed printed after `-test.shuffle` and run `go test -race -tags example -count=1 -shuffle=SEED ./app` with that value.

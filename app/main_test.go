@@ -1999,10 +1999,11 @@ func TestMainMTLS(t *testing.T) {
 		}
 		return tls.Certificate{Certificate: [][]byte{signed}, PrivateKey: priv}
 	}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := startUpgradeServer(t, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 			websocket.Handler(func(c *websocket.Conn) {
 				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 				if err := websocket.Message.Send(c, "authorized"); err != nil {
 					t.Error(err)
 				}
@@ -2011,7 +2012,6 @@ func TestMainMTLS(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	defer upstream.Close()
 	cfg := writeTempFile(t, fmt.Sprintf(`integrations:
 - name: protected
   destination: %s
