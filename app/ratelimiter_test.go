@@ -517,18 +517,18 @@ func TestRateLimiterDelayedTick(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rl := NewRateLimiter(1, time.Minute, "fixed_window")
 		t.Cleanup(rl.Stop)
-		rl.resetTicker.Stop()
 		boundary := time.Now().Add(time.Minute)
 		if !rl.Allow("k") {
 			t.Fatal("missing initial capacity")
 		}
+		limiterTimer(rl).Stop() // manually deliver the delayed callback below
 		time.Sleep(time.Minute + time.Second)
 		if !rl.Allow("k") {
 			t.Fatal("no capacity in new window")
 		}
 		rl.expire(boundary)
 		if rl.Allow("k") || rl.RetryAfter("k") != 59*time.Second || rl.RetryAfter("unused") != 0 {
-			t.Fatal("delayed ticker counted twice or moved the boundary")
+			t.Fatal("delayed cleanup counted twice or moved the boundary")
 		}
 		time.Sleep(time.Minute)
 		if rl.RetryAfter("k") != 0 {
@@ -816,4 +816,101 @@ func TestRedisBucketUsesServerClock(t *testing.T) {
 			}
 		})
 	}
+}
+
+func limiterTimer(rl *RateLimiter) *time.Timer {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return rl.cleanup
+}
+
+func TestLimiterCleanupLifecycle(t *testing.T) {
+	for _, strategy := range []string{"fixed_window", "token_bucket", "leaky_bucket"} {
+		t.Run(strategy, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rl := newRateLimiter(2, time.Minute, strategy, nil)
+				t.Cleanup(rl.Stop)
+				if limiterTimer(rl) != nil {
+					t.Fatal("started a timer on creation")
+				}
+				if rl.RetryAfter("unused") != 0 || limiterTimer(rl) != nil {
+					t.Fatal("idle limiter scheduled cleanup")
+				}
+				time.Sleep(5 * time.Minute)
+				if !rl.Allow("client") || limiterTimer(rl) == nil {
+					t.Fatal("no timer after first local decision")
+				}
+				first := limiterTimer(rl)
+				if !rl.Allow("client") || rl.Allow("client") || limiterTimer(rl) != first {
+					t.Fatal("expected a single timer during the burst")
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if limiterTimer(rl) != nil || len(rl.requests)+len(rl.buckets)+len(rl.leaky) != 0 {
+					t.Fatal("cleanup retained idle state")
+				}
+				if !rl.Allow("client") || limiterTimer(rl) == nil || limiterTimer(rl) == first {
+					t.Fatal("new burst did not restart cleanup")
+				}
+				rl.Stop()
+				rl.expire(time.Now()) // simulate a callback already waiting on Stop
+				if !rl.Allow("client") || rl.Allow("client") || limiterTimer(rl) != nil {
+					t.Fatal("in-flight request reset state or restarted cleanup after Stop")
+				}
+				next := rl.reuseOrNew(2, time.Minute, strategy)
+				t.Cleanup(next.Stop)
+				if next == rl {
+					t.Fatal("reused a stopped limiter")
+				}
+			})
+		})
+	}
+}
+
+func TestRedisLimiterOnlySchedulesLocalCleanupOnFallback(t *testing.T) {
+	s := miniredis.RunT(t)
+	rl := testRedisLimiter(t, 2, time.Hour, "fixed_window", s.Addr(), "", time.Second)
+	t.Cleanup(rl.Stop)
+	if !rl.Allow("remote") || limiterTimer(rl) != nil {
+		t.Fatal("remote decision started a local timer")
+	}
+	s.SetError("ERR synthetic Redis outage")
+	if !rl.Allow("local") || limiterTimer(rl) == nil {
+		t.Fatal("local fallback did not schedule cleanup")
+	}
+	disabled := newRateLimiter(0, time.Minute, "fixed_window", rl.redis)
+	t.Cleanup(disabled.Stop)
+	if !disabled.Allow("disabled") || disabled.conns != nil || disabled.requests != nil || limiterTimer(disabled) != nil {
+		t.Fatal("disabled limiter allocated backend state")
+	}
+}
+
+func BenchmarkRateLimiterLifecycle(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		limit   int
+		backend *redisSettings
+	}{
+		{"disabled", 0, nil},
+		{"idle", 100, nil},
+		{"redis_idle", 100, &redisSettings{}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				rl := newRateLimiter(tc.limit, time.Minute, "fixed_window", tc.backend)
+				rl.Stop()
+			}
+		})
+	}
+	b.Run("active", func(b *testing.B) {
+		rl := newRateLimiter(math.MaxInt, time.Hour, "fixed_window", nil)
+		defer rl.Stop()
+		b.ReportAllocs()
+		for b.Loop() {
+			if !rl.Allow("client") {
+				b.Fatal("unexpected throttle")
+			}
+		}
+	})
 }

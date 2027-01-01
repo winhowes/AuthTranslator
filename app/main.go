@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -397,8 +398,8 @@ type RateLimiter struct {
 	requests    map[string]int
 	buckets     map[string]*tokenBucket
 	leaky       map[string]*leakyBucket
-	resetTicker *time.Ticker
-	done        chan struct{}
+	cleanup     *time.Timer
+	stopped     atomic.Bool
 	resetTime   time.Time
 	redis       *redisSettings
 	redisPrefix string
@@ -418,12 +419,8 @@ type leakyBucket struct {
 // A policy or credential change must not grant another burst. Reuse the
 // running limiter only for the same backend, algorithm, capacity and window.
 func (rl *RateLimiter) reuseOrNew(limit int, window time.Duration, strategy string) *RateLimiter {
-	if rl != nil && rl.limit == limit && rl.window == window && rl.strategy == strategy && rl.redis == redisServer {
-		select {
-		case <-rl.done:
-		default:
-			return rl
-		}
+	if rl != nil && rl.limit == limit && rl.window == window && rl.strategy == strategy && rl.redis == redisServer && !rl.stopped.Load() {
+		return rl
 	}
 	return NewRateLimiter(limit, window, strategy)
 }
@@ -446,9 +443,11 @@ func newRateLimiter(limit int, duration time.Duration, strategy string, backend 
 		limit:     limit,
 		window:    duration,
 		strategy:  strategy,
-		done:      make(chan struct{}),
 		resetTime: time.Now(),
 		redis:     backend,
+	}
+	if limit <= 0 {
+		return rl
 	}
 	if strategy == "fixed_window" {
 		rl.requests = make(map[string]int)
@@ -463,25 +462,22 @@ func newRateLimiter(limit int, duration time.Duration, strategy string, backend 
 		rl.redisPrefix = "authtranslator:v1:" + strategy + ":" + strconv.Itoa(limit) + ":" + strconv.FormatInt(int64(duration), 10) + ":"
 	}
 
-	if limit > 0 && duration > 0 && (rl.requests != nil || rl.buckets != nil || rl.leaky != nil) {
-		// Allow and RetryAfter use elapsed time. Only idle cleanup needs a
-		// ticker, so very short windows need not spin a timer per request.
-		rl.resetTicker = time.NewTicker(max(duration, 10*time.Millisecond))
-		go func() {
-			for {
-				select {
-				case now := <-rl.resetTicker.C:
-					rl.expire(now)
-				case <-rl.done:
-					return
-				}
-			}
-		}()
-	}
 	return rl
 }
 
-// Advance by whole windows from the original boundary. A delayed ticker
+// Only the local backend (including Redis fallback) needs to evict idle
+// keys. Use one timer while there are entries. Window boundaries and
+// refill rates are always computed on access, independently of this timer.
+func (rl *RateLimiter) scheduleCleanup() {
+	if rl.window <= 0 || rl.stopped.Load() {
+		return
+	}
+	rl.cleanup = time.AfterFunc(max(rl.window, 10*time.Millisecond), func() {
+		rl.expire(time.Now())
+	})
+}
+
+// Advance by whole windows from the original boundary. Delayed cleanup
 // must not erase requests already counted by Allow in the new window.
 func (rl *RateLimiter) advanceWindow(now time.Time) {
 	if elapsed := now.Sub(rl.resetTime); rl.window > 0 && elapsed >= rl.window {
@@ -495,9 +491,11 @@ func (rl *RateLimiter) advanceWindow(now time.Time) {
 func (rl *RateLimiter) expire(now time.Time) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
+	if rl.cleanup == nil {
+		return // Stop won the race with the callback.
+	}
 	if rl.requests != nil {
 		rl.advanceWindow(now)
-		return
 	}
 	// After one idle window a bucket is fully refilled or drained.
 	cutoff := now.Add(-rl.window)
@@ -511,6 +509,18 @@ func (rl *RateLimiter) expire(now time.Time) {
 			delete(rl.leaky, key)
 		}
 	}
+	if len(rl.requests)+len(rl.buckets)+len(rl.leaky) != 0 {
+		rl.cleanup.Reset(max(rl.window, 10*time.Millisecond))
+		return
+	}
+	rl.cleanup = nil
+	// Release bucket backing storage after a burst of distinct callers.
+	if rl.buckets != nil {
+		rl.buckets = make(map[string]*tokenBucket)
+	}
+	if rl.leaky != nil {
+		rl.leaky = make(map[string]*leakyBucket)
+	}
 }
 
 // Redis stores expiration in whole milliseconds. Round positive windows up
@@ -522,17 +532,15 @@ func redisWindowMillis(d time.Duration) string {
 	return strconv.FormatInt((d-1).Milliseconds()+1, 10)
 }
 
-// Stop stops the rate limiter's reset goroutine and ticker.
+// Stop retires a limiter. Requests already using it can finish, but may
+// no longer schedule cleanup or return connections to its pool.
 func (rl *RateLimiter) Stop() {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	if rl.resetTicker != nil {
-		rl.resetTicker.Stop()
-	}
-	select {
-	case <-rl.done:
-	default:
-		close(rl.done)
+	rl.stopped.Store(true)
+	if rl.cleanup != nil {
+		rl.cleanup.Stop()
+		rl.cleanup = nil
 	}
 
 	if rl.conns != nil {
@@ -577,6 +585,9 @@ func (rl *RateLimiter) allowWithRetry(key string) (bool, time.Duration) {
 
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
+	if rl.cleanup == nil && (rl.requests != nil || rl.buckets != nil || rl.leaky != nil) {
+		rl.scheduleCleanup()
+	}
 
 	switch rl.strategy {
 	case "fixed_window":
@@ -739,9 +750,7 @@ func (rl *RateLimiter) releaseRedis(conn net.Conn, err error) {
 	if err == nil && rl.conns != nil {
 		rl.mu.Lock()
 		defer rl.mu.Unlock()
-		select {
-		case <-rl.done:
-		default:
+		if !rl.stopped.Load() {
 			select {
 			case rl.conns <- conn:
 				return

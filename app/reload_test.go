@@ -1481,23 +1481,17 @@ func TestReloadPreservesRateWindows(t *testing.T) {
 			if !changed.inLimiter.Allow("client") || !changed.inLimiter.Allow("client") || changed.inLimiter.Allow("client") || changed.outLimiter.Allow("quota") {
 				t.Fatal("only the changed limit should reset")
 			}
-			select {
-			case <-next.inLimiter.done:
-			default:
+			if !next.inLimiter.stopped.Load() {
 				t.Fatal("superseded limiter not stopped")
 			}
-			select {
-			case <-next.outLimiter.done:
+			if next.outLimiter.stopped.Load() {
 				t.Fatal("active limiter stopped")
-			default:
 			}
 			longer := load(2, strategy, "2m")
 			if !longer.inLimiter.Allow("client") || !longer.outLimiter.Allow("quota") {
 				t.Fatal("changed window ignored")
 			}
-			select {
-			case <-next.outLimiter.done:
-			default:
+			if !next.outLimiter.stopped.Load() {
 				t.Fatal("old window stayed active")
 			}
 		})
