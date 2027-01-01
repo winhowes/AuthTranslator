@@ -1,0 +1,120 @@
+package plugins
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/winhowes/AuthTranslator/app/auth"
+	_ "github.com/winhowes/AuthTranslator/app/auth/plugins"
+	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
+	"github.com/winhowes/AuthTranslator/app/auth/plugins/token"
+)
+
+func (f *presetFlags) callerFlags() {
+	f.secret("caller-token", "caller token reference, e.g. env:CALLER_TOKEN (default scheme Bearer)")
+	f.String("caller-id", "", "caller ID shared by holders of -caller-token")
+	f.secret("caller-jwt-key", "JWT verification key reference, e.g. file:/keys/issuer.pem (caller ID from sub)")
+	f.String("caller-algorithm", "", "required with -caller-jwt-key, e.g. RS256")
+	f.String("caller-issuer", "", "expected JWT issuer")
+	f.String("caller-audience", "", "expected JWT audience")
+	f.String("caller-header", "", "read the raw caller credential from this header, e.g. X-API-Key")
+	f.String("caller-prefix", "", "prefix before the caller credential, e.g. 'Token '")
+}
+
+func (f *presetFlags) configureCaller(values map[string]string) error {
+	static, hasToken := values["caller-token"]
+	key, hasJWT := values["caller-jwt-key"]
+	if hasToken && hasJWT {
+		return errors.New("choose -caller-token or -caller-jwt-key")
+	}
+	if f.webhookFlag != "" {
+		if _, hasWebhook := values[f.webhookFlag]; hasWebhook == (hasToken || hasJWT) {
+			return fmt.Errorf("choose -caller-token or -caller-jwt-key for API calls or -%s for signed webhooks", f.webhookFlag)
+		}
+	}
+	params := make(map[string]any)
+	for _, name := range []string{"header", "prefix"} {
+		if v, set := values["caller-"+name]; set {
+			params[name] = v
+		}
+	}
+	for _, name := range []string{"algorithm", "issuer", "audience"} {
+		if v, set := values["caller-"+name]; set {
+			if !hasJWT {
+				return fmt.Errorf("-caller-%s requires -caller-jwt-key", name)
+			}
+			params[name] = v
+		}
+	}
+	if id, set := values["caller-id"]; set {
+		if !hasToken {
+			return errors.New("-caller-id requires -caller-token. A verified JWT supplies its own subject")
+		}
+		params["caller_id"] = id
+	}
+	var verifier authplugins.IncomingAuthPlugin
+	switch {
+	case hasJWT:
+		if values["caller-algorithm"] == "" {
+			return errors.New("-caller-jwt-key requires -caller-algorithm")
+		}
+		params["secrets"] = []string{key}
+		// As for static tokens, an explicit custom header means raw
+		// credentials unless the operator also supplies a prefix.
+		if _, header := params["header"]; header {
+			params["prefix"] = values["caller-prefix"]
+		}
+		verifier = &jwt.JWTAuth{}
+	case hasToken:
+		params["secrets"] = []string{static}
+		verifier = &token.TokenAuth{}
+	default:
+		if len(params) > 0 {
+			return errors.New("-caller-header and -caller-prefix require -caller-token or -caller-jwt-key")
+		}
+		return nil
+	}
+	if _, err := verifier.ParseParams(params); err != nil {
+		return fmt.Errorf("invalid caller %s settings: %w", verifier.Name(), err)
+	}
+	f.caller = []AuthPluginConfig{{Type: verifier.Name(), Params: params}}
+	return nil
+}
+
+// ValidateDelegation checks the dependencies of the two caller options
+// produced by API presets. Use the same identity and token declarations
+// as the proxy, without loading credentials or contacting a provider.
+func ValidateDelegation(route Integration) error {
+	var needID, needToken bool
+	for _, out := range route.OutgoingAuth {
+		needID = needID || out.Type == "jwt" && out.Params["subject_from_caller"] == true
+		needToken = needToken || out.Type == "oauth2" && out.Params["subject_token_from_caller"] == true
+	}
+	if !needID && !needToken {
+		return nil
+	}
+	for _, step := range route.IncomingAuth {
+		plugin := authplugins.GetIncoming(step.Type)
+		if plugin == nil {
+			// Custom verifiers may be linked only into the proxy.
+			return nil
+		}
+		cfg, err := plugin.ParseParams(step.Params)
+		if err != nil {
+			return fmt.Errorf("check the existing %s caller settings before enabling delegation", step.Type)
+		}
+		if authplugins.CanIdentify(plugin, cfg) {
+			needID = false
+		}
+		if reader, ok := cfg.(authplugins.FieldReader); ok && reader.IncomingFields().ProvidesVerifiedToken {
+			needToken = false
+		}
+	}
+	if needToken {
+		return errors.New("-exchange-caller requires a verified caller token, use -caller-jwt-key and -caller-algorithm or retain an existing token verifier")
+	}
+	if needID {
+		return errors.New("-subject-from-caller requires a caller ID, use -caller-id with -caller-token or verify a caller JWT")
+	}
+	return nil
+}

@@ -44,6 +44,21 @@ func (f *apiFlags) option(name, usage string) {
 	})
 }
 
+// A single target stays a scalar. Repeating a flag keeps all targets in
+// the order the operator specified, for a JWT audience or an OAuth form.
+func (f *apiFlags) targets(name, usage string) {
+	var values []string
+	f.Func(name, usage+" (repeatable)", func(value string) error {
+		values = append(values, value)
+		if len(values) == 1 {
+			f.params[name] = value
+		} else {
+			f.params[name] = values
+		}
+		return nil
+	})
+}
+
 func (f *apiFlags) route() (Integration, error) {
 	if f.destination == "" {
 		return Integration{}, errors.New("-destination is required")
@@ -90,7 +105,7 @@ func jwtAPI(args []string) (Integration, error) {
 	f.option("issuer", "issuer claim")
 	f.option("subject", "fixed subject claim")
 	fromCaller := f.Bool("subject-from-caller", false, "set the subject from the verified caller ID")
-	f.option("audience", "intended recipient")
+	f.targets("audience", "intended recipient")
 	f.option("ttl", "token lifetime, e.g. 2m (default 5m)")
 	if err := f.parse(args); err != nil {
 		return Integration{}, err
@@ -108,6 +123,8 @@ func jwtAPI(args []string) (Integration, error) {
 func oauthAPI(args []string) (Integration, error) {
 	f := newAPIFlags(&oauth2.OAuth2{})
 	f.option("token-url", "OAuth token endpoint URL")
+	exchange := f.Bool("exchange-caller", false, "exchange the verified caller token for a delegated access token")
+	f.option("subject-token-type", "token type URI for -exchange-caller (default OAuth access token)")
 	f.option("client-id", "OAuth client ID")
 	f.option("client-auth", "client auth (body, basic, client_secret_jwt, tls_client_auth, self_signed_tls_client_auth or none)")
 	refs := map[string]*string{
@@ -117,11 +134,22 @@ func oauthAPI(args []string) (Integration, error) {
 		"tls_cert":      f.secret("tls-cert", "client certificate reference for the token endpoint"),
 		"tls_key":       f.secret("tls-key", "client key reference for the token endpoint"),
 	}
-	f.option("scope", "space-separated scopes")
-	f.option("audience", "requested audience")
-	f.option("resource", "resource URI")
+	var scopes []string
+	f.Func("scope", "space-separated scopes (repeatable)", func(value string) error {
+		scopes = append(scopes, value)
+		return nil
+	})
+	f.targets("audience", "requested audience")
+	f.targets("resource", "resource URI")
 	if err := f.parse(args); err != nil {
 		return Integration{}, err
+	}
+	if len(scopes) != 0 {
+		f.params["scope"] = strings.Join(scopes, " ")
+	}
+	if *exchange {
+		f.params["grant_type"] = "token_exchange"
+		f.params["subject_token_from_caller"] = true
 	}
 	for key, ref := range refs {
 		if *ref != "" {
