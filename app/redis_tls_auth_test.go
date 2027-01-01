@@ -23,7 +23,7 @@ const fixedWindowKey = "authtranslator:v1:fixed_window:1:1000000000:8254c329a928
 func checkFixedWindowCommand(t *testing.T, br *bufio.Reader, key, ttl string) {
 	t.Helper()
 	cmd, args := parseRedisCommand(t, br)
-	if cmd != "EVAL" || len(args) != 4 || args[0] != redisFixedWindow || args[1] != "1" || args[2] != key || args[3] != ttl {
+	if cmd != "EVAL" || len(args) != 5 || args[4] != "1" || args[0] != redisFixedWindow || args[1] != "1" || args[2] != key || args[3] != ttl {
 		t.Errorf("unexpected fixed-window command %s %v", cmd, args)
 	}
 }
@@ -129,7 +129,7 @@ func TestRateLimiterRedisTLSAuthRequiresVerification(t *testing.T) {
 	}()
 	rl := testRedisLimiter(t, 1, time.Second, "", "rediss://:pw@"+ln.Addr().String(), "", time.Second)
 	defer rl.Stop()
-	if _, err := rl.allowRedis("k"); err == nil {
+	if _, _, err := rl.allowRedis("k"); err == nil {
 		t.Fatal("expected TLS verification error")
 	} else {
 		var unknownAuthorityErr x509.UnknownAuthorityError

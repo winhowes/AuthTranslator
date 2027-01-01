@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"strings"
@@ -271,6 +272,42 @@ func TestLeakyBucketPartialLeak(t *testing.T) {
 	}
 }
 
+func TestRetrySeconds(t *testing.T) {
+	for delay, want := range map[time.Duration]string{
+		1:                       "1",
+		time.Second:             "1",
+		time.Second + 1:         "2",
+		(1<<32)*time.Second + 1: "4294967297",
+		math.MaxInt64:           "9223372037",
+	} {
+		if got := retrySeconds(delay); got != want {
+			t.Fatalf("retry after %v = %s, want %s", delay, got, want)
+		}
+	}
+}
+
+func TestRetryAfterMaximumWindow(t *testing.T) {
+	for _, strategy := range []string{"fixed_window", "token_bucket", "leaky_bucket"} {
+		t.Run(strategy, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const window = time.Duration(math.MaxInt64)
+				rl := NewRateLimiter(1, window, strategy)
+				t.Cleanup(rl.Stop)
+				if !rl.Allow("k") {
+					t.Fatal("initial request denied")
+				}
+				if ok, wait := rl.allowWithRetry("k"); ok || wait != window {
+					t.Fatalf("allowed=%v wait=%s, want a full window", ok, wait)
+				}
+				time.Sleep(time.Second)
+				if wait := rl.RetryAfter("k"); wait != window-time.Second {
+					t.Fatalf("remaining wait %s", wait)
+				}
+			})
+		})
+	}
+}
+
 func TestRetryAfterFixedWindow(t *testing.T) {
 	rl := NewRateLimiter(1, 50*time.Millisecond, "")
 	t.Cleanup(rl.Stop)
@@ -432,7 +469,7 @@ func TestRetryAfterRedisPath(t *testing.T) {
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != rl.redisKey("k") {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != rl.redisKey("k") {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -513,21 +550,17 @@ func TestRedisBucketWait(t *testing.T) {
 		{"token_bucket", "NaN", true, false},
 		{"token_bucket", "0.8", false, false},
 	} {
-		rl := testRedisLimiter(t, 4, 40*time.Second, tc.strategy, "127.0.0.1:1", "", time.Second)
-		srv, cli := net.Pipe()
-		rl.conns <- cli
-		go func() {
-			defer srv.Close()
-			if cmd, args := parseRedisCommand(t, bufio.NewReader(srv)); cmd != "GET" || args[0] != "key" {
-				t.Error("expected GET for bucket state")
+		s := miniredis.RunT(t)
+		now := time.Unix(1700000000, 0)
+		s.SetTime(now)
+		rl := testRedisLimiter(t, 4, 40*time.Second, tc.strategy, s.Addr(), "", time.Second)
+		if tc.value != "" {
+			// Read existing v1 data, including scientific notation timestamps.
+			state := fmt.Sprintf("%s %.14g", tc.value, float64(now.Add(-3*time.Second).UnixNano()))
+			if err := s.Set("key", state); err != nil {
+				t.Fatal(err)
 			}
-			if tc.value == "" {
-				fmt.Fprint(srv, "$-1\r\n")
-				return
-			}
-			state := fmt.Sprintf("%s %.14g", tc.value, float64(time.Now().Add(-3*time.Second).UnixNano()))
-			fmt.Fprintf(srv, "$%d\r\n%s\r\n", len(state), state)
-		}()
+		}
 		wait, err := rl.retryAfterRedis("key")
 		rl.Stop()
 		if (err != nil) != tc.bad || (tc.wait && (wait < 6*time.Second || wait > 8*time.Second)) || (!tc.wait && wait != 0) {
@@ -542,7 +575,7 @@ func TestRedisDeadlinesAndConcurrentStop(t *testing.T) {
 	srv, cli := net.Pipe()
 	defer srv.Close()
 	rl.conns <- cli
-	if _, err := rl.allowRedis("key"); !errors.Is(err, os.ErrDeadlineExceeded) {
+	if _, _, err := rl.allowRedis("key"); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("blocked write did not time out: %v", err)
 	}
 	rl.conns <- cli
@@ -602,7 +635,16 @@ func TestRedisSharedWindows(t *testing.T) {
 			t.Cleanup(first.Stop)
 			t.Cleanup(second.Stop)
 			key := strategy + ":caller"
-			if !first.Allow(key) || !second.Allow(key) || first.Allow(key) {
+			if wait, err := first.retryAfterRedis(first.redisKey(key)); err != nil || wait != 0 || db.Exists(first.redisKey(key)) {
+				t.Fatalf("wait for unused key = %v, err = %v, keys = %v", wait, err, db.Keys())
+			}
+			if !first.Allow(key) {
+				t.Fatal("first request denied")
+			}
+			if wait := second.RetryAfter(key); wait != 0 {
+				t.Fatalf("reported %v wait with one of two requests left", wait)
+			}
+			if !second.Allow(key) || first.Allow(key) {
 				t.Fatal("two instances did not share one limit")
 			}
 			if len(s.DB(0).Keys()) != 0 || db.TTL(first.redisKey(key)) != window {
@@ -635,6 +677,9 @@ func TestRedisSharedWindows(t *testing.T) {
 	if err := db.Set(rl.redisKey(key), "2"); err != nil {
 		t.Fatal(err)
 	}
+	if rl.RetryAfter(key) != window || db.TTL(rl.redisKey(key)) != 0 {
+		t.Fatal("read-only wait did not predict the repaired window")
+	}
 	if rl.Allow(key) || rl.RetryAfter(key) != window {
 		t.Fatal("failed to restore missing expiration")
 	}
@@ -652,7 +697,7 @@ func TestRedisConcurrentFixedWindow(t *testing.T) {
 	results := make(chan bool, 32)
 	for range cap(results) {
 		go func() {
-			allowed, err := rl.allowRedis("burst")
+			allowed, _, err := rl.allowRedis("burst")
 			if err != nil {
 				t.Error(err)
 			}
@@ -731,6 +776,44 @@ func TestVeryShortRateWindows(t *testing.T) {
 					t.Fatal("short-window state retained")
 				}
 			})
+		})
+	}
+}
+
+func TestRedisBucketUsesServerClock(t *testing.T) {
+	for _, strategy := range []string{"token_bucket", "leaky_bucket"} {
+		t.Run(strategy, func(t *testing.T) {
+			s := miniredis.RunT(t)
+			now := time.Unix(1700000000, 123456000)
+			s.SetTime(now)
+			first := testRedisLimiter(t, 2, time.Minute, strategy, s.Addr(), "", time.Second)
+			second := testRedisLimiter(t, 2, time.Minute, strategy, s.Addr(), "", time.Second)
+			t.Cleanup(first.Stop)
+			t.Cleanup(second.Stop)
+			key := "shared"
+			if !first.Allow(key) || !second.Allow(key) || first.Allow(key) {
+				t.Fatal("wrong initial burst")
+			}
+			state, err := s.Get(first.redisKey(key))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.SetTime(now.Add(29 * time.Second))
+			s.FastForward(29 * time.Second)
+			if second.Allow(key) {
+				t.Error("refilled too early")
+			}
+			if wait := first.RetryAfter(key); wait != time.Second {
+				t.Errorf("one second before refill, got %v", wait)
+			}
+			if got, err := s.Get(first.redisKey(key)); err != nil || got != state || s.TTL(first.redisKey(key)) != 31*time.Second {
+				t.Fatal("rejection or read-only check rewrote the bucket")
+			}
+			s.SetTime(now.Add(30 * time.Second))
+			s.FastForward(time.Second)
+			if !first.Allow(key) || second.Allow(key) {
+				t.Error("expected exactly one new grant on the server clock")
+			}
 		})
 	}
 }

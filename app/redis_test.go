@@ -553,3 +553,26 @@ func TestRedisRejectsMissingOK(t *testing.T) {
 		}
 	}
 }
+
+type decisionWire struct {
+	net.Conn
+	reply    string
+	commands int
+}
+
+func (c *decisionWire) Read(b []byte) (int, error)  { return copy(b, c.reply), nil }
+func (c *decisionWire) Write(b []byte) (int, error) { c.commands++; return len(b), nil }
+func (*decisionWire) SetDeadline(time.Time) error   { return nil }
+func (*decisionWire) Close() error                  { return nil }
+
+func TestRedisDecisionBounds(t *testing.T) {
+	for _, reply := range []string{":0\r\n", ":2\r\n", ":-9223372036856\r\n", ":-9223372036854775808\r\n", "+bad\r\n", "$-1\r\n"} {
+		if ok, d, err := redisDecision(&decisionWire{reply: reply}, "EVAL"); err == nil || ok || d != 0 {
+			t.Errorf("accepted invalid decision %q", reply)
+		}
+	}
+	ok, d, err := redisDecision(&decisionWire{reply: ":-9223372036855\r\n"}, "EVAL")
+	if err != nil || ok || d != time.Duration(1<<63-1) {
+		t.Fatalf("maximum duration overflowed: %v %v %v", ok, d, err)
+	}
+}

@@ -634,7 +634,7 @@ func TestAllowRedisErrorResponse(t *testing.T) {
 		srv.Write([]byte("-ERR fail\r\n"))
 		srv.Close()
 	}()
-	if ok, err := rl.allowRedis("k"); err == nil || ok {
+	if ok, _, err := rl.allowRedis("k"); err == nil || ok {
 		t.Fatalf("expected error response, got ok=%v err=%v", ok, err)
 	}
 }
@@ -659,7 +659,7 @@ func TestAllowRedisSuccess(t *testing.T) {
 		close(done)
 	}()
 
-	ok, err := rl.allowRedis("k")
+	ok, _, err := rl.allowRedis("k")
 	if err != nil {
 		t.Fatalf("allowRedis returned error: %v", err)
 	}
@@ -703,7 +703,7 @@ func TestAllowRedisFixedWindowErrorClosesConnection(t *testing.T) {
 		srv.Write([]byte("-ERR expire failed\r\n"))
 	}()
 
-	if ok, err := rl.allowRedis("k"); err == nil || ok {
+	if ok, _, err := rl.allowRedis("k"); err == nil || ok {
 		t.Fatalf("expected expire error, got ok=%v err=%v", ok, err)
 	}
 	<-done
@@ -740,7 +740,7 @@ func TestAllowRedisNoPoolClosesConnection(t *testing.T) {
 		conn.Close()
 	}()
 
-	ok, err := rl.allowRedis("k")
+	ok, _, err := rl.allowRedis("k")
 	if err != nil {
 		t.Fatalf("allowRedis returned error: %v", err)
 	}
@@ -769,7 +769,7 @@ func TestAllowRedisTokenBucketErrorClosesConnection(t *testing.T) {
 		}
 	}()
 
-	if ok, err := rl.allowRedis("k"); err == nil || ok {
+	if ok, _, err := rl.allowRedis("k"); err == nil || ok {
 		t.Fatalf("expected error response, got ok=%v err=%v", ok, err)
 	}
 	<-done
@@ -792,9 +792,9 @@ func TestAllowRedisTokenBucket(t *testing.T) {
 		}
 		srv.Write([]byte(":1\r\n"))
 	}()
-	ok, err := rl.allowRedisTokenBucket(cli, "k")
+	ok, _, err := rl.checkRedisBucket(cli, "k", "take")
 	if err != nil {
-		t.Fatalf("allowRedisTokenBucket error: %v", err)
+		t.Fatalf("checkRedisBucket error: %v", err)
 	}
 	if !ok {
 		t.Fatal("expected token bucket allow")
@@ -807,7 +807,6 @@ func TestAllowRedisTokenBucketReject(t *testing.T) {
 	t.Cleanup(rl.Stop)
 	srv, cli := net.Pipe()
 	done := make(chan struct{})
-	ts := time.Now().UnixNano()
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
@@ -815,14 +814,13 @@ func TestAllowRedisTokenBucketReject(t *testing.T) {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
-		_ = ts
-		srv.Write([]byte(":0\r\n"))
+		srv.Write([]byte(":-3600000\r\n"))
 	}()
-	ok, err := rl.allowRedisTokenBucket(cli, "k")
+	ok, wait, err := rl.checkRedisBucket(cli, "k", "take")
 	if err != nil {
-		t.Fatalf("allowRedisTokenBucket error: %v", err)
+		t.Fatalf("checkRedisBucket error: %v", err)
 	}
-	if ok {
+	if ok || wait != time.Hour {
 		t.Fatal("expected token bucket reject")
 	}
 	<-done
@@ -856,9 +854,9 @@ func TestAllowRedisTokenBucketTTLEdges(t *testing.T) {
 				srv.Write([]byte(":1\r\n"))
 			}()
 
-			ok, err := rl.allowRedisTokenBucket(cli, "k")
+			ok, _, err := rl.checkRedisBucket(cli, "k", "take")
 			if err != nil {
-				t.Fatalf("allowRedisTokenBucket error: %v", err)
+				t.Fatalf("checkRedisBucket error: %v", err)
 			}
 			if !ok {
 				t.Fatal("expected token bucket allow")
@@ -900,7 +898,7 @@ func TestAllowRedisLeakyBucketPoolFullClosesConnection(t *testing.T) {
 		srv.Write([]byte(":1\r\n"))
 	}()
 
-	ok, err := rl.allowRedis("k")
+	ok, _, err := rl.allowRedis("k")
 	<-done
 	if err != nil {
 		t.Fatalf("allowRedis returned error: %v", err)
@@ -924,7 +922,6 @@ func TestAllowRedisLeakyBucketReject(t *testing.T) {
 	t.Cleanup(rl.Stop)
 	srv, cli := net.Pipe()
 	done := make(chan struct{})
-	ts := time.Now().UnixNano()
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
@@ -932,14 +929,13 @@ func TestAllowRedisLeakyBucketReject(t *testing.T) {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
-		_ = ts
-		srv.Write([]byte(":0\r\n"))
+		srv.Write([]byte(":-3600000\r\n"))
 	}()
-	ok, err := rl.allowRedisLeakyBucket(cli, "k")
+	ok, wait, err := rl.checkRedisBucket(cli, "k", "take")
 	if err != nil {
-		t.Fatalf("allowRedisLeakyBucket error: %v", err)
+		t.Fatalf("checkRedisBucket error: %v", err)
 	}
-	if ok {
+	if ok || wait != time.Hour {
 		t.Fatal("expected leaky bucket reject")
 	}
 	<-done
@@ -959,9 +955,9 @@ func TestAllowRedisLeakyBucketAllow(t *testing.T) {
 		}
 		srv.Write([]byte(":1\r\n"))
 	}()
-	ok, err := rl.allowRedisLeakyBucket(cli, "k")
+	ok, _, err := rl.checkRedisBucket(cli, "k", "take")
 	if err != nil {
-		t.Fatalf("allowRedisLeakyBucket error: %v", err)
+		t.Fatalf("checkRedisBucket error: %v", err)
 	}
 	if !ok {
 		t.Fatal("expected leaky bucket allow")
@@ -988,7 +984,7 @@ func TestAllowRedisLeakyBucketErrorClosesConnection(t *testing.T) {
 		}
 	}()
 
-	if ok, err := rl.allowRedis("k"); err == nil || ok {
+	if ok, _, err := rl.allowRedis("k"); err == nil || ok {
 		t.Fatalf("expected error response, got ok=%v err=%v", ok, err)
 	}
 	<-done
@@ -1025,9 +1021,9 @@ func TestAllowRedisLeakyBucketTTLEdges(t *testing.T) {
 				srv.Write([]byte(":1\r\n"))
 			}()
 
-			ok, err := rl.allowRedisLeakyBucket(cli, "k")
+			ok, _, err := rl.checkRedisBucket(cli, "k", "take")
 			if err != nil {
-				t.Fatalf("allowRedisLeakyBucket error: %v", err)
+				t.Fatalf("checkRedisBucket error: %v", err)
 			}
 			if !ok {
 				t.Fatal("expected leaky bucket allow")
@@ -1056,7 +1052,7 @@ func TestRetryAfterRedisErrorResponse(t *testing.T) {
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1082,7 +1078,7 @@ func TestRetryAfterRedisTTL(t *testing.T) {
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1129,7 +1125,7 @@ func TestRetryAfterRedisPoolFullClosesConnection(t *testing.T) {
 			close(done)
 		}()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1158,7 +1154,7 @@ func TestRetryAfterRedisPoolFullClosesConnection(t *testing.T) {
 	}
 }
 
-func TestRetryAfterRedisNoTTL(t *testing.T) {
+func TestRetryAfterRedisClampsNegativeTTL(t *testing.T) {
 	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", time.Second)
 	t.Cleanup(rl.Stop)
 
@@ -1168,7 +1164,7 @@ func TestRetryAfterRedisNoTTL(t *testing.T) {
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1212,7 +1208,7 @@ func TestRetryAfterRedisNoPool(t *testing.T) {
 			return
 		}
 		br := bufio.NewReader(conn)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 		}
 		conn.Write([]byte(":0\r\n"))
@@ -1256,7 +1252,7 @@ func TestRetryAfterRedisAuth(t *testing.T) {
 			return
 		}
 		c.Write([]byte("+OK\r\n"))
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1302,7 +1298,7 @@ func TestRetryAfterRedisPasswordOnlyAuth(t *testing.T) {
 			return
 		}
 		c.Write([]byte("+OK\r\n"))
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1363,7 +1359,7 @@ func TestRetryAfterRedisAuthError(t *testing.T) {
 func TestAllowRedisDialError(t *testing.T) {
 	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", 10*time.Millisecond)
 	t.Cleanup(rl.Stop)
-	if _, err := rl.allowRedis("k"); err == nil {
+	if _, _, err := rl.allowRedis("k"); err == nil {
 		t.Fatal("expected dial error")
 	}
 }
@@ -1394,7 +1390,7 @@ func TestAllowRedisAuthError(t *testing.T) {
 	rl := testRedisLimiter(t, 1, time.Second, "", "redis://user:pw@"+ln.Addr().String(), "", time.Second)
 	t.Cleanup(rl.Stop)
 
-	if _, err := rl.allowRedis("k"); err == nil {
+	if _, _, err := rl.allowRedis("k"); err == nil {
 		t.Fatal("expected auth error")
 	}
 	<-done
