@@ -4,8 +4,8 @@ This folder holds **runnable snippets** you can copy‑paste while reading the d
 
 | File             | Purpose                                                                          |
 | ---------------- | -------------------------------------------------------------------------------- |
-| `config.yaml`    | Defines one Slack integration (destination, outgoing auth, 1‑minute rate‑limit). |
-| `allowlist.yaml` | Grants caller `demo-user` the `post_as` capability.              |
+| `config.yaml`    | Accepts `CALLER_TOKEN` and sends a separate `SLACK_TOKEN` to Slack. |
+| `allowlist.yaml` | Grants callers authenticated by `CALLER_TOKEN` permission to post as `AuthTranslator`.              |
 | `denylist.yaml`  | Blocks Slack posts to the sample `bad-channel`.                  |
 
 ## OAuth 2.0
@@ -16,19 +16,8 @@ This folder holds **runnable snippets** you can copy‑paste while reading the d
 
 [`signed-websocket.yaml`](signed-websocket.yaml) verifies an inbound RS256 token and signs a new Ed25519 assertion for a WSS upstream. Replace the endpoints, mount the two PEM keys and use a WebSocket client that can send a bearer header. See [JWT configuration](../docs/auth-plugins.md#outbound-jwt) for migration from static JWTs.
 
-## Quick try‑out
+## Local check
 
-```bash
-# Run the proxy with the sample configs
+From the repository root, run `go test -count=1 -run '^TestSlackExample$' ./app`. The test loads all three Slack files, checks the caller and both policies, then verifies the outgoing header with a mock transport. It needs no Slack credentials.
 
-go run ./app \
-  -config    examples/config.yaml \
-  -allowlist examples/allowlist.yaml \
-  -denylist  examples/denylist.yaml
-
-# Smoke‑test it’s alive
-curl http://localhost:8080/_at_internal/healthz
-curl http://localhost:8080/_at_internal/metrics
-```
-
-Need a full walkthrough? Head over to [**docs/getting-started.md**](../docs/getting-started.md).
+See [Getting started](../docs/getting-started.md) for a running proxy and [Docker Compose](../docs/docker-compose.md) for Redis.

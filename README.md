@@ -24,29 +24,28 @@
 
 ---
 
-## 🚀 30‑second quick‑start
+## Local quick start
 
-1. Run the proxy (Docker)
+Run the Slack example with a disposable caller credential and an empty upstream credential. This check never needs a Slack account.
+
 ```bash
-docker run --rm -p 8080:8080 \
-  -e SLACK_TOKEN=demo-token \
-  -v $(pwd)/examples:/conf \
-  ghcr.io/winhowes/authtranslator:latest \
-    -config /conf/config.yaml -allowlist /conf/allowlist.yaml -denylist /conf/denylist.yaml
+CALLER_TOKEN=local-caller SLACK_TOKEN='' go run ./app \
+  -addr 127.0.0.1:8080 \
+  -config examples/config.yaml \
+  -allowlist examples/allowlist.yaml \
+  -denylist examples/denylist.yaml
 ```
-Or run from source:
+
+From another terminal, check the sample deny rule. Expect `403 Forbidden` before any upstream request.
+
 ```bash
-go run ./app -config examples/config.yaml -allowlist examples/allowlist.yaml -denylist examples/denylist.yaml
+curl -i -H 'Host: slack' -H 'X-Auth: local-caller' \
+  -H 'Content-Type: application/json' \
+  --data '{"channel":"bad-channel","username":"AuthTranslator","text":"test"}' \
+  http://127.0.0.1:8080/api/chat.postMessage
 ```
-2. Curl through the proxy
-```bash
-curl -H "Host: slack" \
-     -H "X-Auth: demo-token" \
-     -H "Content-Type: application/json" \
-     --data '{"channel": "#general", "username": "AuthTranslator", "text": "Hello from AuthTranslator"}' \
-     http://localhost:8080/api/chat.postMessage
-# alternatively set `X-AT-Int: slack` if you can’t change the Host header
-```
+
+Run `go test -count=1 -run '^TestSlackExample$' ./app` for the successful path with a mock upstream. See [Getting started](docs/getting-started.md) for Docker and [Docker Compose](docs/docker-compose.md) for Redis. Use separate secrets for `CALLER_TOKEN` and `SLACK_TOKEN` when connecting to Slack.
 
 ---
 
@@ -69,7 +68,7 @@ graph LR
 
 ## 📄 Configuration overview
 
-AuthTranslator eats **YAML** (or pure JSON) for two files:
+AuthTranslator reads up to three YAML or JSON files.
 
 | File             | Purpose                                                                                               |
 | ---------------- | ----------------------------------------------------------------------------------------------------- |
@@ -77,7 +76,7 @@ AuthTranslator eats **YAML** (or pure JSON) for two files:
 | `allowlist.yaml` | Grants each **caller ID** specific HTTP paths/methods **or** named **capabilities**.                  |
 | `denylist.yaml`  | Blocks requests per caller when **any** deny rule’s constraint subset matches a path/method.          |
 
-Example snippets live under [`examples/`](examples/) and a full JSON‑Schema is in [`schemas/`](schemas/) – CI fails if you drift.
+Example snippets live under [`examples/`](examples/) and [`schemas/`](schemas/) contains the JSON Schemas.
 
 ### Secret back‑ends
 

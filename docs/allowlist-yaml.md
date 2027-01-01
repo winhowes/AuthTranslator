@@ -51,6 +51,8 @@ Look for a `capabilities.go` file under `app/integrations/plugins/<integration>/
     - id: bot-123
       capabilities:
         - name: post_as
+          params:
+            username: AuthTranslator
 ```
 Each capability item contains a `name` and optional `params` map.
 

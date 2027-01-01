@@ -1,93 +1,58 @@
-# Getting Started
+# Getting started
 
-Welcome to **AuthTranslator**! In a couple of minutes you’ll have a running proxy that swaps a caller‑supplied credential for a long‑lived Slack app token.
+The [Slack example](../examples/config.yaml) accepts a caller credential in `X-Auth`, strips that header and supplies a separate Slack bearer token to the upstream. A local check works without a Slack account.
 
----
+## Run locally
 
-## Prerequisites
+Start at the repository root. Choose either Docker or Go 1.26.12 or later. The following commands bind only to loopback and leave the Slack token empty.
 
-| Requirement                                | Why you need it                                                           |
-| ------------------------------------------ | ------------------------------------------------------------------------- |
-| **Docker ≥ 24**                            | Easiest way to run the proxy without installing Go.                       |
-| **Slack app token** (`SLACK_TOKEN`)        | Long‑lived token with `chat:write` scope.                                 |
-| *(Optional)* **Go 1.26.12+**                  | Only needed if you’d like to run from source.                             |
-
-> **Tip** A personal workspace app is fine for testing.
-
----
-
-## 1 – Run the proxy (Docker)
+### Docker
 
 ```bash
-docker run --rm -p 8080:8080 \
-  -e SLACK_TOKEN=demo-token \
-  -v $(pwd)/examples:/conf \
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e CALLER_TOKEN=local-caller -e SLACK_TOKEN= \
+  -v "$PWD/examples:/conf:ro" \
   ghcr.io/winhowes/authtranslator:latest \
     -config /conf/config.yaml \
     -allowlist /conf/allowlist.yaml \
     -denylist /conf/denylist.yaml
 ```
 
-`config.yaml` defines which integrations are available, `allowlist.yaml` controls which callers may use them, and
-`denylist.yaml` lists requests that should always be rejected.
-
-When the service starts it prints its version and log level to standard output.
-
----
-
-## 2 – Send a request through the proxy
+### From source
 
 ```bash
-curl -H "Host: slack" \
-     -H "X-Auth: demo-token" \
-     -H "Content-Type: application/json" \
-     --data '{"channel": "#general", "username": "AuthTranslator", "text": "Hello from AuthTranslator"}' \
-     http://localhost:8080/api/chat.postMessage
-```
-
-If everything is wired up you’ll get back Slack’s normal JSON response and your message appears in **#general**.
-
-In production deployments AuthTranslator is typically reached via a wildcard DNS entry like `*.auth.example.com` with a matching wildcard TLS certificate. The `Host` header (or subdomain) selects which integration handles each request.
-If you can’t modify the `Host` header, set an `X-AT-Int` header with the integration name. This override is enabled by default but can be disabled with `-disable_x_at_int` or restricted using `-x_at_int_host`.
-
----
-
-## Running from source (optional)
-
-```bash
-go run ./app \
+CALLER_TOKEN=local-caller SLACK_TOKEN='' go run ./app \
+  -addr 127.0.0.1:8080 \
   -config examples/config.yaml \
   -allowlist examples/allowlist.yaml \
   -denylist examples/denylist.yaml
 ```
 
-Make sure `$SLACK_TOKEN` is still in your environment.
+## Check the policies
 
----
+From a second terminal, check readiness and send one request to the blocked channel.
 
-## Tweaking the config
+```bash
+curl -i http://127.0.0.1:8080/_at_internal/healthz
+curl -i -H 'Host: slack' -H 'X-Auth: local-caller' \
+  -H 'Content-Type: application/json' \
+  --data '{"channel":"bad-channel","username":"AuthTranslator","text":"test"}' \
+  http://127.0.0.1:8080/api/chat.postMessage
+```
 
-* **Integrations** live in `config.yaml`. Change the `destination` URL or swap the `outgoing_auth` plug‑in.
-* **Caller permissions** live in `allowlist.yaml`. Grant a different caller ID by editing or duplicating the YAML block.
-* **Request blocks** live in `denylist.yaml`. Add patterns that should return `403` before hitting the upstream.
-* The proxy hot‑reloads on **SIGHUP** or when started with `-watch`.
+Expect `200` for readiness and `403` for the [denied channel](../examples/denylist.yaml). Removing `X-Auth` produces `401`. The proxy handles all three requests locally. Clients that cannot set `Host` can send `X-AT-Int: slack` with the default [routing settings](runtime.md#integration-routing).
 
-Full schema details: [Configuration](configuration-overview.md).
-For a deeper dive into permissions, see the [Allowlist Configuration](allowlist-yaml.md) guide.
+To check the authorized path, run this test from the repository root. It loads the same three YAML files, uses synthetic credentials and inspects the outgoing request without contacting Slack.
 
-AuthTranslator is extensible via three types of plugins:
-[Auth Plugins](auth-plugins.md), [Secret Back-Ends](secret-backends.md) and
-[Integration Plugins](integration-plugins.md).
+```bash
+go test -count=1 -run '^TestSlackExample$' ./app
+```
 
----
+## Connect a real integration
 
-## Next steps
+- Replace `local-caller` with a private caller credential. Supply the proxy with an independent `SLACK_TOKEN` via a [secret backend](secret-backends.md). Give callers only their caller credential. If you previously shared a Slack token with callers, replace it.
+- The `token` plugin authenticates a shared credential without assigning a caller ID. The sample [allowlist](../examples/allowlist.yaml) uses `id: "*"` and limits the `post_as` capability to `username: AuthTranslator`. Use an [identifying plugin](auth-plugins.md) for per-caller policies.
+- Before enabling real posts, restrict the permitted channels, configure the required [Slack permissions](https://docs.slack.dev/reference/methods/chat.postMessage/) and protect the listener with TLS. Keep the demo credentials out of that configuration.
+- Change files together and send `SIGHUP`, or use [file watching](runtime.md#hot-reload). Restart after changing process environment variables.
 
-* Dive into [Auth Plugins](auth-plugins.md) to wire up other services.
-* Add rate‑limits with the [Rate‑Limiting](rate-limiting.md) guide.
-* Ship to Kubernetes via the [Helm guide](helm.md).
-* Spin up everything locally with [Docker Compose](docker-compose.md).
-* Review common questions in the [FAQ](faq.md).
-* Tweak flags and service behaviour via [Runtime & Operations](runtime.md).
-
-Happy translating! 🎉
+See [OAuth 2.0](oauth2.md), [JWT signing](auth-plugins.md#outbound-jwt), [WebSockets](config-yaml.md#websockets), [Docker Compose](docker-compose.md) and [Helm](helm.md) for additional examples.

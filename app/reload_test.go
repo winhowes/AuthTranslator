@@ -1580,3 +1580,54 @@ func TestReloadPrivateUpstreamCA(t *testing.T) {
 		t.Fatal("credential reached an untrusted destination")
 	}
 }
+
+func TestSlackExample(t *testing.T) {
+	preserveReloadPaths(t)
+	*configFile = "../examples/config.yaml"
+	*allowlistFile = "../examples/allowlist.yaml"
+	*denylistFile = "../examples/denylist.yaml"
+	t.Setenv("CALLER_TOKEN", "caller-only")
+	t.Setenv("SLACK_TOKEN", "upstream-only")
+	t.Cleanup(secrets.ClearCache)
+	if err := reload(); err != nil {
+		t.Fatal(err)
+	}
+	defer DeleteIntegration("slack")
+	i, ok := GetIntegration("slack")
+	if !ok {
+		t.Fatal("missing example integration")
+	}
+	sent := 0
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		sent++
+		if r.URL.String() != "https://slack.com/api/chat.postMessage" ||
+			r.Header.Get("Authorization") != "Bearer upstream-only" ||
+			len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("X-Auth")) != 0 {
+			t.Error("wrong upstream destination or credentials")
+		}
+		return &http.Response{Request: r, StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	for _, tc := range []struct {
+		token, channel, username string
+		want                     int
+	}{
+		{"upstream-only", "C123", "AuthTranslator", 401},
+		{"caller-only", "bad-channel", "AuthTranslator", 403},
+		{"caller-only", "C123", "other", 403},
+		{"caller-only", "C123", "AuthTranslator", 204},
+	} {
+		body := fmt.Sprintf(`{"channel":%q,"username":%q,"text":"test"}`, tc.channel, tc.username)
+		r := httptest.NewRequest("POST", "http://slack/api/chat.postMessage", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Auth", tc.token)
+		r.Header.Set("Authorization", "Bearer caller-supplied")
+		w := httptest.NewRecorder()
+		serveRequest(w, r)
+		if w.Code != tc.want {
+			t.Errorf("request to %s as %s got %d, want %d", tc.channel, tc.username, w.Code, tc.want)
+		}
+	}
+	if sent != 1 {
+		t.Fatalf("sent %d requests upstream, want one", sent)
+	}
+}
