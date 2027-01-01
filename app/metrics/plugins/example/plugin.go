@@ -60,6 +60,7 @@ func (t *tokenCounter) WriteProm(w http.ResponseWriter) {
 	if len(totals) == 0 {
 		return
 	}
+	fmt.Fprintln(w, "# HELP authtranslator_tokens_total Tokens reported by completed OpenAI responses.")
 	fmt.Fprintln(w, "# TYPE authtranslator_tokens_total counter")
 	for caller, total := range totals {
 		fmt.Fprintf(w, "authtranslator_tokens_total{caller=%q} %d\n", caller, total)

@@ -75,7 +75,7 @@ var watch = flag.Bool("watch", false, "watch config, allowlist, and denylist fil
 var metricsUser = flag.String("metrics-user", "", "username for metrics endpoint")
 var metricsPass = flag.String("metrics-pass", "", "password for metrics endpoint")
 var metricsPassRef = flag.String("metrics-pass-ref", "", "secret reference for the metrics password")
-var enableMetrics = flag.Bool("enable-metrics", true, "expose /metrics endpoint")
+var enableMetrics = flag.Bool("enable-metrics", true, "expose /_at_internal/metrics")
 var enableHTTP3 = flag.Bool("enable-http3", false, "serve HTTP/3 in addition to HTTP/1 and HTTP/2")
 var logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 

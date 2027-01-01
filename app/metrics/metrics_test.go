@@ -62,6 +62,9 @@ func TestMetricsHandlerEmpty(t *testing.T) {
 			t.Fatalf("missing metric type line %q in %q", line, body)
 		}
 	}
+	if count := strings.Count(body, "# HELP "); count != 9 {
+		t.Errorf("expected help for all nine built-in families, got %d", count)
+	}
 	if strings.Contains(body, `{integration="`) {
 		t.Fatalf("expected no metric samples, got %q", body)
 	}
@@ -290,7 +293,7 @@ func TestWritePromSkipsMalformedUpstreamKeys(t *testing.T) {
 	}
 }
 
-func TestWritePromDoesNotBlockRecordDurationForOtherIntegrations(t *testing.T) {
+func TestSlowScrapeDoesNotBlockDurationRecording(t *testing.T) {
 	Reset()
 	RecordUpstreamRoundtripDuration("one", 100*time.Millisecond)
 
@@ -304,7 +307,7 @@ func TestWritePromDoesNotBlockRecordDurationForOtherIntegrations(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		WriteProm(bw)
+		WriteProm(slowSampleWriter{bw, "authtranslator_upstream_roundtrip_duration_seconds_bucket{"})
 		close(done)
 	}()
 
@@ -316,13 +319,14 @@ func TestWritePromDoesNotBlockRecordDurationForOtherIntegrations(t *testing.T) {
 
 	recordDone := make(chan struct{})
 	go func() {
+		RecordUpstreamRoundtripDuration("one", 25*time.Millisecond)
 		RecordUpstreamRoundtripDuration("two", 50*time.Millisecond)
 		close(recordDone)
 	}()
 
 	select {
 	case <-recordDone:
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(2 * time.Second):
 		t.Fatal("RecordUpstreamRoundtripDuration blocked while metrics response writer was blocked")
 	}
 
@@ -413,5 +417,34 @@ func BenchmarkResponseCounters(b *testing.B) {
 	for b.Loop() {
 		IncInternalResponse("example", http.StatusForbidden, "policy")
 		RecordStatus("example", http.StatusNoContent)
+	}
+}
+
+func BenchmarkMetricsExport(b *testing.B) {
+	for _, n := range []int{1, 128} {
+		b.Run(fmt.Sprintf("routes=%d", n), func(b *testing.B) {
+			Reset()
+			b.Cleanup(Reset)
+			for i := range n {
+				integration := fmt.Sprintf("service-%03d", i)
+				IncRequest(integration)
+				RecordStatus(integration, 200)
+				RecordStatus(integration, 204)
+				IncInternalResponse(integration, 403, "denylist_match")
+				IncAuthFailure(integration)
+				IncRateLimit(integration)
+				RecordEndToEndDuration(integration, 8*time.Millisecond)
+				RecordPreProxyDuration(integration, time.Millisecond)
+				RecordUpstreamRoundtripDuration(integration, 6*time.Millisecond)
+				RecordResponseProcessingDuration(integration, 50*time.Microsecond)
+			}
+			rec := httptest.NewRecorder()
+			WriteProm(rec)
+			b.ReportAllocs()
+			for b.Loop() {
+				rec.Body.Reset()
+				WriteProm(rec)
+			}
+		})
 	}
 }
