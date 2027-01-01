@@ -185,9 +185,9 @@ Select at least one target. A nonempty search value is required. An empty replac
 | `headers: [X-Api-Key]` | Values of named, single-valued headers. Routing, framing, forwarding and WebSocket negotiation headers are reserved. |
 | `query: [api_key]` | Decoded values of the named parameters. Replaced values are URL-encoded and unrelated pairs retain their original spelling and order. |
 | `path: true` | Matching text inside individual path segments. A replacement cannot create an empty segment, a relative path or a separator. |
-| `body: true` | Literal bytes in the uncompressed body (no `Content-Encoding` or `identity`), subject to `-max_body_size` before and after replacement. Leave this off for streaming requests. |
+| `body: true` | Literal bytes in an identity or [gzip body](allowlist-yaml.md#body-constraints). Both decoded and wire sizes must fit `-max_body_size` before and after replacement. Leave off for streaming requests. |
 
-Use only fields the upstream keeps private. Body replacement does no JSON or form escaping. Insertions into URLs and headers share a 1 MiB limit before escaping.
+Unchanged bodies retain the original bytes and digests. A changed gzip body is recompressed before any outgoing signature. Use only fields the upstream keeps private. Body replacement does no JSON or form escaping. Insertions into URLs and headers share a 1 MiB limit before escaping.
 
 ## Writing your own plugin
 

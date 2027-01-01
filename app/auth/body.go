@@ -41,8 +41,15 @@ func BodyEncoding(h http.Header) string {
 type replayBody struct {
 	io.Reader
 	io.Closer
-	wire []byte
-	err  error
+	wire    []byte
+	err     error
+	decoded []byte // Only populated when inspecting a gzip representation.
+}
+
+func (b *replayBody) Read(p []byte) (int, error) {
+	// Once forwarding starts we no longer need to retain the inflated copy.
+	b.decoded = nil
+	return b.Reader.Read(p)
 }
 
 type readFailure struct{ err error }
@@ -107,12 +114,14 @@ func GetBody(r *http.Request) ([]byte, error) {
 	return b, nil
 }
 
-func installReplay(r *http.Request, wire []byte, closer io.Closer) {
-	r.Body = &replayBody{Reader: bytes.NewReader(wire), Closer: closer, wire: wire}
+func installReplay(r *http.Request, wire []byte, closer io.Closer) *replayBody {
+	replay := &replayBody{Reader: bytes.NewReader(wire), Closer: closer, wire: wire}
+	r.Body = replay
 	// Keep existing retry support in sync without making a stream retryable.
 	if r.GetBody != nil {
 		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(wire)), nil }
 	}
+	return replay
 }
 
 // SetBody replaces the request body and updates the cached body bytes used by
@@ -125,28 +134,62 @@ func SetBody(r *http.Request, b []byte) error {
 	return nil
 }
 
-// ReplaceBody uses a single allocation for the result and leaves the original
-// body readable on failure. A successful change updates cached and replay data.
+// DecodedBody returns a read-only snapshot for policies and substitutions.
+// Call GetBody for signatures, which cover the original content coding.
+func DecodedBody(r *http.Request) ([]byte, error) {
+	return decodedBody(r, BodyEncoding(r.Header))
+}
+
+func decodedBody(r *http.Request, coding string) ([]byte, error) {
+	if coding == "" {
+		return nil, ErrUnsupportedEncoding
+	}
+	wire, err := GetBody(r)
+	if err != nil || coding == "identity" {
+		return wire, err
+	}
+	body, ok := r.Body.(*replayBody)
+	if !ok {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if body.decoded == nil {
+		body.decoded, err = decodeGzip(wire)
+	}
+	return body.decoded, err
+}
+
+// ReplaceBody operates on decoded bytes. Keep the wire representation and
+// digest fields intact until a complete, in-limit replacement is ready.
 func ReplaceBody(r *http.Request, find, replacement []byte) error {
 	if len(find) == 0 {
 		return errors.New("missing body search value")
 	}
-	body, err := GetBody(r)
+	coding := BodyEncoding(r.Header)
+	body, err := decodedBody(r, coding)
 	if err != nil {
 		return err
 	}
 	count := bytes.Count(body, find)
-	if count == 0 {
+	if count == 0 || bytes.Equal(find, replacement) {
 		return nil
 	}
 	if growth := int64(len(replacement) - len(find)); MaxBodySize > 0 && growth > 0 && int64(count) > (MaxBodySize-int64(len(body)))/growth {
 		return ErrBodyTooLarge
 	}
-	resetBody(r, bytes.ReplaceAll(body, find, replacement))
+	updated := bytes.ReplaceAll(body, find, replacement)
+	if coding == "gzip" {
+		wire, err := encodeGzip(updated)
+		if err != nil {
+			return err
+		}
+		resetBody(r, wire).decoded = updated
+	} else {
+		resetBody(r, updated)
+	}
 	return nil
 }
 
-func resetBody(r *http.Request, body []byte) {
+func resetBody(r *http.Request, body []byte) *replayBody {
 	if r.Body != nil {
 		_ = r.Body.Close()
 	}
@@ -156,5 +199,5 @@ func resetBody(r *http.Request, body []byte) {
 	r.Header.Del("Content-Digest")
 	r.Header.Del("Repr-Digest")
 	r.ContentLength = int64(len(body))
-	installReplay(r, body, http.NoBody)
+	return installReplay(r, body, http.NoBody)
 }

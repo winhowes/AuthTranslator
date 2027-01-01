@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -2687,5 +2688,95 @@ func TestProxyAuthenticationChallenge(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("%d upstream calls", calls.Load())
+	}
+}
+
+func TestProxyGzipReplacement(t *testing.T) {
+	oldLimit := authplugins.MaxBodySize
+	authplugins.MaxBodySize = 128
+	t.Cleanup(func() { authplugins.MaxBodySize = oldLimit })
+	sign := func(key string, wire []byte) string {
+		mac := hmac.New(sha256.New, []byte(key))
+		mac.Write(wire)
+		return hex.EncodeToString(mac.Sum(nil))
+	}
+	const body = `{"scope":"read","key":"KEY"}`
+	original := gzipFixture(t, body)
+	var forwarded atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded.Add(1)
+		wire, err := io.ReadAll(r.Body)
+		if err != nil || r.ContentLength != int64(len(wire)) || r.Header.Get("Content-Encoding") != "x-gzip" {
+			t.Errorf("wrong wire length or format: %d %d %v", r.ContentLength, len(wire), err)
+		}
+		if r.Header.Get("X-Caller-Signature") != "" || r.Header.Get("Content-Digest") != "" || r.Header.Get("X-Signature") != sign("outgoing", wire) {
+			t.Error("stale digest, caller signature or incorrect upstream signature")
+		}
+		z, err := gzip.NewReader(bytes.NewReader(wire))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer z.Close()
+		plain, err := io.ReadAll(z)
+		if err != nil || string(plain) != `{"scope":"read","key":"resolved"}` {
+			t.Error("wrong decoded body")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	i := &Integration{Name: "gzip-replace", Destination: upstream.URL,
+		IncomingAuth: []AuthPluginConfig{
+			{Type: "hmac_signature", Params: map[string]any{"secrets": []string{"dangerousLiteral:incoming"}, "header": "X-Caller-Signature"}},
+		},
+		OutgoingAuth: []AuthPluginConfig{
+			{Type: "find_replace", Params: map[string]any{"find_secret": "dangerousLiteral:KEY", "replace_secret": "dangerousLiteral:resolved", "body": true}},
+			{Type: "hmac_signature", Params: map[string]any{"secrets": []string{"dangerousLiteral:outgoing"}}},
+		},
+	}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	rules := []CallRule{
+		{Path: "/checked", Methods: map[string]RequestConstraint{"POST": {Body: map[string]any{"scope": "read", "key": "KEY"}}}},
+		{Path: "/raw", Methods: map[string]RequestConstraint{"POST": {}}},
+	}
+	if err := SetAllowlist(i.Name, []CallerConfig{{ID: "*", Rules: rules}}); err != nil {
+		t.Fatal(err)
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(proxyHandler))
+	defer proxy.Close()
+	for _, tc := range []struct {
+		path   string
+		wire   []byte
+		status int
+	}{
+		{"/checked", original, 204},
+		{"/checked", gzipFixture(t, strings.ReplaceAll(body, "read", "write")), 403},
+		{"/raw", original[:len(original)-1], 400},
+		{"/raw", gzipFixture(t, strings.Repeat("x", 129)), 413},
+		{"/raw", gzipFixture(t, strings.Repeat("KEY", 40)), 413},
+	} {
+		r, err := http.NewRequest("POST", proxy.URL+tc.path, bytes.NewReader(tc.wire))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Host = i.Name
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Content-Encoding", "x-gzip")
+		r.Header.Set("Content-Digest", "before")
+		r.Header.Set("X-Caller-Signature", sign("incoming", tc.wire))
+		resp, err := proxy.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.status {
+			t.Errorf("%s got %d, want %d", tc.path, resp.StatusCode, tc.status)
+		}
+	}
+	if forwarded.Load() != 1 {
+		t.Fatalf("%d requests reached upstream", forwarded.Load())
 	}
 }
