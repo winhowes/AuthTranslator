@@ -108,10 +108,9 @@ and the parameter keys they expect. It does **not** read `allowlist.yaml`; the
 command is purely a discovery tool to help you decide which capability name and
 parameter keys to pass to `add`.
 
-The `-params` flag accepts a comma-separated list such as
-`username=bot-123,repo=org/repo`. Plain values are stored as strings. Values that
-start with `[`, `{`, or `"` are parsed as JSON, so structured capability params can
-be written directly:
+Pass each key once in `-params`, using commas between pairs. For example, `post_channels_as` accepts `username=bot,channels=["C123","C456"]`. Duplicate keys are rejected. Values starting with `[`, `{` or `"` are parsed as JSON. The literals `true`, `false` and `null` have their JSON meanings. Other values are strings.
+
+Use [literal resource identifiers](capabilities.md#restricting-a-grant-to-named-resources) for repository, project and channel grants.
 
 ```bash
 go run ./cmd/allowlist add -integration slack -caller bot \

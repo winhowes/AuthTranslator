@@ -50,3 +50,17 @@ func TestGraphQLParameters(t *testing.T) {
 		}
 	}
 }
+
+func TestLiteralRepositories(t *testing.T) {
+	spec := GitHubIssueCapability("POST", "/*/comments")
+	for _, repo := range []any{"org", "org/", "org/.", "../repo", "org/..", "org/*", "**/repo", "org/a/b", "org/%2e", "a/b ", "a/b?x", "a/b#c", "a\\b/r", 42, nil} {
+		if _, err := spec.Generate(map[string]any{"repo": repo}); err == nil {
+			t.Errorf("accepted repo %v", repo)
+		}
+	}
+	const repo = "Team_1/.github"
+	rules, err := spec.Generate(map[string]any{"repo": repo})
+	if err != nil || len(rules) != 1 || rules[0].Path != "/repos/"+repo+"/issues/*/comments" {
+		t.Fatalf("bad rule: %v, %v", rules, err)
+	}
+}

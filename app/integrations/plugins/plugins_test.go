@@ -41,19 +41,19 @@ func TestPluginCapabilities(t *testing.T) {
 			{"submit_metrics", "/api/v2/series", "POST", nil},
 		},
 		"ghe": {
-			{"comment", "/repos/r/issues/*/comments", "POST", map[string]interface{}{"repo": "r"}},
-			{"create_issue", "/repos/r/issues", "POST", map[string]interface{}{"repo": "r"}},
-			{"update_issue", "/repos/r/issues/*", "PATCH", map[string]interface{}{"repo": "r"}},
+			{"comment", "/repos/team/repo/issues/*/comments", "POST", map[string]interface{}{"repo": "team/repo"}},
+			{"create_issue", "/repos/team/repo/issues", "POST", map[string]interface{}{"repo": "team/repo"}},
+			{"update_issue", "/repos/team/repo/issues/*", "PATCH", map[string]interface{}{"repo": "team/repo"}},
 		},
 		"github": {
-			{"comment", "/repos/r/issues/*/comments", "POST", map[string]interface{}{"repo": "r"}},
-			{"create_issue", "/repos/r/issues", "POST", map[string]interface{}{"repo": "r"}},
-			{"update_issue", "/repos/r/issues/*", "PATCH", map[string]interface{}{"repo": "r"}},
+			{"comment", "/repos/team/repo/issues/*/comments", "POST", map[string]interface{}{"repo": "team/repo"}},
+			{"create_issue", "/repos/team/repo/issues", "POST", map[string]interface{}{"repo": "team/repo"}},
+			{"update_issue", "/repos/team/repo/issues/*", "PATCH", map[string]interface{}{"repo": "team/repo"}},
 		},
 		"gitlab": {
-			{"comment", "/api/v4/projects/r/issues/*/notes", "POST", map[string]interface{}{"project": "r"}},
-			{"create_issue", "/api/v4/projects/r/issues", "POST", map[string]interface{}{"project": "r"}},
-			{"update_issue", "/api/v4/projects/r/issues/*", "PUT", map[string]interface{}{"project": "r"}},
+			{"comment", "/api/v4/projects/42/issues/*/notes", "POST", map[string]interface{}{"project": "42"}},
+			{"create_issue", "/api/v4/projects/42/issues", "POST", map[string]interface{}{"project": "42"}},
+			{"update_issue", "/api/v4/projects/42/issues/*", "PUT", map[string]interface{}{"project": "42"}},
 		},
 		"linear": {
 			{"create_task", "/graphql", "POST", map[string]any{"query": "mutation create_task { approved }"}},
