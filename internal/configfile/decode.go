@@ -42,7 +42,7 @@ func Decode(f io.Reader, dest any) error {
 	if err := yaml.Load(data, &doc, yaml.WithV3Defaults()); err != nil {
 		return documentError("expected one complete YAML document", err)
 	}
-	if err := validateStructure(&doc, false, make(map[structureVisit]bool)); err != nil {
+	if err := validateStructure(&doc, schemaFields, make(map[structureVisit]bool)); err != nil {
 		return err
 	}
 
@@ -55,9 +55,17 @@ func Decode(f io.Reader, dest any) error {
 // In a methods, query or headers map, keys are arbitrary names. A header
 // called "params" is still a list of strings, even when inherited via YAML
 // merge. The same anchor can be referenced in either context.
+type fieldScope uint8
+
+const (
+	schemaFields fieldScope = iota
+	namedFields
+	bodyFields
+)
+
 type structureVisit struct {
-	node      *yaml.Node
-	namedKeys bool
+	node  *yaml.Node
+	scope fieldScope
 }
 
 func fieldName(key *yaml.Node) string {
@@ -74,29 +82,44 @@ func fieldName(key *yaml.Node) string {
 	return key.Value
 }
 
-func validateStructure(node *yaml.Node, namedKeys bool, checked map[structureVisit]bool) error {
+func validateStructure(node *yaml.Node, scope fieldScope, checked map[structureVisit]bool) error {
+	// Compare names within each source mapping, before YAML applies merge
+	// precedence. An explicit field may override an inherited field.
+	var names map[string]bool
+	if scope == bodyFields && node.Kind == yaml.MappingNode {
+		names = make(map[string]bool, len(node.Content)/2)
+	}
 	for i, child := range node.Content {
-		// A merge (including a sequence of maps) retains its context.
-		nested := namedKeys
-		if node.Kind == yaml.MappingNode && i%2 == 1 {
+		keyPosition := node.Kind == yaml.MappingNode && i%2 == 0
+		nested := scope
+		if scope == bodyFields {
+			if keyPosition && child.ShortTag() != "!!merge" {
+				name := fieldName(child)
+				if names[name] {
+					return fmt.Errorf("duplicate body key at line %d", child.Line)
+				}
+				names[name] = true
+			}
+		} else if node.Kind == yaml.MappingNode && !keyPosition {
 			key := node.Content[i-1]
-			nested = namedKeys && key.ShortTag() == "!!merge"
-			if !namedKeys {
+			if scope == namedFields {
+				// A merge (including a sequence of maps) retains its context.
+				if key.ShortTag() != "!!merge" {
+					nested = schemaFields
+				}
+			} else {
 				switch fieldName(key) {
 				case "methods", "query", "headers":
-					nested = true
+					nested = namedFields
 				case "params":
-					// A parameterless plugin may explicitly specify null.
 					continue
 				case "body":
-					// A body predicate is an object. Its values may be null.
-					if child.ShortTag() != "!!null" {
-						continue
-					}
+					nested = bodyFields
 				}
 			}
 		}
-		if child.ShortTag() == "!!null" {
+		// Null is a valid predicate value, never a key or a body block.
+		if child.ShortTag() == "!!null" && (scope != bodyFields || keyPosition) {
 			return fmt.Errorf("unexpected null at line %d, use an explicit list or object", child.Line)
 		}
 		// An anchor may come from opaque plugin data. Validate its content

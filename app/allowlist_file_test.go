@@ -1,10 +1,14 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+
+	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
 func TestLoadAllowlistsInvalidFile(t *testing.T) {
@@ -235,6 +239,56 @@ func TestPolicyFieldsNamedBodyAndParams(t *testing.T) {
 		}
 		if _, err := loadDenylists(f); err != nil {
 			t.Errorf("denylist rejected %s: %v", methods, err)
+		}
+	}
+}
+
+func TestPolicyBodyLiterals(t *testing.T) {
+	for _, tc := range []struct{ name, policy, match, different string }{
+		{"decimal", "1.00000000000000001", "1.000000000000000010", "1"},
+		{"id", "991234567899876543210", "991234567899876543210", "991234567899876500000"},
+		{"precise exponent", "2.00000000000000001e-50", "2.00000000000000001e-50", "2e-50"},
+		{"date", "2027-01-01", `"2027-01-01"`, `"2027-01-02"`},
+		{"object keys", "{123: {true: false}}", `{"123":{"true":false}}`, `{"123":{"true":true}}`},
+		{"quoted identifier", `"00123"`, `"00123"`, "123"},
+		{"arrays and null", "[null, {x: 1.00000000000000001}]", `[{"x":1.00000000000000001},null]`, `[null,{"x":1}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := writeTempFile(t, "- integration: test\n  callers:\n  - id: service\n    rules:\n    - path: /\n      methods: {POST: {body: {value: "+tc.policy+"}}}\n")
+			defer os.Remove(f)
+			allow, err := loadAllowlists(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deny, err := loadDenylists(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range []RequestConstraint{allow[0].Callers[0].Rules[0].Methods["POST"], deny[0].Callers[0].Rules[0].Methods["POST"]} {
+				for _, literal := range []string{tc.match, tc.different} {
+					received, ok := decodePolicyBody([]byte(`{"value":` + literal + "}"))
+					if !ok || matchBodyMap(received, c.Body) != (literal == tc.match) {
+						t.Errorf("policy %s (%T) compared incorrectly to %s", tc.policy, c.Body["value"], literal)
+					}
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkLoadBodyPolicies(b *testing.B) {
+	var doc strings.Builder
+	doc.WriteString("- integration: orders\n  callers:\n")
+	for i := range 1000 {
+		fmt.Fprintf(&doc, "  - id: service-%d\n    rules:\n      - path: /orders\n        methods: {POST: {body: {id: %d, price: 1.01, meta: [null, {kind: widget}]}}}\n", i, i)
+	}
+	input := doc.String()
+	b.ReportAllocs()
+	b.SetBytes(int64(len(input)))
+	for b.Loop() {
+		var entries []AllowlistEntry
+		if err := configfile.Decode(strings.NewReader(input), &entries); err != nil || len(entries) != 1 || len(entries[0].Callers) != 1000 {
+			b.Fatal("failed to read policy", err)
 		}
 	}
 }
