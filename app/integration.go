@@ -11,11 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/netip"
 	"net/url"
 	"reflect"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +25,7 @@ import (
 	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
 	"github.com/winhowes/AuthTranslator/app/metrics"
 	"github.com/winhowes/AuthTranslator/app/secrets"
+	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
 var parseURL = url.Parse
@@ -489,7 +488,7 @@ func (i *Integration) resolveRequestDestination(r *http.Request) (*url.URL, erro
 
 	dest, err := url.Parse(header)
 	if err != nil || dest.User != nil || dest.Opaque != "" || (dest.EscapedPath() != "" && dest.EscapedPath() != "/") ||
-		strings.ContainsAny(header, "?#") || !validAuthority(dest, dest.Hostname()) {
+		strings.ContainsAny(header, "?#") || !endpoint.ValidAuthority(dest, dest.Hostname()) {
 		return nil, errors.New("invalid X-AT-Destination origin")
 	}
 	scheme := dest.Scheme
@@ -574,33 +573,6 @@ func rewriteProxyRequest(pr *httputil.ProxyRequest) {
 	}
 }
 
-var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?$`)
-
-func validAuthority(u *url.URL, host string) bool {
-	if host == "" || strings.HasSuffix(u.Host, ":") {
-		return false
-	}
-	if port := u.Port(); port != "" {
-		n, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || n == 0 {
-			return false
-		}
-	}
-	if strings.HasPrefix(u.Host, "[") {
-		addr, err := netip.ParseAddr(host)
-		return err == nil && addr.Is6() && addr.Zone() == ""
-	}
-	if len(host) > 253 {
-		return false
-	}
-	for label := range strings.SplitSeq(host, ".") {
-		if !dnsLabel.MatchString(label) {
-			return false
-		}
-	}
-	return true
-}
-
 func validDestination(u *url.URL) bool {
 	scheme := transportScheme(u.Scheme)
 	if scheme != "http" && scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" ||
@@ -623,7 +595,7 @@ func validDestination(u *url.URL) bool {
 		}
 		host = strings.ReplaceAll(host, "*", "a")
 	}
-	return validAuthority(u, host)
+	return endpoint.ValidAuthority(u, host)
 }
 
 func validProxyPath(path string) bool {

@@ -2,9 +2,9 @@ package plugins
 
 import "testing"
 
-func TestJiraIntegrationDefaultDomain(t *testing.T) {
-	i := Jira("j", "tok", "")
-	if i.Destination != "https://api.atlassian.com" {
+func TestJiraCloudIntegration(t *testing.T) {
+	i, err := Jira("j", "tok", "", "site-id")
+	if err != nil || i.Destination != "https://api.atlassian.com/ex/jira/site-id" {
 		t.Fatalf("unexpected destination: %s", i.Destination)
 	}
 	if pref := i.OutgoingAuth[0].Params["prefix"]; pref != "Bearer " {
@@ -12,9 +12,9 @@ func TestJiraIntegrationDefaultDomain(t *testing.T) {
 	}
 }
 
-func TestConfluenceIntegrationDefaultDomain(t *testing.T) {
-	i := Confluence("c", "tok", "")
-	if i.Destination != "https://api.atlassian.com" {
+func TestConfluenceCloudIntegration(t *testing.T) {
+	i, err := Confluence("c", "tok", "", "site-id")
+	if err != nil || i.Destination != "https://api.atlassian.com/ex/confluence/site-id" {
 		t.Fatalf("unexpected destination: %s", i.Destination)
 	}
 	if pref := i.OutgoingAuth[0].Params["prefix"]; pref != "Bearer " {

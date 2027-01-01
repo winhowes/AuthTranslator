@@ -5,28 +5,19 @@ import (
 	"fmt"
 )
 
-// GitHubEnterprise returns an Integration configured for a GitHub Enterprise instance.
-func GitHubEnterprise(name, domain, tokenRef, webhookSecretRef string) Integration {
-	return Integration{
-		Name:         name,
-		Destination:  fmt.Sprintf("https://%s/api/v3", domain),
-		InRateLimit:  100,
-		OutRateLimit: 100,
-		IncomingAuth: []AuthPluginConfig{{
-			Type: "github_signature",
-			Params: map[string]interface{}{
-				"secrets": []string{webhookSecretRef},
-			},
-		}},
-		OutgoingAuth: []AuthPluginConfig{{
-			Type: "token",
-			Params: map[string]interface{}{
-				"secrets": []string{tokenRef},
-				"header":  "Authorization",
-				"prefix":  "token ",
-			},
-		}},
+// GitHubEnterprise pins both the API origin and the webhook verifier.
+func GitHubEnterprise(name, domain, tokenRef, webhookSecretRef string) (Integration, error) {
+	i, err := tenantToken(name, domain, tokenRef, "/api/v3", "token ")
+	if err != nil {
+		return Integration{}, err
 	}
+	i.IncomingAuth = []AuthPluginConfig{{
+		Type: "github_signature",
+		Params: map[string]interface{}{
+			"secrets": []string{webhookSecretRef},
+		},
+	}}
+	return i, nil
 }
 
 func init() { Register("ghe", gheBuilder) }
@@ -43,5 +34,5 @@ func gheBuilder(args []string) (Integration, error) {
 	if *domain == "" || *token == "" || *secret == "" {
 		return Integration{}, fmt.Errorf("-domain, -token and -webhook-secret are required")
 	}
-	return GitHubEnterprise(*name, *domain, *token, *secret), nil
+	return GitHubEnterprise(*name, *domain, *token, *secret)
 }
