@@ -12,6 +12,8 @@ type RequestConstraint struct {
 	Headers map[string][]string    `json:"headers" yaml:"headers,omitempty"`
 	Query   map[string][]string    `json:"query" yaml:"query,omitempty"`
 	Body    map[string]interface{} `json:"body" yaml:"body,omitempty"`
+	// GraphQL is set by generated rules that pin a single JSON operation.
+	GraphQL bool `json:"-" yaml:"-"`
 }
 
 type CallerConfig struct {

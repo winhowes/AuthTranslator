@@ -9,7 +9,7 @@ import (
 func Monday(name, tokenRef string) Integration {
 	return Integration{
 		Name:         name,
-		Destination:  "https://api.monday.com/v2",
+		Destination:  "https://api.monday.com",
 		InRateLimit:  100,
 		OutRateLimit: 100,
 		OutgoingAuth: []AuthPluginConfig{{

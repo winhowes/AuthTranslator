@@ -190,6 +190,7 @@ type requestCheck struct {
 	queryErr        error
 	bodyRead        bool
 	bodyError       string
+	mediaType       string
 	jsonBody        map[string]any
 	form            url.Values
 }
@@ -314,6 +315,9 @@ func (check *requestCheck) matches(c RequestConstraint, mode constraintMode) (bo
 	if check.bodyError != "" {
 		return mode == denyMode, check.bodyError
 	}
+	if c.GraphQL && !check.graphQLRequest() {
+		return false, "invalid GraphQL request"
+	}
 	if check.form != nil {
 		return mode.matchFormReason(check.form, c.Body)
 	}
@@ -329,6 +333,7 @@ func (check *requestCheck) parseBody() string {
 	if err != nil || params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8") || (!isJSON && mediaType != "application/x-www-form-urlencoded") {
 		return "unsupported content type for body constraint"
 	}
+	check.mediaType = mediaType
 	body, err := authplugins.GetBody(check.r)
 	if err != nil {
 		return "error reading body"
@@ -346,6 +351,26 @@ func (check *requestCheck) parseBody() string {
 		}
 	}
 	return ""
+}
+
+// The generated body constraint checks the exact query and operationName.
+// Exclude other ways to select a document or supply extra operations.
+func (check *requestCheck) graphQLRequest() bool {
+	if check.mediaType != "application/json" || check.r.URL.RawQuery != "" || check.r.Method != http.MethodPost {
+		return false
+	}
+	for key, value := range check.jsonBody {
+		switch key {
+		case "query", "operationName":
+		case "variables":
+			if _, ok := value.(map[string]any); !ok && value != nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func formValues(v any) ([]string, bool) {

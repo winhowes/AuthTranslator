@@ -11,7 +11,7 @@ func Okta(name, domain, tokenRef string) Integration {
 	if !strings.HasPrefix(domain, "https://") && !strings.HasPrefix(domain, "http://") {
 		domain = "https://" + domain
 	}
-	dest := strings.TrimSuffix(domain, "/") + "/api/v1"
+	dest := strings.TrimSuffix(domain, "/")
 	return Integration{
 		Name:         name,
 		Destination:  dest,

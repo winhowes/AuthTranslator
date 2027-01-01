@@ -72,6 +72,7 @@ func TestBuilderErrors(t *testing.T) {
 		{"jira", []string{}},
 		{"okta", []string{"-token", "t"}},
 		{"linear", []string{}},
+		{"linear", []string{"-api-key", "env:KEY", "-token", "env:OAUTH"}},
 		{"datadog", []string{}},
 		{"stripe", []string{}},
 		{"trufflehog", []string{}},
@@ -120,5 +121,16 @@ func TestBuilderParseError(t *testing.T) {
 		if _, err := b([]string{"-bogus"}); err == nil {
 			t.Fatalf("%s: expected parse error", name)
 		}
+	}
+}
+
+func TestLinearPersonalKey(t *testing.T) {
+	i, err := Get("linear")([]string{"-api-key", "env:KEY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := i.OutgoingAuth[0].Params
+	if _, hasPrefix := p["prefix"]; hasPrefix || p["header"] != "Authorization" || p["secrets"].([]string)[0] != "env:KEY" {
+		t.Fatal("personal key should be used verbatim")
 	}
 }

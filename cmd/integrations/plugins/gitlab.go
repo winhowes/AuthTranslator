@@ -9,7 +9,7 @@ import (
 func GitLab(name, tokenRef string) Integration {
 	return Integration{
 		Name:         name,
-		Destination:  "https://gitlab.com/api/v4",
+		Destination:  "https://gitlab.com",
 		InRateLimit:  100,
 		OutRateLimit: 100,
 		OutgoingAuth: []AuthPluginConfig{{
