@@ -2,7 +2,6 @@ package authplugins
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"math"
@@ -36,12 +35,14 @@ func BodyEncoding(h http.Header) string {
 	return ""
 }
 
-type bodyKey struct{}
-
-// The original stream remains responsible for Close, even on a read failure.
+// Bind a snapshot to its stream. Replacing r.Body must invalidate any
+// earlier snapshot, even if the request context is unchanged. The original
+// stream remains responsible for Close, including after read failures.
 type replayBody struct {
 	io.Reader
 	io.Closer
+	wire []byte
+	err  error
 }
 
 type readFailure struct{ err error }
@@ -64,8 +65,8 @@ func readBody(reader io.Reader, hint int64) ([]byte, error) {
 // GetBody returns a shared, read-only snapshot of the request body. The
 // proxy replays exactly the inspected bytes and closes the original stream.
 func GetBody(r *http.Request) ([]byte, error) {
-	if b, ok := r.Context().Value(bodyKey{}).([]byte); ok {
-		return b, nil
+	if replay, ok := r.Body.(*replayBody); ok {
+		return replay.wire, replay.err
 	}
 
 	if MaxBodySize > 0 && r.ContentLength > MaxBodySize {
@@ -85,24 +86,33 @@ func GetBody(r *http.Request) ([]byte, error) {
 	}
 
 	b, err := readBody(reader, r.ContentLength)
-	replay := &replayBody{Reader: bytes.NewReader(b), Closer: orig}
-	r.Body = replay
-	if err == nil && MaxBodySize > 0 && int64(len(b)) > MaxBodySize {
-		// Only a limit violation leaves a potentially unread tail.
-		replay.Reader = io.MultiReader(replay.Reader, orig)
-		return nil, ErrBodyTooLarge
-	}
-	if err == nil && r.ContentLength > 0 && int64(len(b)) != r.ContentLength {
+	var tail io.Reader
+	switch {
+	case err != nil:
+		tail = readFailure{err}
+	case MaxBodySize > 0 && int64(len(b)) > MaxBodySize:
+		// Only a limit violation can leave an unread tail at the source.
+		err, tail = ErrBodyTooLarge, orig
+	case r.ContentLength > 0 && int64(len(b)) != r.ContentLength:
 		err = errors.New("request body length differs from Content-Length")
+		tail = readFailure{err}
 	}
 	if err != nil {
-		// A second consumer must not mistake a partial read for success.
-		replay.Reader = io.MultiReader(replay.Reader, readFailure{err})
+		// Preserve the terminal condition for the next inspector, even if
+		// a downstream consumer has already drained the replay.
+		r.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(b), tail), Closer: orig, err: err}
 		return nil, err
 	}
-	ctx := context.WithValue(r.Context(), bodyKey{}, b)
-	*r = *r.WithContext(ctx)
+	installReplay(r, b, orig)
 	return b, nil
+}
+
+func installReplay(r *http.Request, wire []byte, closer io.Closer) {
+	r.Body = &replayBody{Reader: bytes.NewReader(wire), Closer: closer, wire: wire}
+	// Keep existing retry support in sync without making a stream retryable.
+	if r.GetBody != nil {
+		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(wire)), nil }
+	}
 }
 
 // SetBody replaces the request body and updates the cached body bytes used by
@@ -132,23 +142,19 @@ func ReplaceBody(r *http.Request, find, replacement []byte) error {
 	if growth := int64(len(replacement) - len(find)); MaxBodySize > 0 && growth > 0 && int64(count) > (MaxBodySize-int64(len(body)))/growth {
 		return ErrBodyTooLarge
 	}
-	_ = r.Body.Close()
 	resetBody(r, bytes.ReplaceAll(body, find, replacement))
 	return nil
 }
 
 func resetBody(r *http.Request, body []byte) {
+	if r.Body != nil {
+		_ = r.Body.Close()
+	}
 	r.Header.Del("Content-Length")
 	r.Header.Del("Content-MD5")
 	r.Header.Del("Digest")
 	r.Header.Del("Content-Digest")
 	r.Header.Del("Repr-Digest")
-	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
-	// Preserve replayability only when the request was already replayable.
-	if r.GetBody != nil {
-		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
-	}
-	ctx := context.WithValue(r.Context(), bodyKey{}, body)
-	*r = *r.WithContext(ctx)
+	installReplay(r, body, http.NoBody)
 }

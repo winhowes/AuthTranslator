@@ -11,8 +11,7 @@ import (
 	"testing"
 )
 
-// errReadCloser returns an error on Read to ensure GetBody does not read
-// from the request body when the value is already cached in the context.
+// errReadCloser simulates a failing input stream.
 type errReadCloser struct{}
 
 func (errReadCloser) Read(p []byte) (int, error) { return 0, errors.New("should not read") }
@@ -38,16 +37,19 @@ func TestGetBodyCachesAndResets(t *testing.T) {
 		t.Fatalf("expected body 'hello' after reset, got %q", string(rb))
 	}
 
-	// Replace body with an erroring reader to verify caching.
-	// GetBody should return the cached value without reading r.Body.
-	r.Body = errReadCloser{}
-
-	b2, err := GetBody(r)
+	// Reading a snapshot again works even after the stream reached EOF.
+	b2, err := GetBody(r.WithContext(t.Context()))
 	if err != nil {
 		t.Fatalf("unexpected error on cached read: %v", err)
 	}
-	if string(b2) != "hello" {
-		t.Fatalf("expected cached body 'hello', got %q", string(b2))
+	if string(b2) != "hello" || &b2[0] != &b[0] {
+		t.Fatalf("expected the same cached snapshot, got %q", b2)
+	}
+
+	// A plugin replacing the stream must never see the old snapshot.
+	r.Body = errReadCloser{}
+	if data, err := GetBody(r); err == nil || data != nil {
+		t.Errorf("masked a replacement stream error with %q", data)
 	}
 }
 
@@ -361,6 +363,9 @@ func TestGetBodyReplaysTerminalRead(t *testing.T) {
 		if err != want || string(replay) != "first" || source.reads != 1 {
 			t.Errorf("replay = %q, %v after %d source reads", replay, err, source.reads)
 		}
+		if data, err := GetBody(r); err != want || want != nil && data != nil {
+			t.Errorf("lost terminal status after replay: %q, %v", data, err)
+		}
 		if err := r.Body.Close(); err != nil || !source.closed {
 			t.Fatal("source not closed")
 		}
@@ -401,5 +406,22 @@ func TestBodyEncoding(t *testing.T) {
 		if got := BodyEncoding(http.Header{"Content-Encoding": tc.headers}); got != tc.want {
 			t.Errorf("BodyEncoding(%v)=%q want %q", tc.headers, got, tc.want)
 		}
+	}
+}
+
+func TestSetBodyOwnsReplacement(t *testing.T) {
+	source := &closeTracker{}
+	r := &http.Request{Body: source}
+	if _, err := GetBody(r); err != nil {
+		t.Fatal(err)
+	}
+	input := []byte("replacement")
+	if err := SetBody(r, input); err != nil {
+		t.Fatal(err)
+	}
+	input[0] = 'X'
+	got, err := GetBody(r)
+	if err != nil || string(got) != "replacement" || !source.closed || r.GetBody != nil {
+		t.Fatalf("replaced stream=%q, closed=%v, retryable=%v, error=%v", got, source.closed, r.GetBody != nil, err)
 	}
 }
