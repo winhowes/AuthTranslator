@@ -2,10 +2,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -424,6 +426,8 @@ func BenchmarkRedisCommand(b *testing.B) {
 		args []string
 	}{
 		{"Counter", []string{"INCR", "integration:caller"}},
+		{"FixedWindow", []string{"EVAL", redisFixedWindow, "1", strings.Repeat("d", 105), "60000", "100"}},
+		{"TokenBucket", []string{"EVAL", redisBucket, "1", strings.Repeat("d", 105), "100", "60000000000", "token_bucket", "60000", "take"}},
 		{"Script", []string{"EVAL", `local key=KEYS[1] local n=redis.call("INCR",key) if n==1 or redis.call("PTTL",key)==-1 then redis.call("PEXPIRE",key,ARGV[1]) end return n`, "1", "integration:caller", "10000"}},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
@@ -574,5 +578,33 @@ func TestRedisDecisionBounds(t *testing.T) {
 	ok, d, err := redisDecision(&decisionWire{reply: ":-9223372036855\r\n"}, "EVAL")
 	if err != nil || ok || d != time.Duration(1<<63-1) {
 		t.Fatalf("maximum duration overflowed: %v %v %v", ok, d, err)
+	}
+}
+
+func TestRedisFrameBoundaries(t *testing.T) {
+	for _, source := range []string{redisFixedWindow, redisBucket, strings.Repeat("abc\r\n", 1200)} {
+		args := []string{"EVAL", source, "1", "key", "", "contains\r\nlines"}
+		var storage redisBuffers
+		out := appendRedisCommand(storage.frame[:0], args)
+		reader := bufio.NewReader(bytes.NewReader(out))
+		name, fields := parseRedisCommand(t, reader)
+		if name != "EVAL" || !slices.Equal(fields, args[1:]) || reader.Buffered() != 0 {
+			t.Fatal("invalid command frame")
+		}
+	}
+}
+
+func TestRedisScriptReplyIsolation(t *testing.T) {
+	for i := range 64 {
+		if _, err := redisCmdString(&decisionWire{reply: ":bad\n:100\r\n"}, "EVAL", redisBucket); err == nil {
+			t.Fatal("malformed reply accepted")
+		}
+		if _, err := redisCmdString(shortRedisConn{}, "EVAL", redisBucket); err != io.ErrShortWrite {
+			t.Fatal("lost short script write")
+		}
+		wire := &decisionWire{reply: fmt.Sprintf(":%d\r\n", i)}
+		if value, err := redisCmdInt(wire, "EVAL", redisFixedWindow); err != nil || value != int64(i) || wire.commands != 1 {
+			t.Fatalf("stale reply %d, %v", value, err)
+		}
 	}
 }
