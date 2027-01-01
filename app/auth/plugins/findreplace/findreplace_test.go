@@ -443,3 +443,19 @@ func TestFindReplaceRejectsUnsafeTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestFindReplaceIdentityEncoding(t *testing.T) {
+	p := FindReplace{}
+	cfg, err := p.ParseParams(map[string]any{"find_secret": "dangerousLiteral:before", "replace_secret": "dangerousLiteral:after", "body": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &http.Request{Header: http.Header{"Content-Encoding": {"identity"}}, Body: io.NopCloser(strings.NewReader("before"))}
+	if err := p.AddAuth(t.Context(), req, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(req.Body)
+	if err != nil || string(got) != "after" {
+		t.Fatalf("body %q, error %v", got, err)
+	}
+}
