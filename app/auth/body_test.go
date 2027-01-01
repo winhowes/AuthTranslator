@@ -2,12 +2,15 @@ package authplugins
 
 import (
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -424,4 +427,189 @@ func TestSetBodyOwnsReplacement(t *testing.T) {
 	if err != nil || string(got) != "replacement" || !source.closed || r.GetBody != nil {
 		t.Fatalf("replaced stream=%q, closed=%v, retryable=%v, error=%v", got, source.closed, r.GetBody != nil, err)
 	}
+}
+
+func compressedRequest(t testing.TB, wire []byte) *http.Request {
+	t.Helper()
+	r, err := http.NewRequest("POST", "https://fixture/", bytes.NewReader(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Encoding", "x-gzip")
+	r.Header.Set("Content-Digest", "original")
+	return r
+}
+
+func TestReplaceGzipBody(t *testing.T) {
+	var input bytes.Buffer
+	z := gzip.NewWriter(&input)
+	z.Name = "original.json"
+	if _, err := io.WriteString(z, "read KEY"); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := compressedRequest(t, input.Bytes())
+	original := r.Body
+	first, err := DecodedBody(r)
+	if err != nil || string(first) != "read KEY" {
+		t.Fatal("initial inspection failed")
+	}
+	again, err := DecodedBody(r)
+	if err != nil || len(again) != len(first) || &first[0] != &again[0] {
+		t.Fatal("inflated the body twice")
+	}
+	for _, find := range []string{"absent", "KEY"} {
+		if err := ReplaceBody(r, []byte(find), []byte("KEY")); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := GetBody(r)
+		if err != nil || !bytes.Equal(raw, input.Bytes()) || r.Header.Get("Content-Digest") != "original" {
+			t.Fatal("unchanged body lost its encoding or digest")
+		}
+	}
+	if err := ReplaceBody(r, []byte("KEY"), []byte("temporary")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceBody(r, []byte("temporary"), []byte("value")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodedBody(r)
+	if err != nil || string(got) != "read value" || string(first) != "read KEY" || r.Body == original {
+		t.Fatal("stale decoded bytes or mutated snapshot")
+	}
+	if r.Header.Get("Content-Digest") != "" || r.Header.Get("Content-Encoding") != "x-gzip" {
+		t.Fatal("stale digest or wrong coding")
+	}
+	raw, err := GetBody(r)
+	if err != nil || int64(len(raw)) != r.ContentLength {
+		t.Fatal("wrong encoded length")
+	}
+	retry, err := r.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retry.Close()
+	for _, stream := range []io.Reader{r.Body, retry} {
+		wire, err := io.ReadAll(stream)
+		if err != nil || !bytes.Equal(wire, raw) {
+			t.Fatal("changed payload differs from signed bytes")
+		}
+		reader, err := gzip.NewReader(bytes.NewReader(wire))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, err := io.ReadAll(reader)
+		reader.Close()
+		if err != nil || string(plain) != "read value" {
+			t.Fatal("invalid rewritten gzip")
+		}
+	}
+	if r.Body.(*replayBody).decoded != nil {
+		t.Error("retained inflated data while forwarding")
+	}
+}
+
+func TestGzipBodyErrorsPreserveWire(t *testing.T) {
+	old := MaxBodySize
+	t.Cleanup(func() { MaxBodySize = old })
+	const size = 4096
+	plain := bytes.Repeat([]byte{'a'}, size)
+	wire, err := encodeGzip(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The wire input, even with two members, must fit. Otherwise the
+	// encoded size check could mask the specific errors being exercised.
+	if len(wire)*2 >= size {
+		t.Fatal("fixture does not compress enough")
+	}
+	MaxBodySize = size
+	unsupported := compressedRequest(t, wire)
+	unsupported.Header.Set("Content-Encoding", "br")
+	original := unsupported.Body
+	if _, err := DecodedBody(unsupported); !errors.Is(err, ErrUnsupportedEncoding) || unsupported.Body != original {
+		t.Error("read unsupported content")
+	}
+	if _, err := DecodedBody(compressedRequest(t, nil)); err == nil {
+		t.Fatal("missing gzip member")
+	}
+	for _, data := range [][]byte{wire[:3], wire[:len(wire)-1], append(bytes.Clone(wire), 0), append(bytes.Clone(wire), wire...)} {
+		r := compressedRequest(t, data)
+		if err := ReplaceBody(r, plain, nil); err == nil || errors.Is(err, ErrBodyTooLarge) {
+			t.Errorf("expected an invalid member, got %v", err)
+		}
+		got, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Equal(got, data) || r.Header.Get("Content-Digest") != "original" {
+			t.Fatal("failed edit changed the input")
+		}
+	}
+	incompressible := make([]byte, size)
+	// Deterministic test data. The result fits the decoded limit exactly.
+	_, _ = rand.NewChaCha8([32]byte{}).Read(incompressible)
+	for _, tc := range []struct {
+		name        string
+		limit       int64
+		replacement []byte
+	}{
+		{"decoded input", size - 1, nil},
+		{"decoded replacement", size, bytes.Repeat([]byte{'b'}, size+1)},
+		{"encoded result", size, incompressible},
+	} {
+		MaxBodySize = tc.limit
+		r := compressedRequest(t, wire)
+		if err := ReplaceBody(r, plain, tc.replacement); !errors.Is(err, ErrBodyTooLarge) {
+			t.Errorf("%s: expected size failure, got %v", tc.name, err)
+		}
+		got, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Equal(got, wire) || r.Header.Get("Content-Digest") != "original" {
+			t.Fatal("size failure changed original request")
+		}
+	}
+	MaxBodySize = 1
+	if _, err := encodeGzip(nil); !errors.Is(err, ErrBodyTooLarge) {
+		t.Fatal("gzip header exceeded limit")
+	}
+	MaxBodySize = 0
+	if err := ReplaceBody(compressedRequest(t, wire), plain, []byte(strings.Repeat("z", 1000))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func FuzzGzipReplacement(f *testing.F) {
+	f.Add([]byte("first + first"), []byte("first"), []byte("second"))
+	f.Add([]byte("do not change"), []byte("absent"), []byte("secret"))
+	f.Add([]byte("aaaaa"), []byte("aa"), []byte{})
+	f.Add([]byte{}, []byte{0}, []byte{1})
+	f.Fuzz(func(t *testing.T, plain, find, repl []byte) {
+		if len(find) == 0 || len(plain) > 8192 || len(repl) > 128 || len(find) > 128 {
+			t.Skip()
+		}
+		wire, err := encodeGzip(plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := compressedRequest(t, wire)
+		if err := ReplaceBody(r, find, repl); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || int64(len(raw)) != r.ContentLength {
+			t.Fatal("invalid wire length")
+		}
+		z, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer z.Close()
+		got, err := io.ReadAll(z)
+		want := bytes.ReplaceAll(plain, find, repl)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatal("replacement differs after decompression")
+		}
+		if bytes.Equal(want, plain) && !bytes.Equal(raw, wire) {
+			t.Fatal("unchanged plaintext altered the wire")
+		}
+	})
 }

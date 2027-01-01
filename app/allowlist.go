@@ -1,12 +1,8 @@
 package main
 
 import (
-	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"fmt"
-	"io"
-	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -265,26 +261,15 @@ func (check *requestCheck) parseBody() string {
 	if len(check.r.Header.Values("Content-Type")) != 1 {
 		return "unsupported content type for body constraint"
 	}
-	encoding := authplugins.BodyEncoding(check.r.Header)
-	if encoding == "" {
-		return "unsupported body encoding"
-	}
 	mediaType, params, err := mime.ParseMediaType(check.r.Header.Get("Content-Type"))
 	isJSON := mediaType == "application/json" || (strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))
 	if err != nil || params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8") || (!isJSON && mediaType != "application/x-www-form-urlencoded") {
 		return "unsupported content type for body constraint"
 	}
 	check.mediaType = mediaType
-	body, err := authplugins.GetBody(check.r)
+	body, err := authplugins.DecodedBody(check.r)
 	if err != nil {
 		return "error reading body"
-	}
-	if encoding == "gzip" {
-		var ok bool
-		body, ok = decodeGzipBody(body)
-		if !ok {
-			return "invalid or oversized gzip body"
-		}
 	}
 	if isJSON {
 		var ok bool
@@ -299,26 +284,6 @@ func (check *requestCheck) parseBody() string {
 		}
 	}
 	return ""
-}
-
-// Inspect one complete member while retaining the wire bytes for signatures
-// and forwarding. Upstreams differ on whether to read subsequent members.
-// Require EOF (including the checksum) and reject any trailing input.
-func decodeGzipBody(wire []byte) ([]byte, bool) {
-	src := bytes.NewReader(wire)
-	z, err := gzip.NewReader(src)
-	if err != nil {
-		return nil, false
-	}
-	defer z.Close()
-	z.Multistream(false)
-	var reader io.Reader = z
-	limit := authplugins.MaxBodySize
-	if limit > 0 && limit < math.MaxInt64 {
-		reader = io.LimitReader(z, limit+1)
-	}
-	data, err := io.ReadAll(reader)
-	return data, err == nil && src.Len() == 0 && (limit <= 0 || int64(len(data)) <= limit)
 }
 
 // The generated body constraint checks the exact query and operationName.

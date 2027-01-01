@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -141,7 +142,7 @@ func TestBodyNumericTypeMismatch(t *testing.T) {
 	}
 }
 
-func gzipFixture(t *testing.T, data string) []byte {
+func gzipFixture(t testing.TB, data string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	z := gzip.NewWriter(&buf)
@@ -213,5 +214,25 @@ func TestUnconstrainedEncodingIsStreamed(t *testing.T) {
 	check := requestCheck{r: r}
 	if ok, _ := check.matches(RequestConstraint{}, allowMode); !ok || check.bodyRead {
 		t.Fatal("inspected an unfiltered body")
+	}
+}
+
+func BenchmarkGzipPolicy(b *testing.B) {
+	for _, size := range []int{256, 64 << 10} {
+		wire := gzipFixture(b, `{"role":"read","v":"`+strings.Repeat("x", size)+`"}`)
+		rule := RequestConstraint{Body: map[string]any{"role": "read"}}
+		b.Run("padding="+strconv.Itoa(size), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				r := &http.Request{
+					Header: http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"gzip"}},
+					Body:   io.NopCloser(bytes.NewReader(wire)), ContentLength: int64(len(wire)),
+				}
+				if !validateRequest(r, rule) {
+					b.Fatal("policy rejected")
+				}
+				r.Body.Close()
+			}
+		})
 	}
 }

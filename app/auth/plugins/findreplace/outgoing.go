@@ -178,9 +178,6 @@ func (f *FindReplace) AddAuth(ctx context.Context, r *http.Request, params inter
 		}
 	}
 	if cfg.Body && r.Body != nil && r.Body != http.NoBody {
-		if authplugins.BodyEncoding(r.Header) != "identity" {
-			return authplugins.ErrUnsupportedEncoding
-		}
 		if err := authplugins.ReplaceBody(r, []byte(find), []byte(repl)); err != nil {
 			return fmt.Errorf("%w: %w", authplugins.ErrInvalidRequest, err)
 		}
