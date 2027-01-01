@@ -27,7 +27,8 @@ For Docker, curl or a real integration, see [Getting started](docs/getting-start
 
 | Goal | Start here |
 | --- | --- |
-| Connect a service to Slack, GitHub or another API | [Presets](docs/integration-plugins.md) and [CLI](docs/cli.md) |
+| Connect to Slack, GitHub or another service | [Service presets](docs/integration-plugins.md) and [CLI](docs/cli.md) |
+| Connect to your own HTTP or WebSocket API | [Custom API commands](docs/cli.md#custom-apis) |
 | Sign a fresh JWT for each request | [Service token to JWT](examples/service-token.yaml) and [signing options](docs/auth-plugins.md#outbound-jwt) |
 | Obtain or refresh an OAuth token | [Service grants](examples/oauth-grants.yaml) and [OAuth guide](docs/oauth2.md) |
 | Exchange a verified caller token | [Delegated access](examples/delegated.yaml) |

@@ -249,3 +249,68 @@ func TestPresetFlagMistakes(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomAPI(t *testing.T) {
+	for _, tc := range []struct {
+		command, destination string
+		flags                []string
+		want                 map[string]any
+	}{
+		{"token", "http://localhost:8080/v1", []string{"-token", "env:KEY"}, map[string]any{"secrets": []string{"env:KEY"}}},
+		{"token", "wss://events.example.org/connect?mode=live", []string{"-token=file:/token", "-header", "X-API-Key", "-prefix="}, map[string]any{"secrets": []string{"file:/token"}, "header": "X-API-Key", "prefix": ""}},
+		{"jwt", "ws://[::1]:8000", []string{"-signing-key", "env:KEY"}, map[string]any{"secrets": []string{"env:KEY"}}},
+		{"jwt", "https://reports.example.org", []string{"-algorithm", "RS256", "-signing-key", "file:/key.pem", "-issuer", "gateway", "-key-id", "2027", "-audience", "reports", "-subject-from-caller", "-ttl", "2m"}, map[string]any{
+			"secrets": []string{"file:/key.pem"}, "algorithm": "RS256", "issuer": "gateway", "key_id": "2027", "audience": "reports", "subject_from_caller": true, "ttl": "2m",
+		}},
+		{"oauth2", "https://orders.example.org/v1", []string{"-token-url", "https://id.example.org/token", "-client-id", "orders", "-client-secret", "env:SECRET", "-client-auth", "basic", "-scope", "orders.read orders.write", "-resource", "https://orders.example.org", "-audience", "primary"}, map[string]any{
+			"token_url": "https://id.example.org/token", "client_id": "orders", "client_secret": "env:SECRET", "client_auth": "basic", "scope": "orders.read orders.write", "resource": "https://orders.example.org", "audience": "primary",
+		}},
+		{"oauth2", "https://*.example.org", []string{"-token-url", "https://id.example.org/token", "-refresh-token", "file:/grant", "-client-auth", "none"}, map[string]any{"token_url": "https://id.example.org/token", "refresh_token": "file:/grant", "client_auth": "none"}},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			args := []string{"-name", "api", "-destination", tc.destination, "-caller-token", "env:CALLER", "-caller-id", "bot"}
+			got, err := Get(tc.command)(append(args, tc.flags...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := Integration{Name: "api", Destination: tc.destination,
+				IncomingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{"secrets": []string{"env:CALLER"}, "caller_id": "bot"}}},
+				OutgoingAuth: []AuthPluginConfig{{Type: tc.command, Params: tc.want}},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+func TestCustomAPIRejectsInvalidOptions(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		flags   []string
+		hint    string
+	}{
+		{"token", nil, "-token"},
+		{"token", []string{"-token", "env:UP", "-destination="}, "-destination"},
+		{"token", []string{"-token", "env:UP", "-destination", "https://PRIVATE@host/"}, "-destination"},
+		{"token", []string{"-token", "env:UP", "-destination", "wss://host:PRIVATE/"}, "-destination"},
+		{"token", []string{"-token", "env:UP", "-header", "Sec-WebSocket-Key"}, "reserved"},
+		{"token", []string{"-token", "env:UP", "-prefix", "PRIVATE\n"}, "prefix"},
+		{"jwt", nil, "-signing-key"},
+		{"jwt", []string{"-signing-key", "PRIVATE"}, "-signing-key"},
+		{"jwt", []string{"-signing-key", "env:KEY", "-algorithm", "none"}, "algorithm"},
+		{"jwt", []string{"-signing-key", "env:KEY", "-ttl", "0s"}, "ttl"},
+		{"jwt", []string{"-signing-key", "env:KEY", "-subject", "PRIVATE", "-subject-from-caller"}, "subject"},
+		{"oauth2", nil, "token_url"},
+		{"oauth2", []string{"-token-url", "http://PRIVATE.test/token"}, "HTTPS"},
+		{"oauth2", []string{"-token-url", "https://issuer.test/token", "-client-id", "PRIVATE"}, "client_secret"},
+		{"oauth2", []string{"-client-secret", "PRIVATE"}, "-client-secret"},
+		{"oauth2", []string{"-refresh-token", "unknown:PRIVATE"}, "-refresh-token"},
+		{"oauth2", []string{"-token-url", "https://issuer.test/token", "-refresh-token", "env:T", "-resource", "PRIVATE"}, "absolute URI"},
+	} {
+		i, err := Get(tc.command)(append([]string{"-destination", "https://api.example.org"}, tc.flags...))
+		if err == nil || i.Name != "" || !strings.Contains(err.Error(), tc.hint) || strings.Contains(err.Error(), "PRIVATE") {
+			t.Errorf("expected redacted %s error for %s, got %v", tc.hint, tc.command, err)
+		}
+	}
+}
