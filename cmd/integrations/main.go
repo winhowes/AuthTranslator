@@ -10,6 +10,7 @@ import (
 
 	yaml "go.yaml.in/yaml/v4"
 
+	"github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/cmd/integrations/plugins"
 	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
@@ -20,6 +21,7 @@ func usage() {
 	fmt.Fprintf(flag.CommandLine.Output(), "Usage: integrations [options] <list|update|delete|plugin> [plugin options]\n\n")
 	fmt.Fprintf(flag.CommandLine.Output(), "Options:\n")
 	flag.PrintDefaults()
+	fmt.Fprintf(flag.CommandLine.Output(), "\nPresets: %s\n", strings.Join(plugins.List(), ", "))
 	fmt.Fprintln(flag.CommandLine.Output(), "\nRun \"integrations <plugin> -help\" to see plugin flags.")
 }
 
@@ -66,6 +68,9 @@ func main() {
 		os.Exit(1)
 	}
 	integ, err := builder(args)
+	if err == flag.ErrHelp {
+		return
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -112,6 +117,26 @@ func compatibleAuth(current, replacement []plugins.AuthPluginConfig) bool {
 	})
 }
 
+// Rotation changes the token reference. Keep the service identity and
+// credential format unless the operator explicitly selects a new one.
+// Selecting a header resets its prefix to the raw-token default.
+func preserveCallerOptions(current, replacement []plugins.AuthPluginConfig) {
+	if len(current) != 1 || len(replacement) != 1 ||
+		current[0].Type != "token" || replacement[0].Type != "token" || replacement[0].Params == nil {
+		return
+	}
+	params := replacement[0].Params
+	newHeader := authplugins.HasParam(params, "header")
+	for key, value := range current[0].Params {
+		if authplugins.HasParam(params, key) {
+			continue
+		}
+		if strings.EqualFold(key, "caller_id") || (!newHeader && (strings.EqualFold(key, "header") || strings.EqualFold(key, "prefix"))) {
+			params[key] = value
+		}
+	}
+}
+
 func updateIntegration(i plugins.Integration) {
 	i.Name = strings.ToLower(i.Name)
 	list, err := readConfig()
@@ -134,6 +159,7 @@ func updateIntegration(i plugins.Integration) {
 			}
 			existing.Name, existing.Destination = i.Name, i.Destination
 			if len(i.IncomingAuth) != 0 {
+				preserveCallerOptions(existing.IncomingAuth, i.IncomingAuth)
 				existing.IncomingAuth = i.IncomingAuth
 			}
 			if len(i.OutgoingAuth) != 0 {

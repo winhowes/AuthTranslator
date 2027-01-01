@@ -1,7 +1,5 @@
 package plugins
 
-import "flag"
-
 // GDrive returns an Integration configured for the Google Drive API.
 func GDrive(name string) Integration {
 	return Integration{
@@ -19,10 +17,9 @@ func GDrive(name string) Integration {
 func init() { Register("gdrive", gdriveBuilder) }
 
 func gdriveBuilder(args []string) (Integration, error) {
-	fs := flag.NewFlagSet("gdrive", flag.ContinueOnError)
-	name := fs.String("name", "gdrive", "integration name")
-	if err := ParseFlags(fs, args); err != nil {
+	f := newPresetFlags("gdrive")
+	if err := f.parse(args); err != nil {
 		return Integration{}, err
 	}
-	return GDrive(*name), nil
+	return f.build(GDrive(f.name), nil)
 }

@@ -1,9 +1,6 @@
 package plugins
 
-import (
-	"flag"
-	"fmt"
-)
+import "fmt"
 
 // GitHubEnterprise pins both the API origin and the webhook verifier.
 func GitHubEnterprise(name, domain, tokenRef, webhookSecretRef string) (Integration, error) {
@@ -23,16 +20,15 @@ func GitHubEnterprise(name, domain, tokenRef, webhookSecretRef string) (Integrat
 func init() { Register("ghe", gheBuilder) }
 
 func gheBuilder(args []string) (Integration, error) {
-	fs := flag.NewFlagSet("ghe", flag.ContinueOnError)
-	name := fs.String("name", "ghe", "integration name")
-	domain := fs.String("domain", "", "GitHub Enterprise domain")
-	token := fs.String("token", "", "secret reference for API token")
-	secret := fs.String("webhook-secret", "", "secret reference for webhook secret")
-	if err := ParseFlags(fs, args); err != nil {
+	f := newPresetFlags("ghe")
+	domain := f.String("domain", "", "GitHub Enterprise domain")
+	token := f.apiToken()
+	secret := f.webhook("webhook-secret")
+	if err := f.parse(args); err != nil {
 		return Integration{}, err
 	}
-	if *domain == "" || *token == "" || *secret == "" {
-		return Integration{}, fmt.Errorf("-domain, -token and -webhook-secret are required")
+	if *domain == "" || *token == "" {
+		return Integration{}, fmt.Errorf("-domain and -token are required")
 	}
-	return GitHubEnterprise(*name, *domain, *token, *secret)
+	return f.build(GitHubEnterprise(f.name, *domain, *token, *secret))
 }

@@ -32,23 +32,6 @@ func tenantToken(name, domain, tokenRef, basePath, prefix string) (Integration, 
 	return tokenPreset(name, origin.String()+basePath, tokenRef, prefix), nil
 }
 
-func tokenPreset(name, destination, tokenRef, prefix string) Integration {
-	return Integration{
-		Name:         name,
-		Destination:  destination,
-		InRateLimit:  100,
-		OutRateLimit: 100,
-		OutgoingAuth: []AuthPluginConfig{{
-			Type: "token",
-			Params: map[string]any{
-				"secrets": []string{tokenRef},
-				"header":  "Authorization",
-				"prefix":  prefix,
-			},
-		}},
-	}
-}
-
 var cloudIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 // Atlassian OAuth routes include both the product and tenant. Never append

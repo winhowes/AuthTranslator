@@ -1,9 +1,6 @@
 package plugins
 
-import (
-	"flag"
-	"fmt"
-)
+import "fmt"
 
 // Slack returns an Integration configured for the Slack API.
 func Slack(name, tokenRef, signingSecretRef string) Integration {
@@ -32,15 +29,14 @@ func Slack(name, tokenRef, signingSecretRef string) Integration {
 func init() { Register("slack", slackBuilder) }
 
 func slackBuilder(args []string) (Integration, error) {
-	fs := flag.NewFlagSet("slack", flag.ContinueOnError)
-	name := fs.String("name", "slack", "integration name")
-	token := fs.String("token", "", "secret reference for API token")
-	sign := fs.String("signing-secret", "", "secret reference for signing secret")
-	if err := ParseFlags(fs, args); err != nil {
+	f := newPresetFlags("slack")
+	token := f.apiToken()
+	sign := f.webhook("signing-secret")
+	if err := f.parse(args); err != nil {
 		return Integration{}, err
 	}
-	if *token == "" || *sign == "" {
-		return Integration{}, fmt.Errorf("-token and -signing-secret are required")
+	if *token == "" {
+		return Integration{}, fmt.Errorf("-token is required")
 	}
-	return Slack(*name, *token, *sign), nil
+	return f.build(Slack(f.name, *token, *sign), nil)
 }

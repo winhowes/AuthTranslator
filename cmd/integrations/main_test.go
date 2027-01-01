@@ -373,7 +373,7 @@ func TestUsageOutput(t *testing.T) {
 	flag.CommandLine.SetOutput(buf)
 	file = flag.CommandLine.String("file", "config.yaml", "config file")
 	usage()
-	if !strings.Contains(buf.String(), "Usage: integrations") {
+	if !strings.Contains(buf.String(), "Usage: integrations") || !strings.Contains(buf.String(), "slack") {
 		t.Fatalf("unexpected usage output: %s", buf.String())
 	}
 	flag.CommandLine = oldFS
@@ -420,13 +420,17 @@ func TestMainAddUpdateDeleteFlow(t *testing.T) {
 		return out
 	}
 
-	run([]string{"slack", "-name", "s", "-token", "t", "-signing-secret", "ss"})
+	run([]string{"slack", "-help"})
+	if _, err := os.Stat(cfg); !os.IsNotExist(err) {
+		t.Fatal("help wrote configuration")
+	}
+	run([]string{"slack", "-name", "s", "-token", "env:T", "-signing-secret", "env:SS"})
 	out := run([]string{"list"})
 	if !strings.Contains(out, "s") {
 		t.Fatalf("add/list failed: %s", out)
 	}
 
-	run([]string{"update", "slack", "-name", "s", "-token", "t2", "-signing-secret", "ss2"})
+	run([]string{"update", "slack", "-name", "s", "-token", "env:T2", "-signing-secret", "env:SS2"})
 	run([]string{"delete", "s"})
 	out = run([]string{"list"})
 	if strings.TrimSpace(out) != "" {
@@ -489,13 +493,13 @@ func TestMainUpdateUnknownPlugin(t *testing.T) {
 }
 
 func TestMainUpdateBuilderError(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "-test.run=TestMainHelper", "--", "update", "slack", "-token", "t")
+	cmd := exec.Command(os.Args[0], "-test.run=TestMainHelper", "--", "update", "slack", "-token", "env:T")
 	cmd.Env = append(os.Environ(), "GO_WANT_INTEGRATIONS_HELPER=1")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("expected error")
 	}
-	if !strings.Contains(string(out), "-token and -signing-secret are required") {
+	if !strings.Contains(string(out), "choose -caller-token for API calls or -signing-secret for signed webhooks") {
 		t.Fatalf("unexpected output: %s", out)
 	}
 }
@@ -571,13 +575,13 @@ func TestMainNoArgs(t *testing.T) {
 }
 
 func TestMainAddBuilderError(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "-test.run=TestMainHelper", "--", "slack", "-token", "t")
+	cmd := exec.Command(os.Args[0], "-test.run=TestMainHelper", "--", "slack", "-token", "env:T")
 	cmd.Env = append(os.Environ(), "GO_WANT_INTEGRATIONS_HELPER=1")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("expected error")
 	}
-	if !strings.Contains(string(out), "-token and -signing-secret are required") {
+	if !strings.Contains(string(out), "choose -caller-token for API calls or -signing-secret for signed webhooks") {
 		t.Fatalf("unexpected output: %s", out)
 	}
 }
@@ -660,9 +664,13 @@ func TestCLIRejectsAmbiguousEdits(t *testing.T) {
 		{[]string{"delete", "foo", "-file", "other.yaml"}, good},
 		{[]string{"list", "-file", "other.yaml"}, good},
 		{[]string{"delete", "missing"}, good},
-		{[]string{"slack", "-name", "bad name", "-token", "t", "-signing-secret", "s"}, good},
-		{[]string{"update", "slack", "-name", "foo", "-token", "t", "-signing-secret", "s"}, "integrations: [{name: foo, incoming_auth: [{type: mtls}]}]"},
-		{[]string{"update", "slack", "-name", "foo", "-token", "t", "-signing-secret", "s"}, "integrations: [{name: foo, outgoing_auth: [{type: jwt}]}]"},
+		{[]string{"slack", "-token", "PRIVATE", "-caller-token", "env:CALLER"}, good},
+		{[]string{"asana", "-token", "env:UP", "-caller-token", "PRIVATE"}, good},
+		{[]string{"slack", "-token", "env:T", "-signing-secret", "env:WEBHOOK", "-caller-token", "env:CALLER"}, good},
+		{[]string{"update", "slack", "-name", "foo", "-token", "env:T", "-caller-token", "env:CALLER"}, "integrations: [{name: foo, incoming_auth: [{type: slack_signature}]}]"},
+		{[]string{"slack", "-name", "bad name", "-token", "env:T", "-signing-secret", "env:S"}, good},
+		{[]string{"update", "slack", "-name", "foo", "-token", "env:T", "-signing-secret", "env:S"}, "integrations: [{name: foo, incoming_auth: [{type: mtls}]}]"},
+		{[]string{"update", "slack", "-name", "foo", "-token", "env:T", "-signing-secret", "env:S"}, "integrations: [{name: foo, outgoing_auth: [{type: jwt}]}]"},
 		{[]string{"delete", "foo"}, good + "---\nintegrations: []\n"},
 		{[]string{"delete", "foo"}, "integrations: [{name: foo}, null]"},
 		{[]string{"delete", "foo"}, "integrations: [{name: foo}, {name: FOO}]"},
@@ -701,5 +709,42 @@ func TestTokenRotationPreservesIncomingChecks(t *testing.T) {
 	}
 	if len(list[0].OutgoingAuth) != 1 || !reflect.DeepEqual(list[0].OutgoingAuth[0].Params["secrets"], []any{"env:NEW"}) {
 		t.Errorf("did not rotate credentials: %v", list)
+	}
+}
+
+func TestCallerTokenRotation(t *testing.T) {
+	old := *file
+	*file = filepath.Join(t.TempDir(), "config.yaml")
+	t.Cleanup(func() { *file = old })
+	build := func(options ...string) plugins.Integration {
+		t.Helper()
+		i, err := plugins.Get("slack")(append([]string{"-token", "env:UP"}, options...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return i
+	}
+	original := build("-caller-token", "env:OLD", "-caller-id", "reports", "-caller-header", "X-Key", "-caller-prefix", "Key ")
+	p := original.IncomingAuth[0].Params
+	p["Caller_ID"] = p["caller_id"]
+	delete(p, "caller_id")
+	addIntegration(original)
+	for _, tc := range []struct {
+		options []string
+		want    map[string]any
+	}{
+		{nil, map[string]any{"Caller_ID": "reports", "header": "X-Key", "prefix": "Key "}},
+		{[]string{"-caller-prefix="}, map[string]any{"Caller_ID": "reports", "header": "X-Key", "prefix": ""}},
+		{[]string{"-caller-header", "X-Other", "-caller-id", "new-reports"}, map[string]any{"caller_id": "new-reports", "header": "X-Other"}},
+	} {
+		updateIntegration(build(append([]string{"-caller-token", "env:NEW"}, tc.options...)...))
+		list, err := readConfig()
+		if err != nil || len(list) != 1 || len(list[0].IncomingAuth) != 1 {
+			t.Fatalf("invalid rotation: %v, %v", list, err)
+		}
+		tc.want["secrets"] = []any{"env:NEW"}
+		if got := list[0].IncomingAuth[0]; got.Type != "token" || !reflect.DeepEqual(got.Params, tc.want) {
+			t.Fatalf("wrong caller after rotation %#v", got)
+		}
 	}
 }
