@@ -47,9 +47,11 @@ Only `slack-prod` receives the grant. Check that its upstream uses the API paths
 | okta | create_user | – |
 | okta | deactivate_user | – |
 | okta | update_user | – |
-| openai | chat_completion | – |
-| openai | create_embedding | – |
+| openai | chat_completion | model (optional) |
+| openai | create_embedding | model (optional) |
+| openai | create_response | model (optional) |
 | openai | list_models | – |
+| openai | responses_websocket | – |
 | pagerduty | trigger_incident | – |
 | pagerduty | resolve_incident | – |
 | sendgrid | manage_contacts | – |
@@ -88,6 +90,21 @@ The CLI and the proxy validate capability parameters before accepting a change. 
 | [Slack](https://docs.slack.dev/reference/methods/chat.postMessage/) channel grants | A nonempty list of distinct channel IDs or names. Each entry must be a string without whitespace, control characters or wildcards. | `channels=["C123","C456"]` |
 
 Use a [granular rule](allowlist-yaml.md) to grant access to a reviewed path pattern. Explicit rules and capabilities are independent ways to grant access.
+
+## OpenAI
+
+Grant [Responses over HTTP](https://developers.openai.com/api/reference/resources/responses/methods/create) with `create_response`. For Responses, Chat Completions and embeddings, `model` requires an exact body match against one ID or a list. Replace the sample IDs below. Omit `model` for unrestricted models and unbuffered input.
+
+```sh
+go run ./cmd/integrations openai -caller-token env:CALLER_TOKEN \
+  -caller-id worker -token env:OPENAI_API_KEY
+go run ./cmd/allowlist add -integration openai -caller worker \
+  -capability create_response -params 'model=["model-a","model-b"]'
+```
+
+For [WebSocket mode](https://developers.openai.com/api/reference/resources/responses/methods/connect), grant `responses_websocket` separately. It authorizes the opening GET only. The proxy cannot restrict models or actions inside frames.
+
+Point the Python SDK at the proxy’s `/v1` base URL and use the caller token as `api_key`. For header routing, pass `default_headers={"X-AT-Int": "openai"}` for HTTP and `extra_headers={"X-AT-Int": "openai"}` to `client.responses.connect()`.
 
 ## Atlassian capabilities
 
