@@ -54,16 +54,8 @@ func TestRateLimiterRedisAuth(t *testing.T) {
 		checkFixedWindowCommand(t, br, fixedWindowKey, "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
-	oldAddr := *redisAddr
-	oldTimeout := *redisTimeout
-	*redisAddr = "redis://:pw@" + ln.Addr().String()
-	*redisTimeout = time.Second
-	rl := NewRateLimiter(1, time.Second, "")
-	defer func() {
-		rl.Stop()
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-	}()
+	rl := testRedisLimiter(t, 1, time.Second, "", "redis://:pw@"+ln.Addr().String(), "", time.Second)
+	defer rl.Stop()
 	if !rl.Allow("k") {
 		t.Fatal("allow failed")
 	}
@@ -96,16 +88,8 @@ func TestRateLimiterRedisAuthUsername(t *testing.T) {
 		checkFixedWindowCommand(t, br, fixedWindowKey, "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
-	oldAddr := *redisAddr
-	oldTimeout := *redisTimeout
-	*redisAddr = "redis://user:pw@" + ln.Addr().String()
-	*redisTimeout = time.Second
-	rl := NewRateLimiter(1, time.Second, "")
-	defer func() {
-		rl.Stop()
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-	}()
+	rl := testRedisLimiter(t, 1, time.Second, "", "redis://user:pw@"+ln.Addr().String(), "", time.Second)
+	defer rl.Stop()
 	if !rl.Allow("k") {
 		t.Fatal("allow failed")
 	}
@@ -143,16 +127,8 @@ func TestRateLimiterRedisTLSAuthRequiresVerification(t *testing.T) {
 		defer c.Close()
 		hsErr <- c.(*tls.Conn).Handshake()
 	}()
-	oldAddr := *redisAddr
-	oldTimeout := *redisTimeout
-	*redisAddr = "rediss://:pw@" + ln.Addr().String()
-	*redisTimeout = time.Second
-	rl := NewRateLimiter(1, time.Second, "")
-	defer func() {
-		rl.Stop()
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-	}()
+	rl := testRedisLimiter(t, 1, time.Second, "", "rediss://:pw@"+ln.Addr().String(), "", time.Second)
+	defer rl.Stop()
 	if _, err := rl.allowRedis("k"); err == nil {
 		t.Fatal("expected TLS verification error")
 	} else {
@@ -208,49 +184,11 @@ func TestRateLimiterRedisTLSWithCA(t *testing.T) {
 		c.Write([]byte(":1\r\n"))
 	}()
 
-	oldAddr := *redisAddr
-	oldTimeout := *redisTimeout
-	oldCA := *redisCA
-	*redisAddr = "rediss://" + ln.Addr().String()
-	*redisTimeout = time.Second
-	*redisCA = caFile.Name()
-	rl := NewRateLimiter(1, time.Second, "")
-	defer func() {
-		rl.Stop()
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-		*redisCA = oldCA
-	}()
+	rl := testRedisLimiter(t, 1, time.Second, "", "rediss://"+ln.Addr().String(), caFile.Name(), time.Second)
+	defer rl.Stop()
 
 	if !rl.Allow("k") {
 		t.Fatal("allow failed with CA")
-	}
-}
-
-func TestRateLimiterRedisTLSInvalidCA(t *testing.T) {
-	oldAddr := *redisAddr
-	oldCA := *redisCA
-	*redisAddr = "rediss://127.0.0.1:0"
-	badCA, err := os.CreateTemp("", "bad-ca*.pem")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(badCA.Name())
-	if _, err := badCA.Write([]byte("not a cert")); err != nil {
-		t.Fatal(err)
-	}
-	badCA.Close()
-	*redisCA = badCA.Name()
-
-	rl := NewRateLimiter(1, time.Second, "")
-	defer func() {
-		rl.Stop()
-		*redisAddr = oldAddr
-		*redisCA = oldCA
-	}()
-
-	if _, err := rl.allowRedis("k"); err == nil {
-		t.Fatal("expected CA load error")
 	}
 }
 
@@ -306,19 +244,8 @@ func TestRateLimiterRedisTLSVerify(t *testing.T) {
 	}()
 	caFile := filepath.Join(t.TempDir(), "ca.pem")
 	os.WriteFile(caFile, caPEM, 0600)
-	oldAddr := *redisAddr
-	oldTimeout := *redisTimeout
-	oldCA := *redisCA
-	*redisAddr = "rediss://:pw@" + ln.Addr().String()
-	*redisTimeout = time.Second
-	*redisCA = caFile
-	rl := NewRateLimiter(1, time.Second, "")
-	defer func() {
-		rl.Stop()
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-		*redisCA = oldCA
-	}()
+	rl := testRedisLimiter(t, 1, time.Second, "", "rediss://:pw@"+ln.Addr().String(), caFile, time.Second)
+	defer rl.Stop()
 	if !rl.Allow("k") {
 		t.Fatal("allow failed")
 	}

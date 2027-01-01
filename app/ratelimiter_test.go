@@ -97,16 +97,8 @@ func TestRateLimiterUnlimitedNegative(t *testing.T) {
 }
 
 func TestRateLimiterRedisFallback(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "127.0.0.1:0" // unreachable
-	oldTimeout := *redisTimeout
-	*redisTimeout = time.Millisecond
-	rl := NewRateLimiter(1, 10*time.Millisecond, "")
-	t.Cleanup(func() {
-		rl.Stop()
-		*redisAddr = old
-		*redisTimeout = oldTimeout
-	})
+	rl := testRedisLimiter(t, 1, time.Minute, "", "127.0.0.1:1", "", time.Millisecond)
+	t.Cleanup(rl.Stop)
 
 	if !rl.Allow("k") {
 		t.Fatal("first call should be allowed")
@@ -431,10 +423,8 @@ func TestAllowUnknownStrategy(t *testing.T) {
 }
 
 func TestRetryAfterRedisPath(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() { *redisAddr = old; rl.Stop() })
+	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", time.Second)
+	t.Cleanup(rl.Stop)
 
 	srv, cli := net.Pipe()
 	rl.conns <- cli
@@ -511,9 +501,6 @@ func TestRateLimiterDelayedTick(t *testing.T) {
 }
 
 func TestRedisBucketWait(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	defer func() { *redisAddr = old }()
 	for _, tc := range []struct {
 		strategy, value string
 		bad             bool
@@ -526,7 +513,7 @@ func TestRedisBucketWait(t *testing.T) {
 		{"token_bucket", "NaN", true, false},
 		{"token_bucket", "0.8", false, false},
 	} {
-		rl := NewRateLimiter(4, 40*time.Second, tc.strategy)
+		rl := testRedisLimiter(t, 4, 40*time.Second, tc.strategy, "127.0.0.1:1", "", time.Second)
 		srv, cli := net.Pipe()
 		rl.conns <- cli
 		go func() {
@@ -550,10 +537,7 @@ func TestRedisBucketWait(t *testing.T) {
 }
 
 func TestRedisDeadlinesAndConcurrentStop(t *testing.T) {
-	old, timeout := *redisAddr, *redisTimeout
-	*redisAddr, *redisTimeout = "dummy", 50*time.Millisecond
-	defer func() { *redisAddr, *redisTimeout = old, timeout }()
-	rl := NewRateLimiter(1, time.Minute, "fixed_window")
+	rl := testRedisLimiter(t, 1, time.Minute, "fixed_window", "127.0.0.1:1", "", 50*time.Millisecond)
 	t.Cleanup(rl.Stop)
 	srv, cli := net.Pipe()
 	defer srv.Close()
@@ -609,15 +593,12 @@ func TestLeakyBucketDoesNotAccumulateNegativeDebt(t *testing.T) {
 func TestRedisSharedWindows(t *testing.T) {
 	s := miniredis.RunT(t)
 	s.RequireAuth("test-secret")
-	old := *redisAddr
-	*redisAddr = "redis://:test-secret@" + s.Addr() + "/3"
-	defer func() { *redisAddr = old }()
 	db := s.DB(3)
 	const window = 10 * time.Second
 	for _, strategy := range []string{"fixed_window", "token_bucket", "leaky_bucket"} {
 		t.Run(strategy, func(t *testing.T) {
-			first := NewRateLimiter(2, window, strategy)
-			second := NewRateLimiter(2, window, strategy)
+			first := testRedisLimiter(t, 2, window, strategy, "redis://:test-secret@"+s.Addr()+"/3", "", time.Second)
+			second := testRedisLimiter(t, 2, window, strategy, "redis://:test-secret@"+s.Addr()+"/3", "", time.Second)
 			t.Cleanup(first.Stop)
 			t.Cleanup(second.Stop)
 			key := strategy + ":caller"
@@ -649,7 +630,7 @@ func TestRedisSharedWindows(t *testing.T) {
 	// A previous two-command client can leave a counter without an expiry
 	// after a disconnect. Never extend that state indefinitely.
 	const key = "orphan"
-	rl := NewRateLimiter(2, window, "fixed_window")
+	rl := testRedisLimiter(t, 2, window, "fixed_window", "redis://:test-secret@"+s.Addr()+"/3", "", time.Second)
 	t.Cleanup(rl.Stop)
 	if err := db.Set(rl.redisKey(key), "2"); err != nil {
 		t.Fatal(err)
@@ -665,11 +646,8 @@ func TestRedisSharedWindows(t *testing.T) {
 
 func TestRedisConcurrentFixedWindow(t *testing.T) {
 	s := miniredis.RunT(t)
-	old := *redisAddr
-	*redisAddr = "redis://" + s.Addr() + "/0"
-	defer func() { *redisAddr = old }()
 	const limit = 7
-	rl := NewRateLimiter(limit, time.Second, "fixed_window")
+	rl := testRedisLimiter(t, limit, time.Second, "fixed_window", "redis://"+s.Addr()+"/0", "", time.Second)
 	t.Cleanup(rl.Stop)
 	results := make(chan bool, 32)
 	for range cap(results) {
@@ -694,9 +672,6 @@ func TestRedisConcurrentFixedWindow(t *testing.T) {
 
 func TestRedisCountersIsolatedByConfiguration(t *testing.T) {
 	s := miniredis.RunT(t)
-	old := *redisAddr
-	*redisAddr = s.Addr()
-	t.Cleanup(func() { *redisAddr = old })
 	const key = "team:service@example.org"
 	if err := s.Set(key, "unrelated value"); err != nil {
 		t.Fatal(err)
@@ -709,8 +684,8 @@ func TestRedisCountersIsolatedByConfiguration(t *testing.T) {
 		{"fixed_window", 1, time.Hour}, {"token_bucket", 1, time.Hour}, {"leaky_bucket", 1, time.Hour},
 		{"fixed_window", 2, time.Hour}, {"fixed_window", 1, 2 * time.Hour},
 	} {
-		first := NewRateLimiter(cfg.limit, cfg.window, cfg.strategy)
-		second := NewRateLimiter(cfg.limit, cfg.window, cfg.strategy)
+		first := testRedisLimiter(t, cfg.limit, cfg.window, cfg.strategy, s.Addr(), "", time.Second)
+		second := testRedisLimiter(t, cfg.limit, cfg.window, cfg.strategy, s.Addr(), "", time.Second)
 		t.Cleanup(first.Stop)
 		t.Cleanup(second.Stop)
 		for range cfg.limit {

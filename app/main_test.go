@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/websocket"
 )
@@ -526,10 +527,7 @@ func TestCloseHTTP3ServerError(t *testing.T) {
 }
 
 func TestRateLimiterStopClosesConnections(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Hour, "")
-	defer func() { *redisAddr = old }()
+	rl := testRedisLimiter(t, 1, time.Hour, "", "127.0.0.1:1", "", time.Second)
 
 	c1, c2 := net.Pipe()
 	rl.conns <- c1
@@ -624,55 +622,9 @@ func parseRedisCommand(t *testing.T, br *bufio.Reader) (string, []string) {
 	return cmd, args[1:]
 }
 
-func TestAllowRedisUnsupportedScheme(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "foo://localhost"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
-	if _, err := rl.allowRedis("k"); err == nil {
-		t.Fatal("expected error for unsupported scheme")
-	}
-}
-
-func TestAllowRedisParseError(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "://bad"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
-	if _, err := rl.allowRedis("k"); err == nil {
-		t.Fatal("expected parse error")
-	}
-}
-
-func TestAllowRedisTLSCAError(t *testing.T) {
-	oldAddr, oldCA := *redisAddr, *redisCA
-	*redisAddr = "rediss://localhost:1"
-	*redisCA = "does_not_exist.pem"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = oldAddr
-		*redisCA = oldCA
-		rl.Stop()
-	})
-	if _, err := rl.allowRedis("k"); err == nil {
-		t.Fatal("expected error reading CA file")
-	}
-}
-
 func TestAllowRedisErrorResponse(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", time.Second)
+	t.Cleanup(rl.Stop)
 	srv, cli := net.Pipe()
 	rl.conns <- cli
 	go func() {
@@ -687,13 +639,8 @@ func TestAllowRedisErrorResponse(t *testing.T) {
 }
 
 func TestAllowRedisSuccess(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", time.Second)
+	t.Cleanup(rl.Stop)
 
 	srv, cli := net.Pipe()
 	rl.conns <- cli
@@ -735,13 +682,8 @@ func TestAllowRedisSuccess(t *testing.T) {
 }
 
 func TestAllowRedisFixedWindowErrorClosesConnection(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", time.Second)
+	t.Cleanup(rl.Stop)
 
 	srv, cli := net.Pipe()
 	rc := &recordingConn{Conn: cli}
@@ -776,14 +718,9 @@ func TestAllowRedisNoPoolClosesConnection(t *testing.T) {
 	}
 	defer ln.Close()
 
-	old := *redisAddr
-	*redisAddr = ln.Addr().String()
-	rl := NewRateLimiter(1, time.Second, "")
+	rl := testRedisLimiter(t, 1, time.Second, "", ln.Addr().String(), "", time.Second)
 	rl.conns = nil
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	t.Cleanup(rl.Stop)
 
 	done := make(chan struct{})
 	go func() {
@@ -813,13 +750,8 @@ func TestAllowRedisNoPoolClosesConnection(t *testing.T) {
 }
 
 func TestAllowRedisTokenBucketErrorClosesConnection(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "token_bucket")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "token_bucket", "127.0.0.1:1", "", time.Second)
+	t.Cleanup(rl.Stop)
 
 	srv, cli := net.Pipe()
 	rc := &recordingConn{Conn: cli}
@@ -936,14 +868,9 @@ func TestAllowRedisTokenBucketTTLEdges(t *testing.T) {
 }
 
 func TestAllowRedisLeakyBucketPoolFullClosesConnection(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "leaky_bucket")
+	rl := testRedisLimiter(t, 1, time.Second, "leaky_bucket", "127.0.0.1:1", "", time.Second)
 	rl.conns = make(chan net.Conn, 1)
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	t.Cleanup(rl.Stop)
 
 	srv, cli := net.Pipe()
 	rc := &recordingConn{Conn: cli}
@@ -1042,13 +969,8 @@ func TestAllowRedisLeakyBucketAllow(t *testing.T) {
 }
 
 func TestAllowRedisLeakyBucketErrorClosesConnection(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "leaky_bucket")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "leaky_bucket", "127.0.0.1:1", "", time.Second)
+	t.Cleanup(rl.Stop)
 
 	srv, cli := net.Pipe()
 	rc := &recordingConn{Conn: cli}
@@ -1114,101 +1036,19 @@ func TestAllowRedisLeakyBucketTTLEdges(t *testing.T) {
 	}
 }
 
-func TestRetryAfterRedisUnsupportedScheme(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "foo://localhost"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
-	if _, err := rl.retryAfterRedis("k"); err == nil {
-		t.Fatal("expected error for unsupported scheme")
-	}
-}
-
-func TestRetryAfterRedisParseError(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "://bad"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
-	if _, err := rl.retryAfterRedis("k"); err == nil {
-		t.Fatal("expected parse error")
-	}
-}
-
-func TestRetryAfterRedisTLSCAError(t *testing.T) {
-	oldAddr, oldCA := *redisAddr, *redisCA
-	*redisAddr = "rediss://localhost:1"
-	*redisCA = "does_not_exist.pem"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = oldAddr
-		*redisCA = oldCA
-		rl.Stop()
-	})
-	if _, err := rl.retryAfterRedis("k"); err == nil {
-		t.Fatal("expected error reading CA file")
-	}
-}
-
-func TestRetryAfterRedisInvalidCAFile(t *testing.T) {
-	ca, err := os.CreateTemp("", "ca*.pem")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(ca.Name())
-	if _, err := ca.WriteString("not pem"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ca.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	oldAddr, oldCA := *redisAddr, *redisCA
-	*redisAddr = "rediss://localhost:1"
-	*redisCA = ca.Name()
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = oldAddr
-		*redisCA = oldCA
-		rl.Stop()
-	})
-	if _, err := rl.retryAfterRedis("k"); err == nil {
-		t.Fatal("expected invalid CA error")
-	}
-}
-
 func TestRetryAfterRedisTLSUsesCAFile(t *testing.T) {
 	cert, _ := generateTLSFiles(t)
 
-	oldAddr, oldCA, oldTimeout := *redisAddr, *redisCA, *redisTimeout
-	*redisAddr = "rediss://127.0.0.1:1"
-	*redisCA = cert
-	*redisTimeout = 10 * time.Millisecond
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = oldAddr
-		*redisCA = oldCA
-		*redisTimeout = oldTimeout
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "rediss://127.0.0.1:1", cert, 10*time.Millisecond)
+	t.Cleanup(rl.Stop)
 	if _, err := rl.retryAfterRedis("k"); err == nil {
 		t.Fatal("expected TLS dial error")
 	}
 }
 
 func TestRetryAfterRedisErrorResponse(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", time.Second)
+	t.Cleanup(rl.Stop)
 	srv, cli := net.Pipe()
 	rl.conns <- cli
 	done := make(chan struct{})
@@ -1233,13 +1073,8 @@ func TestRetryAfterRedisErrorResponse(t *testing.T) {
 }
 
 func TestRetryAfterRedisTTL(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", time.Second)
+	t.Cleanup(rl.Stop)
 	srv, cli := net.Pipe()
 	rl.conns <- cli
 	done := make(chan struct{})
@@ -1271,14 +1106,9 @@ func TestRetryAfterRedisTTL(t *testing.T) {
 }
 
 func TestRetryAfterRedisPoolFullClosesConnection(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "")
+	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", time.Second)
 	rl.conns = make(chan net.Conn, 1)
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	t.Cleanup(rl.Stop)
 
 	srv, cli := net.Pipe()
 	rc := &recordingConn{Conn: cli}
@@ -1328,13 +1158,8 @@ func TestRetryAfterRedisPoolFullClosesConnection(t *testing.T) {
 }
 
 func TestRetryAfterRedisNoTTL(t *testing.T) {
-	old := *redisAddr
-	*redisAddr = "dummy"
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", time.Second)
+	t.Cleanup(rl.Stop)
 
 	srv, cli := net.Pipe()
 	rl.conns <- cli
@@ -1374,14 +1199,9 @@ func TestRetryAfterRedisNoPool(t *testing.T) {
 	}
 	defer ln.Close()
 
-	old := *redisAddr
-	*redisAddr = ln.Addr().String()
-	rl := NewRateLimiter(1, time.Second, "")
+	rl := testRedisLimiter(t, 1, time.Second, "", ln.Addr().String(), "", time.Second)
 	rl.conns = nil
-	t.Cleanup(func() {
-		*redisAddr = old
-		rl.Stop()
-	})
+	t.Cleanup(rl.Stop)
 
 	done := make(chan struct{})
 	go func() {
@@ -1409,15 +1229,8 @@ func TestRetryAfterRedisNoPool(t *testing.T) {
 }
 
 func TestRetryAfterRedisDialError(t *testing.T) {
-	oldAddr, oldTimeout := *redisAddr, *redisTimeout
-	*redisAddr = "127.0.0.1:1"
-	*redisTimeout = 10 * time.Millisecond
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", 10*time.Millisecond)
+	t.Cleanup(rl.Stop)
 	if _, err := rl.retryAfterRedis("k"); err == nil {
 		t.Fatal("expected dial error")
 	}
@@ -1449,15 +1262,8 @@ func TestRetryAfterRedisAuth(t *testing.T) {
 		c.Write([]byte(":42\r\n"))
 	}()
 
-	oldAddr, oldTimeout := *redisAddr, *redisTimeout
-	*redisAddr = "redis://user:pw@" + ln.Addr().String()
-	*redisTimeout = time.Second
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "redis://user:pw@"+ln.Addr().String(), "", time.Second)
+	t.Cleanup(rl.Stop)
 
 	d, err := rl.retryAfterRedis("k")
 	if err != nil {
@@ -1502,15 +1308,8 @@ func TestRetryAfterRedisPasswordOnlyAuth(t *testing.T) {
 		c.Write([]byte(":7\r\n"))
 	}()
 
-	oldAddr, oldTimeout := *redisAddr, *redisTimeout
-	*redisAddr = "redis://:pw@" + ln.Addr().String()
-	*redisTimeout = time.Second
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "redis://:pw@"+ln.Addr().String(), "", time.Second)
+	t.Cleanup(rl.Stop)
 
 	d, err := rl.retryAfterRedis("k")
 	if err != nil {
@@ -1551,15 +1350,8 @@ func TestRetryAfterRedisAuthError(t *testing.T) {
 		c.Write([]byte("-ERR nope\r\n"))
 	}()
 
-	oldAddr, oldTimeout := *redisAddr, *redisTimeout
-	*redisAddr = "redis://user:pw@" + ln.Addr().String()
-	*redisTimeout = time.Second
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "redis://user:pw@"+ln.Addr().String(), "", time.Second)
+	t.Cleanup(rl.Stop)
 
 	if _, err := rl.retryAfterRedis("k"); err == nil {
 		t.Fatal("expected auth error")
@@ -1568,15 +1360,8 @@ func TestRetryAfterRedisAuthError(t *testing.T) {
 }
 
 func TestAllowRedisDialError(t *testing.T) {
-	oldAddr, oldTimeout := *redisAddr, *redisTimeout
-	*redisAddr = "127.0.0.1:1"
-	*redisTimeout = 10 * time.Millisecond
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", 10*time.Millisecond)
+	t.Cleanup(rl.Stop)
 	if _, err := rl.allowRedis("k"); err == nil {
 		t.Fatal("expected dial error")
 	}
@@ -1605,15 +1390,8 @@ func TestAllowRedisAuthError(t *testing.T) {
 		c.Write([]byte("-ERR nope\r\n"))
 	}()
 
-	oldAddr, oldTimeout := *redisAddr, *redisTimeout
-	*redisAddr = "redis://user:pw@" + ln.Addr().String()
-	*redisTimeout = time.Second
-	rl := NewRateLimiter(1, time.Second, "")
-	t.Cleanup(func() {
-		*redisAddr = oldAddr
-		*redisTimeout = oldTimeout
-		rl.Stop()
-	})
+	rl := testRedisLimiter(t, 1, time.Second, "", "redis://user:pw@"+ln.Addr().String(), "", time.Second)
+	t.Cleanup(rl.Stop)
 
 	if _, err := rl.allowRedis("k"); err == nil {
 		t.Fatal("expected auth error")
@@ -2490,5 +2268,66 @@ func TestMainMetricsPasswordReference(t *testing.T) {
 		if res.StatusCode != tc.want {
 			t.Errorf("%s: got %d, want %d", tc.path, res.StatusCode, tc.want)
 		}
+	}
+}
+
+func TestMainInvalidRedisSettings(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		message string
+	}{
+		{[]string{"-redis-addr-ref", "env:INVALID_REDIS_SETTINGS"}, "rediss://"},
+		{[]string{"-redis-addr", "redis://:private@host:6379", "-redis-addr-ref", "env:INVALID_REDIS_SETTINGS"}, "choose one"},
+		{[]string{"-redis-timeout", "0"}, "-redis-timeout must be positive"},
+	} {
+		cmd := runMainCmd(append(tc.args, "-config", t.TempDir()+"/missing")...)
+		cmd.Env = append(cmd.Env, "INVALID_REDIS_SETTINGS=redis://:private@cache.example:6379")
+		if out, err := cmd.CombinedOutput(); err == nil || strings.Contains(string(out), "private") || !strings.Contains(string(out), tc.message) {
+			t.Fatalf("expected redacted Redis startup error, got %v %s", err, out)
+		}
+	}
+}
+
+func TestMainRedisAddressReference(t *testing.T) {
+	cache := miniredis.RunT(t)
+	cache.RequireUserAuth("proxy", "test-password")
+	var calls atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(backend.Close)
+	cfg := writeTempFile(t, fmt.Sprintf(`integrations:
+  - name: cached
+    destination: %s
+    in_rate_limit: 1
+`, backend.URL))
+	defer os.Remove(cfg)
+	addr := freeAddr(t)
+	cmd := runMainCmd("-addr", addr, "-config", cfg, "-redis-addr-ref", "env:PROXY_TEST_REDIS")
+	cmd.Env = append(cmd.Env, "PROXY_TEST_REDIS=redis://proxy:test-password@"+cache.Addr()+"/4")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitForHTTP(t, cmd, addr)
+	client := &http.Client{Timeout: 3 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	for _, want := range []int{http.StatusNoContent, http.StatusTooManyRequests} {
+		req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-AT-Int", "cached")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("got %d want %d", resp.StatusCode, want)
+		}
+	}
+	if calls.Load() != 1 || len(cache.DB(4).Keys()) != 1 || len(cache.DB(0).Keys()) != 0 {
+		t.Fatal("expected one upstream request and one counter in DB 4")
 	}
 }
