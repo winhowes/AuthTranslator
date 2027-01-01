@@ -37,7 +37,10 @@ jobs:
         env:
           CALLER_TOKEN: local-caller
           SLACK_TOKEN: unused-upstream
-        run: docker compose -f examples/docker-compose.yml config --quiet
+        run: |
+          docker compose -f examples/docker-compose.yml config --quiet
+          docker compose -f examples/docker-compose.yml config --images | grep -Eq '^redis:8\.[0-9]+\.[0-9]+-alpine@sha256:[a-f0-9]{64}$'
+          REDIS_IMAGE=redis:7-alpine docker compose -f examples/docker-compose.yml config --images | grep -Fxq 'redis:7-alpine'
       - name: Validate chart defaults and mounted credentials
         run: |
           helm lint --strict charts/authtranslator
