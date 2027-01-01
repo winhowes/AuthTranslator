@@ -10,6 +10,7 @@ import (
 )
 
 func TestStatusMetric(t *testing.T) {
+	metrics.Reset()
 	sm := &statusMetric{}
 	req, _ := http.NewRequest(http.MethodGet, "/", nil)
 	resp := &http.Response{StatusCode: http.StatusTeapot}

@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"expvar"
@@ -136,8 +137,8 @@ func (m *durationMetric) Record(integration string, d time.Duration) {
 }
 
 func (m *durationMetric) Reset() {
-	m.exp.Init()
 	m.mu.Lock()
+	m.exp.Init()
 	m.hists = make(map[string]*histogram)
 	m.mu.Unlock()
 }
@@ -174,13 +175,13 @@ func IncAuthFailure(integration string) { authFailureCounts.Add(integration, 1) 
 // IncInternalResponse increments the counter for proxy-generated responses with
 // a coarse reason label to keep cardinality bounded.
 func IncInternalResponse(integration string, status int, reason string) {
-	key := fmt.Sprintf("%s%s%d%s%s", integration, metricKeySeparator, status, metricKeySeparator, reason)
+	key := integration + metricKeySeparator + strconv.Itoa(status) + metricKeySeparator + reason
 	internalResponseCounts.Add(key, 1)
 }
 
 // RecordStatus records the upstream status code for the integration.
 func RecordStatus(integration string, status int) {
-	key := fmt.Sprintf("%s%s%d", integration, metricKeySeparator, status)
+	key := integration + metricKeySeparator + strconv.Itoa(status)
 	upstreamStatusCounts.Add(key, 1)
 }
 
@@ -213,43 +214,51 @@ func writePromType(w http.ResponseWriter, name, metricType string) {
 	fmt.Fprintf(w, "# TYPE %s %s\n", name, metricType)
 }
 
+// expvar.Map.Do holds a read lock that blocks new keys. Release it before
+// writing any samples to a potentially slow client.
+func samples(m *expvar.Map) []expvar.KeyValue {
+	var snapshot []expvar.KeyValue
+	m.Do(func(kv expvar.KeyValue) { snapshot = append(snapshot, kv) })
+	return snapshot
+}
+
 // WriteProm emits all Prometheus metrics to w in text format.
 func WriteProm(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	writePromType(w, "authtranslator_requests_total", "counter")
-	requestCounts.Do(func(kv expvar.KeyValue) {
+	for _, kv := range samples(requestCounts) {
 		fmt.Fprintf(w, "authtranslator_requests_total{integration=%q} %s\n", kv.Key, kv.Value.String())
-	})
+	}
 	upstreamRoundtripDurations.WriteProm(w)
 	endToEndDurations.WriteProm(w)
 	preProxyDurations.WriteProm(w)
 	responseProcessingDurations.WriteProm(w)
 	writePromType(w, "authtranslator_rate_limit_events_total", "counter")
-	rateLimitCounts.Do(func(kv expvar.KeyValue) {
+	for _, kv := range samples(rateLimitCounts) {
 		fmt.Fprintf(w, "authtranslator_rate_limit_events_total{integration=%q} %s\n", kv.Key, kv.Value.String())
-	})
+	}
 	writePromType(w, "authtranslator_auth_failures_total", "counter")
-	authFailureCounts.Do(func(kv expvar.KeyValue) {
+	for _, kv := range samples(authFailureCounts) {
 		fmt.Fprintf(w, "authtranslator_auth_failures_total{integration=%q} %s\n", kv.Key, kv.Value.String())
-	})
+	}
 	writePromType(w, "authtranslator_internal_responses_total", "counter")
-	internalResponseCounts.Do(func(kv expvar.KeyValue) {
+	for _, kv := range samples(internalResponseCounts) {
 		parts := strings.SplitN(kv.Key, metricKeySeparator, 3)
 		if len(parts) != 3 {
-			return
+			continue
 		}
 		integ, code, reason := parts[0], parts[1], parts[2]
 		fmt.Fprintf(w, "authtranslator_internal_responses_total{integration=%q,code=%q,reason=%q} %s\n", integ, code, reason, kv.Value.String())
-	})
+	}
 	writePromType(w, "authtranslator_upstream_responses_total", "counter")
-	upstreamStatusCounts.Do(func(kv expvar.KeyValue) {
+	for _, kv := range samples(upstreamStatusCounts) {
 		parts := strings.SplitN(kv.Key, metricKeySeparator, 2)
 		if len(parts) != 2 {
-			return
+			continue
 		}
 		integ, code := parts[0], parts[1]
 		fmt.Fprintf(w, "authtranslator_upstream_responses_total{integration=%q,code=%q} %s\n", integ, code, kv.Value.String())
-	})
+	}
 
 	mu.RLock()
 	ps := plugins
@@ -261,10 +270,10 @@ func WriteProm(w http.ResponseWriter) {
 
 // Handler writes Prometheus metrics to w enforcing optional basic auth.
 func Handler(w http.ResponseWriter, r *http.Request, user, pass string) {
-	if user != "" && pass != "" {
+	if user != "" || pass != "" {
 		u, p, ok := r.BasicAuth()
-		if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(user)) != 1 ||
-			subtle.ConstantTimeCompare([]byte(p), []byte(pass)) != 1 {
+		matched := credentialMatch(user, u) & credentialMatch(pass, p)
+		if user == "" || pass == "" || !ok || len(r.Header.Values("Authorization")) != 1 || matched != 1 {
 			w.Header().Set("WWW-Authenticate", `Basic realm="metrics"`)
 			w.Header().Set("X-AT-Upstream-Error", "false")
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -273,4 +282,9 @@ func Handler(w http.ResponseWriter, r *http.Request, user, pass string) {
 		}
 	}
 	WriteProm(w)
+}
+
+func credentialMatch(expected, received string) int {
+	a, b := sha256.Sum256([]byte(expected)), sha256.Sum256([]byte(received))
+	return subtle.ConstantTimeCompare(a[:], b[:])
 }

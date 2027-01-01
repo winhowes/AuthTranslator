@@ -71,8 +71,9 @@ AuthTranslator exposes several command‑line options:
 | `-watch` | automatically reload when config, allowlist, or denylist files change |
 | `-enable-metrics` | expose the `/_at_internal/metrics` endpoint (default `true`) |
 | `-enable-http3` | serve HTTP/3 in addition to HTTP/1 and HTTP/2 (requires `-tls-cert` and `-tls-key`) |
-| `-metrics-user` | username required to access `/_at_internal/metrics` (must be used with `-metrics-pass`) |
-| `-metrics-pass` | password required to access `/_at_internal/metrics` (must be used with `-metrics-user`) |
+| `-metrics-user` | username required to access `/_at_internal/metrics` (requires one password source) |
+| `-metrics-pass-ref` | secret reference loaded once at startup, e.g. `file:/run/secrets/metrics` or `env:SCRAPE_PASSWORD`. Requires `-metrics-user`. |
+| `-metrics-pass` | direct password for `-metrics-user`. Mutually exclusive with `-metrics-pass-ref`. Visible in process arguments. |
 
 ---
 

@@ -333,3 +333,85 @@ func TestWritePromDoesNotBlockRecordDurationForOtherIntegrations(t *testing.T) {
 		t.Fatal("WriteProm did not finish after unblocking writer")
 	}
 }
+
+func TestMetricsCredentialsMustBeUnambiguous(t *testing.T) {
+	for _, tc := range []struct {
+		user, password string
+		duplicate      bool
+	}{
+		{"admin", "", false}, {"", "pass", false},
+		{"admin", "pass", true},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/_at_internal/metrics", nil)
+		r.SetBasicAuth(tc.user, tc.password)
+		if tc.duplicate {
+			r.Header.Add("Authorization", r.Header.Get("Authorization"))
+		}
+		rec := httptest.NewRecorder()
+		Handler(rec, r, tc.user, tc.password)
+		if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "# TYPE") {
+			t.Errorf("accepted partial or duplicate credentials: %d", rec.Code)
+		}
+	}
+}
+
+type slowSampleWriter struct {
+	*blockingResponseWriter
+	prefix string
+}
+
+func (w slowSampleWriter) Write(p []byte) (int, error) {
+	if strings.HasPrefix(string(p), w.prefix) {
+		return w.blockingResponseWriter.Write(p)
+	}
+	return len(p), nil
+}
+
+func TestNewCountersDuringSlowScrape(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record func(string)
+	}{
+		{"requests", IncRequest},
+		{"rate_limit_events", IncRateLimit},
+		{"auth_failures", IncAuthFailure},
+		{"internal_responses", func(s string) { IncInternalResponse(s, http.StatusForbidden, "policy") }},
+		{"upstream_responses", func(s string) { RecordStatus(s, http.StatusOK) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			Reset()
+			tc.record("one")
+			release, started, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			w := slowSampleWriter{&blockingResponseWriter{header: make(http.Header), blockCh: release, started: started}, "authtranslator_" + tc.name + "_total{"}
+			go func() { WriteProm(w); close(done) }()
+			defer func() {
+				close(release)
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Error("scrape did not finish")
+				}
+			}()
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("sample not written")
+			}
+			recorded := make(chan struct{})
+			go func() { tc.record("two"); close(recorded) }()
+			select {
+			case <-recorded:
+			case <-time.After(2 * time.Second):
+				t.Error("blocked while adding a new integration")
+			}
+		})
+	}
+}
+
+func BenchmarkResponseCounters(b *testing.B) {
+	Reset()
+	for b.Loop() {
+		IncInternalResponse("example", http.StatusForbidden, "policy")
+		RecordStatus("example", http.StatusNoContent)
+	}
+}

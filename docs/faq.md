@@ -89,9 +89,9 @@ Remember limits are **per callerÂ ID** *and* **per integration**. If your loadâ€
 * Prometheus metrics: `/_at_internal/metrics`
 
 The health endpoint is always enabled. Metrics are exposed by default but you can
-disable them with `-enable-metrics=false` and require HTTP Basic credentials via
-**both** `-metrics-user` **and** `-metrics-pass`. If only one flag is set,
-the proxy refuses to start. For a deeper dive into the available
+disable them with `-enable-metrics=false`. For HTTP Basic authentication, use
+`-metrics-user` with one of `-metrics-pass-ref` or `-metrics-pass`.
+The proxy refuses to start with incomplete credentials. For a deeper dive into the available
 metrics and log format see [Observability](observability.md).
 
 ---

@@ -10,6 +10,7 @@ import (
 )
 
 func TestRequestCounter(t *testing.T) {
+	metrics.Reset()
 	rc := &requestCounter{}
 	req, _ := http.NewRequest(http.MethodGet, "/", nil)
 	rc.OnRequest("foo", req)
