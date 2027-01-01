@@ -779,7 +779,7 @@ func TestAllowRedisTokenBucketErrorClosesConnection(t *testing.T) {
 }
 
 func TestAllowRedisTokenBucket(t *testing.T) {
-	rl := NewRateLimiter(2, time.Second, "token_bucket")
+	rl := testRedisLimiter(t, 2, time.Second, "token_bucket", "127.0.0.1:1", "", time.Second)
 	t.Cleanup(rl.Stop)
 	srv, cli := net.Pipe()
 	done := make(chan struct{})
@@ -803,7 +803,7 @@ func TestAllowRedisTokenBucket(t *testing.T) {
 }
 
 func TestAllowRedisTokenBucketReject(t *testing.T) {
-	rl := NewRateLimiter(1, time.Hour, "token_bucket")
+	rl := testRedisLimiter(t, 1, time.Hour, "token_bucket", "127.0.0.1:1", "", time.Second)
 	t.Cleanup(rl.Stop)
 	srv, cli := net.Pipe()
 	done := make(chan struct{})
@@ -838,7 +838,7 @@ func TestAllowRedisTokenBucketTTLEdges(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rl := NewRateLimiter(1, tc.window, "token_bucket")
+			rl := testRedisLimiter(t, 1, tc.window, "token_bucket", "127.0.0.1:1", "", time.Second)
 			t.Cleanup(rl.Stop)
 			srv, cli := net.Pipe()
 			defer cli.Close()
@@ -918,7 +918,7 @@ func TestAllowRedisLeakyBucketPoolFullClosesConnection(t *testing.T) {
 	}
 }
 func TestAllowRedisLeakyBucketReject(t *testing.T) {
-	rl := NewRateLimiter(1, time.Hour, "leaky_bucket")
+	rl := testRedisLimiter(t, 1, time.Hour, "leaky_bucket", "127.0.0.1:1", "", time.Second)
 	t.Cleanup(rl.Stop)
 	srv, cli := net.Pipe()
 	done := make(chan struct{})
@@ -942,7 +942,7 @@ func TestAllowRedisLeakyBucketReject(t *testing.T) {
 }
 
 func TestAllowRedisLeakyBucketAllow(t *testing.T) {
-	rl := NewRateLimiter(1, time.Hour, "leaky_bucket")
+	rl := testRedisLimiter(t, 1, time.Hour, "leaky_bucket", "127.0.0.1:1", "", time.Second)
 	t.Cleanup(rl.Stop)
 	srv, cli := net.Pipe()
 	done := make(chan struct{})
@@ -1005,7 +1005,7 @@ func TestAllowRedisLeakyBucketTTLEdges(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rl := NewRateLimiter(1, tc.window, "leaky_bucket")
+			rl := testRedisLimiter(t, 1, tc.window, "leaky_bucket", "127.0.0.1:1", "", time.Second)
 			t.Cleanup(rl.Stop)
 			srv, cli := net.Pipe()
 			defer cli.Close()

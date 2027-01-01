@@ -45,7 +45,9 @@ The proxy checks settings at startup and opens connections on demand. Restart to
 
 ### Permissions and keys
 
-Grant access to `authtranslator:v1:*` and `EVAL`. Fixed windows need `INCR`, `PTTL` and `PEXPIRE`. A separate `RetryAfter` lookup also needs `GET`. Buckets need `GET`, `SET` with `PX` and [`TIME`](https://redis.io/docs/latest/commands/time/) on a server with [script effects replication](https://redis.io/docs/latest/develop/programmability/eval-intro/). A nonzero database requires `SELECT`.
+Grant access to `authtranslator:v1:*` and `EVAL`. Allow `EVALSHA` to reduce traffic. AuthTranslator handles cache misses and works with `EVAL` alone.
+
+Fixed windows need `INCR`, `PTTL` and `PEXPIRE`. A separate `RetryAfter` lookup also needs `GET`. Buckets need `GET`, `SET` with `PX` and [`TIME`](https://redis.io/docs/latest/commands/time/) on a server with [script effects replication](https://redis.io/docs/latest/develop/programmability/eval-intro/). A nonzero database requires `SELECT`.
 
 Keys include strategy, capacity, window and a digest of the integration or integration/caller pair. Use separate databases for independent installations. Different settings or older unprefixed keys create separate budgets. Restoring settings can resume an unexpired window.
 

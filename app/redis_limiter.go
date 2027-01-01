@@ -11,6 +11,22 @@ import (
 	"time"
 )
 
+// Limit and window are immutable for the lifetime of a limiter. Format
+// them once, including the separate precision required for expiration.
+type redisLimitArgs struct {
+	prefix, limit, windowNS, ttlMS string
+}
+
+func newRedisLimitArgs(strategy string, limit int, window time.Duration) *redisLimitArgs {
+	n, ns := strconv.Itoa(limit), strconv.FormatInt(int64(window), 10)
+	return &redisLimitArgs{
+		prefix:   "authtranslator:v1:" + strategy + ":" + n + ":" + ns + ":",
+		limit:    n,
+		windowNS: ns,
+		ttlMS:    redisWindowMillis(window),
+	}
+}
+
 // Redis stores expiration in whole milliseconds. Round positive windows up
 // so a fractional window cannot expire early, even at the duration limit.
 func redisWindowMillis(d time.Duration) string {
@@ -26,7 +42,7 @@ func (rl *RateLimiter) redisKey(key string) string {
 	digest := sha256.Sum256([]byte(key))
 	var encoded [2 * sha256.Size]byte
 	hex.Encode(encoded[:], digest[:])
-	return rl.redisPrefix + string(encoded[:])
+	return rl.redisArgs.prefix + string(encoded[:])
 }
 
 // Apply a fresh deadline on every checkout, including pooled connections.
@@ -156,13 +172,11 @@ if take then
 end
 return 1`
 
-func redisDecision(conn net.Conn, args ...string) (bool, time.Duration, error) {
-	reply, err := redisCmdString(conn, args...)
+func redisDecision(code int64, err error) (bool, time.Duration, error) {
 	if err != nil {
 		return false, 0, err
 	}
-	code, err := strconv.ParseInt(reply, 10, 64)
-	if err != nil || code == 0 || code > 1 || code < -(math.MaxInt64/int64(time.Millisecond)+1) {
+	if code == 0 || code > 1 || code < -(math.MaxInt64/int64(time.Millisecond)+1) {
 		return false, 0, errors.New("invalid Redis rate decision")
 	}
 	if code == 1 {
@@ -188,14 +202,15 @@ func (rl *RateLimiter) allowRedis(key string) (bool, time.Duration, error) {
 	if rl.strategy == "token_bucket" || rl.strategy == "leaky_bucket" {
 		allowed, wait, err = rl.checkRedisBucket(conn, key, "take")
 	} else {
-		allowed, wait, err = redisDecision(conn, "EVAL", redisFixedWindow, "1", key, redisWindowMillis(rl.window), strconv.Itoa(rl.limit))
+		allowed, wait, err = redisDecision(rl.redis.fixedWindow.run(conn, key, rl.redisArgs.ttlMS, rl.redisArgs.limit))
 	}
 	rl.releaseRedis(conn, err)
 	return allowed, wait, err
 }
 
 func (rl *RateLimiter) checkRedisBucket(conn net.Conn, key, action string) (bool, time.Duration, error) {
-	return redisDecision(conn, "EVAL", redisBucket, "1", key, strconv.Itoa(rl.limit), strconv.FormatInt(int64(rl.window), 10), rl.strategy, redisWindowMillis(rl.window), action)
+	a := rl.redisArgs
+	return redisDecision(rl.redis.bucket.run(conn, key, a.limit, a.windowNS, rl.strategy, a.ttlMS, action))
 }
 
 func (rl *RateLimiter) retryAfterRedis(key string) (time.Duration, error) {
@@ -208,7 +223,7 @@ func (rl *RateLimiter) retryAfterRedis(key string) (time.Duration, error) {
 		rl.releaseRedis(conn, err)
 		return wait, err
 	}
-	ttlMS, err := redisCmdInt(conn, "EVAL", redisFixedWait, "1", key, strconv.Itoa(rl.limit), redisWindowMillis(rl.window))
+	ttlMS, err := rl.redis.fixedWait.run(conn, key, rl.redisArgs.limit, rl.redisArgs.ttlMS)
 	rl.releaseRedis(conn, err)
 	return redisDelay(ttlMS), err
 }

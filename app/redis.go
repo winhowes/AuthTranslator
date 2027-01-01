@@ -21,6 +21,7 @@ type redisSettings struct {
 	addr, username, password, database string
 	tls                                *tls.Config
 	timeout                            time.Duration
+	fixedWindow, fixedWait, bucket     *redisScript
 }
 
 var redisServer *redisSettings
@@ -45,7 +46,12 @@ func configureRedis(addr, ref, caFile string, timeout time.Duration) (*redisSett
 		}
 		return nil, nil
 	}
-	cfg := &redisSettings{timeout: timeout}
+	cfg := &redisSettings{
+		timeout:     timeout,
+		fixedWindow: newRedisScript(redisFixedWindow),
+		fixedWait:   newRedisScript(redisFixedWait),
+		bucket:      newRedisScript(redisBucket),
+	}
 	// Never print an address, secret reference, CA path or URL parser error.
 	invalid := errors.New("invalid Redis address")
 	if strings.ContainsAny(addr, " \t\r\n?#\\") {

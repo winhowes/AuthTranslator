@@ -571,11 +571,11 @@ func (*decisionWire) Close() error                  { return nil }
 
 func TestRedisDecisionBounds(t *testing.T) {
 	for _, reply := range []string{":0\r\n", ":2\r\n", ":-9223372036856\r\n", ":-9223372036854775808\r\n", "+bad\r\n", "$-1\r\n"} {
-		if ok, d, err := redisDecision(&decisionWire{reply: reply}, "EVAL"); err == nil || ok || d != 0 {
+		if ok, d, err := redisDecision(redisCmdInt(&decisionWire{reply: reply}, "EVAL")); err == nil || ok || d != 0 {
 			t.Errorf("accepted invalid decision %q", reply)
 		}
 	}
-	ok, d, err := redisDecision(&decisionWire{reply: ":-9223372036855\r\n"}, "EVAL")
+	ok, d, err := redisDecision(redisCmdInt(&decisionWire{reply: ":-9223372036855\r\n"}, "EVAL"))
 	if err != nil || ok || d != time.Duration(1<<63-1) {
 		t.Fatalf("maximum duration overflowed: %v %v %v", ok, d, err)
 	}
@@ -606,5 +606,123 @@ func TestRedisScriptReplyIsolation(t *testing.T) {
 		if value, err := redisCmdInt(wire, "EVAL", redisFixedWindow); err != nil || value != int64(i) || wire.commands != 1 {
 			t.Fatalf("stale reply %d, %v", value, err)
 		}
+	}
+}
+
+type scriptWire struct {
+	net.Conn
+	requests bytes.Buffer
+	replies  []string
+}
+
+func (c *scriptWire) Write(p []byte) (int, error) { return c.requests.Write(p) }
+func (c *scriptWire) Read(p []byte) (int, error) {
+	if len(c.replies) == 0 {
+		return 0, io.EOF
+	}
+	reply := c.replies[0]
+	c.replies = c.replies[1:]
+	return copy(p, reply), nil
+}
+
+func TestRedisScriptCache(t *testing.T) {
+	const source = "return 1"
+	const id = "e0e1f9fabfc9d4800c877a703b823ac0578ff8db"
+	for _, tc := range []struct {
+		name, second string
+		commands     []string
+	}{
+		{"hit", ":-25", []string{"EVAL", "EVALSHA", "EVALSHA"}},
+		{"flush", "-NOSCRIPT No matching script. Please use EVAL.", []string{"EVAL", "EVALSHA", "EVAL", "EVALSHA"}},
+		{"forbidden", "-NOPERM User proxy has no permissions to run the 'evalsha' command", []string{"EVAL", "EVALSHA", "EVAL", "EVAL"}},
+		{"unsupported", "-ERR unknown command 'EVALSHA', with args beginning with: private", []string{"EVAL", "EVALSHA", "EVAL", "EVAL"}},
+		{"no digest", ":-25", []string{"EVAL", "EVAL", "EVAL"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newRedisScript(source)
+			if tc.name == "no digest" {
+				s.id = ""
+			}
+			c := &scriptWire{replies: []string{":1\r\n", tc.second + "\r\n"}}
+			if strings.HasPrefix(tc.second, "-") {
+				c.replies = append(c.replies, ":-25\r\n")
+			}
+			c.replies = append(c.replies, ":1\r\n")
+			for _, want := range []int64{1, -25, 1} {
+				if got, err := s.run(c, "key", "arg"); err != nil || got != want {
+					t.Fatalf("got %v, %v, want %d", got, err, want)
+				}
+			}
+			br := bufio.NewReader(&c.requests)
+			for _, want := range tc.commands {
+				cmd, args := parseRedisCommand(t, br)
+				script := source
+				if want == "EVALSHA" {
+					script = id
+				}
+				if cmd != want || !slices.Equal(args, []string{script, "1", "key", "arg"}) {
+					t.Fatalf("got %s %q, want %s with script %q and original arguments", cmd, args, want, script)
+				}
+			}
+			if _, err := br.ReadByte(); err != io.EOF {
+				t.Error("unexpected extra command")
+			}
+		})
+	}
+}
+
+func TestRedisScriptDoesNotReplayAmbiguousFailures(t *testing.T) {
+	for _, reply := range []string{"", "-ERR private\r\n", "-ERR user_script: unknown command 'evalsha'\r\n", "-NOSCRIPTING\r\n", "-NOPERM key private\r\n", ":private\r\n", "-NOSCRIPT"} {
+		s := newRedisScript(redisFixedWindow)
+		c := &scriptWire{replies: []string{":1\r\n", reply}}
+		if _, err := s.run(c, "key"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.run(c, "key"); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatalf("%q: unhandled or unredacted failure %v", reply, err)
+		}
+		br := bufio.NewReader(&c.requests)
+		for _, want := range []string{"EVAL", "EVALSHA"} {
+			if cmd, _ := parseRedisCommand(t, br); cmd != want {
+				t.Fatalf("got %s, want %s", cmd, want)
+			}
+		}
+		if _, err := br.ReadByte(); err != io.EOF {
+			t.Fatalf("%q: replayed decision", reply)
+		}
+	}
+}
+
+type redisDecisionBenchConn struct {
+	decisionWire
+	bytes int64
+}
+
+func (c *redisDecisionBenchConn) Write(p []byte) (int, error) {
+	c.bytes += int64(len(p))
+	return len(p), nil
+}
+
+// Include connection checkout, script selection and framing. Exclude network I/O.
+func BenchmarkRedisDecision(b *testing.B) {
+	for _, strategy := range []string{"fixed_window", "token_bucket"} {
+		b.Run(strategy, func(b *testing.B) {
+			cfg, err := configureRedis("127.0.0.1:6379", "", "", time.Second)
+			if err != nil {
+				b.Fatal(err)
+			}
+			rl := newRateLimiter(100, time.Minute, strategy, cfg)
+			defer rl.Stop()
+			c := &redisDecisionBenchConn{decisionWire: decisionWire{reply: ":1\r\n"}}
+			rl.conns <- c
+			key := rl.redisKey("integration:caller")
+			b.ReportAllocs()
+			for b.Loop() {
+				if ok, _, err := rl.allowRedis(key); !ok || err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(c.bytes)/float64(b.N), "wireB/op")
+		})
 	}
 }
