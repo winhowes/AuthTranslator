@@ -26,8 +26,33 @@ func checkConfiguration(w io.Writer) error {
 	for _, name := range slices.Sorted(maps.Keys(next.routes)) {
 		next.describeRoute(&report, name)
 	}
+	checkServiceFlags(&report)
 	_, err = io.WriteString(w, report.String())
 	return err
+}
+
+// Show which settings will be ignored, without echoing flag values.
+func checkServiceFlags(report *strings.Builder) {
+	for _, source := range configuredSources() {
+		if source.url != "" && source.file != "" && explicitFlag(source.name) {
+			fmt.Fprintf(report, "  warning  -%s-url overrides -%s. Choose one source.\n", source.name, source.name)
+		}
+	}
+	if *watch && len(watchPaths()) == 0 {
+		report.WriteString("  warning  -watch has no local files to monitor. Use SIGHUP to reload URLs.\n")
+	}
+	if *enableHTTP3 && *tlsCert == "" {
+		report.WriteString("  warning  -enable-http3 has no effect without -tls-cert and -tls-key.\n")
+	}
+	if *disableXATInt && *xAtIntHost != "" {
+		report.WriteString("  warning  -disable_x_at_int overrides -x_at_int_host. Routing uses Host only.\n")
+	}
+	if _, ok := parseLevel(*logLevel); !ok {
+		report.WriteString("  warning  Unknown -log-level. Using INFO. Choose DEBUG, INFO, WARN or ERROR.\n")
+	}
+	if _, ok := parseLogFormat(*logFormat); !ok {
+		report.WriteString("  warning  Unknown -log-format. Using text. Choose text or json.\n")
+	}
 }
 
 func chainNames(chain []AuthPluginConfig) string {

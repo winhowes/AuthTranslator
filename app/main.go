@@ -99,18 +99,29 @@ func usage() {
 	flag.PrintDefaults()
 }
 
-func parseLevel(s string) slog.Level {
-	switch strings.ToUpper(s) {
+func parseLevel(s string) (slog.Level, bool) {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
 	case "DEBUG":
-		return slog.LevelDebug
+		return slog.LevelDebug, true
 	case "INFO":
-		return slog.LevelInfo
+		return slog.LevelInfo, true
 	case "WARN", "WARNING":
-		return slog.LevelWarn
+		return slog.LevelWarn, true
 	case "ERROR":
-		return slog.LevelError
+		return slog.LevelError, true
 	default:
-		return slog.LevelInfo
+		return slog.LevelInfo, false
+	}
+}
+
+func parseLogFormat(s string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "json":
+		return "json", true
+	case "text":
+		return "text", true
+	default:
+		return "text", false
 	}
 }
 
@@ -1256,11 +1267,13 @@ func main() {
 		return
 	}
 
+	level, _ := parseLevel(*logLevel)
+	opts := &slog.HandlerOptions{Level: level}
 	var handler slog.Handler
-	if strings.ToLower(*logFormat) == "json" {
-		handler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: parseLevel(*logLevel)})
+	if format, _ := parseLogFormat(*logFormat); format == "json" {
+		handler = slog.NewJSONHandler(os.Stdout, opts)
 	} else {
-		handler = slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: parseLevel(*logLevel)})
+		handler = slog.NewTextHandler(os.Stdout, opts)
 	}
 	logger = slog.New(handler)
 	authplugins.SetLogger(logger)
@@ -1298,17 +1311,7 @@ func main() {
 	var cancelWatch context.CancelFunc
 	var watchDone <-chan struct{}
 	if *watch {
-		files := make([]string, 0, 3)
-		if *configURL == "" && !isRemote(*configFile) {
-			files = append(files, *configFile)
-		}
-		if *allowlistURL == "" && *allowlistFile != "" && !isRemote(*allowlistFile) {
-			files = append(files, *allowlistFile)
-		}
-		if *denylistURL == "" && *denylistFile != "" && !isRemote(*denylistFile) {
-			files = append(files, *denylistFile)
-		}
-		if len(files) > 0 {
+		if files := watchPaths(); len(files) > 0 {
 			var watchCtx context.Context
 			watchCtx, cancelWatch = context.WithCancel(context.Background())
 			watchDone, err = watchFiles(watchCtx, files, watchSig)

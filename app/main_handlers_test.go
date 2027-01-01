@@ -66,7 +66,7 @@ func TestParseLevel(t *testing.T) {
 		"bogus":   slog.LevelInfo,
 	}
 	for s, want := range cases {
-		if got := parseLevel(s); got != want {
+		if got, valid := parseLevel(s); got != want || valid != (s != "bogus") {
 			t.Errorf("parseLevel(%q)=%v want %v", s, got, want)
 		}
 	}
