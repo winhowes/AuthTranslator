@@ -29,7 +29,7 @@ func TestIntrospectionValidation(t *testing.T) {
 	}
 	base := map[string]any{"introspection_url": "https://auth.example/introspect", "client_id": "resource", "client_secret": "env:OAUTH_RS"}
 	for _, bad := range []map[string]any{
-		{"unknown": true}, {"introspection_url": "http://untrusted.example/token"},
+		{"unknown": true}, {"websocket_cookie": "sid"}, {"introspection_url": "http://untrusted.example/token"},
 		{"introspection_url": "https://user:pass@auth.example"}, {"introspection_url": "https://auth.example/#fragment"},
 		{"header": "bad header"}, {"client_auth": "none"}, {"client_auth": "body", "client_secret": ""},
 		{"client_id": ""}, {"required_scopes": []string{"read all"}},
@@ -131,6 +131,29 @@ func TestIntrospectionCallerAndRevocation(t *testing.T) {
 	in.StripAuth(r, cfg)
 	if r.Header.Get("Authorization") != "" {
 		t.Error("caller token not removed")
+	}
+	m["websocket_cookie"] = "session"
+	m["websocket_origins"] = []string{"https://app.example"}
+	browser, err := in.ParseParams(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := &http.Request{Method: "GET", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{
+		"Upgrade": {"websocket"}, "Origin": {"https://other.example"}, "Cookie": {"session=opaque+/="},
+	}}
+	if in.Authenticate(t.Context(), open, browser) || calls != 1 {
+		t.Fatal("introspected an untrusted origin")
+	}
+	open.Header.Set("Origin", "https://app.example")
+	if !in.Authenticate(t.Context(), open, browser) {
+		t.Fatal("rejected browser token")
+	}
+	if id, ok := in.Identify(open, browser); !ok || id != "alice" || calls != 2 {
+		t.Fatal("unexpected browser identity or duplicate introspection")
+	}
+	in.StripAuth(open, browser)
+	if token, ok := authplugins.VerifiedToken(open.Context(), "alice"); !ok || token != "opaque+/=" || open.Header.Get("Cookie") != "" {
+		t.Fatal("incorrect delegation after cookie removal")
 	}
 	m["caller_claim"] = "client_id"
 	clientCfg, err := in.ParseParams(m)

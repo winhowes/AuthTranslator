@@ -7,6 +7,7 @@ Choose how callers prove their identity with `incoming_auth` and how the proxy a
 | Swap a caller token for an API key | [Token and Basic auth](#inbound-token) |
 | Verify a signed token or sign one per request | [Inbound JWT](#inbound-jwt) · [Outbound JWT](#outbound-jwt) · [WebSocket example](../examples/signed-websocket.yaml) |
 | Verify, refresh or exchange OAuth tokens | [Introspection](oauth2.md#verify-incoming-access-tokens) · [Grants](oauth2.md#obtain-an-upstream-token) · [Delegation](oauth2.md#delegate-a-verified-caller) |
+| Authenticate a browser WebSocket | [Session cookies and trusted origins](config-yaml.md#browser-sessions) |
 | Authenticate a workload | [mTLS](#inbound-mtls) · [Envoy](#inbound-envoy_xfcc) · [Cloud identity](#cloud-identity) |
 | Verify a webhook or adapt a legacy API | [Signatures](#webhook-signatures) · [URL credentials](#url_path) · [Substitutions](#outbound-find_replace) |
 

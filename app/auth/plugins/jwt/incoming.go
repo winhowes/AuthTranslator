@@ -12,6 +12,7 @@ import (
 )
 
 type inParams struct {
+	authplugins.WebSocketSource
 	Secrets                   []string `json:"secrets"`
 	Algorithm                 string   `json:"algorithm"`
 	Audience                  string   `json:"audience"`
@@ -30,7 +31,7 @@ type JWTAuth struct{}
 
 func (p *inParams) IncomingFields() authplugins.IncomingFields {
 	return authplugins.IncomingFields{
-		Headers: []string{p.Header}, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true,
+		Headers: []string{p.Header}, Cookie: p.WebSocketCookie, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true,
 		RequiresClientCertificate: p.RequireCertificateBinding,
 	}
 }
@@ -38,7 +39,7 @@ func (p *inParams) IncomingFields() authplugins.IncomingFields {
 func (j *JWTAuth) Name() string             { return "jwt" }
 func (j *JWTAuth) RequiredParams() []string { return []string{"secrets", "algorithm"} }
 func (j *JWTAuth) OptionalParams() []string {
-	return []string{"audience", "issuer", "header", "prefix", "require_certificate_binding", "require_exp", "leeway"}
+	return []string{"audience", "issuer", "header", "prefix", "websocket_cookie", "websocket_origins", "require_certificate_binding", "require_exp", "leeway"}
 }
 
 func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
@@ -50,6 +51,9 @@ func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 		return nil, errors.New("missing secrets")
 	}
 	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
+		return nil, err
+	}
+	if err := p.PrepareWebSocket(m, p.Header); err != nil {
 		return nil, err
 	}
 	if methods[p.Algorithm] == nil {
@@ -82,7 +86,7 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 	if !ok || cfg == nil || cfg.verifier == nil {
 		return false
 	}
-	raw, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
+	raw, ok := cfg.Credential(r, cfg.Header, cfg.Prefix)
 	if !ok {
 		return false
 	}
@@ -128,7 +132,7 @@ func (j *JWTAuth) Identify(r *http.Request, p any) (string, bool) {
 	if !ok || cfg == nil {
 		return "", false
 	}
-	raw, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
+	raw, ok := cfg.Credential(r, cfg.Header, cfg.Prefix)
 	if !ok {
 		return "", false
 	}

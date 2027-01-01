@@ -71,7 +71,7 @@ integrations:
         params: {secrets: [env:EVENTS_SERVICE]}
 ```
 
-Connect over HTTP/1.1 with `Host: events` or `X-AT-Int: events`. The example uses a client capable of setting `X-Client`. Browser WebSocket APIs cannot set arbitrary headers. Use host-based routing and a credential the browser can send, and restrict `Origin` in a GET rule.
+Connect over HTTP/1.1 with `Host: events` or `X-AT-Int: events`. Send the caller token in `X-Client`. For browsers, see [session cookies](#browser-sessions).
 
 - The opening GET runs authentication, rate limits, both policies and outgoing auth. Set [`protocol: websocket`](allowlist-yaml.md#match-a-request) on a GET rule to match only upgrades. HTTP/2 and HTTP/3 extended CONNECT are unsupported.
 - The proxy checks the [handshake](https://www.rfc-editor.org/rfc/rfc6455#section-4), including the challenge, any origin and offered subprotocols. A server can select one offered subprotocol or omit it.
@@ -81,3 +81,22 @@ Connect over HTTP/1.1 with `Host: events` or `X-AT-Int: events`. The example use
 If the runtime disables the SHA-1 challenge [required by WebSockets](https://www.rfc-editor.org/rfc/rfc6455#section-4.2.2), upgrades return 501 before upstream authentication. Ordinary HTTP remains available on mixed routes.
 
 If the upgrade fails, open a new connection to retry. After a successful 101, frames flow in both directions without inspection or reauthentication. Reconnect to apply changed policies. See a [signed WebSocket example](../examples/signed-websocket.yaml).
+
+### Browser sessions
+
+[Browser WebSockets](https://websockets.spec.whatwg.org/#the-websocket-interface) send cookies but cannot set custom headers. Use the public hostname as the route name. This example verifies a JWT from `__Host-events` and sends a service token upstream.
+
+```sh
+go run ./cmd/integrations token -name events.example.org -destination wss://backend.example.org \
+  -caller-jwt-key file:/keys/issuer.pem -caller-algorithm RS256 \
+  -caller-issuer https://identity.example.org -caller-audience events \
+  -websocket-cookie __Host-events -websocket-origin https://app.example.org \
+  -token env:EVENTS_SERVICE
+```
+
+Your app sets the cookie on `events.example.org` with `Secure; HttpOnly; Path=/` and a suitable `SameSite` policy. The trusted page opens `new WebSocket("wss://events.example.org/live")`. Use a dedicated host and restrict paths with [WebSocket rules](allowlist-yaml.md#match-a-request).
+
+In YAML, set `websocket_cookie` and `websocket_origins` (a list of exact page origins) in incoming `jwt`, `oauth2`, `google_oidc` or `token` parameters. Repeat `-websocket-origin` for multiple sites.
+
+- The cookie works only on upgrades from a [trusted origin](https://www.rfc-editor.org/rfc/rfc6455#section-10.2). Missing or duplicate credentials fail. The usual credential header takes precedence, even if invalid.
+- The named cookie is removed before forwarding, including on HTTP requests. Other cookies and upstream `Set-Cookie` headers pass through. Use a trusted upstream.

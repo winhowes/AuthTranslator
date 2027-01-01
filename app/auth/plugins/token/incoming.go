@@ -15,16 +15,21 @@ import (
 type TokenAuth struct{}
 
 func (p *params) IncomingFields() authplugins.IncomingFields {
-	return authplugins.IncomingFields{Headers: []string{p.Header}, CredentialPrefix: p.Prefix}
+	return authplugins.IncomingFields{Headers: []string{p.Header}, Cookie: p.WebSocketCookie, CredentialPrefix: p.Prefix}
 }
 
 func (t *TokenAuth) Name() string             { return "token" }
 func (t *TokenAuth) RequiredParams() []string { return []string{"secrets"} }
-func (t *TokenAuth) OptionalParams() []string { return []string{"header", "prefix", "caller_id"} }
+func (t *TokenAuth) OptionalParams() []string {
+	return []string{"header", "prefix", "websocket_cookie", "websocket_origins", "caller_id"}
+}
 
 func (t *TokenAuth) ParseParams(m map[string]any) (any, error) {
 	p, err := parseParams(m)
 	if err != nil {
+		return nil, err
+	}
+	if err := p.PrepareWebSocket(m, p.Header); err != nil {
 		return nil, err
 	}
 	if authplugins.HasParam(m, "caller_id") && !authplugins.ValidCallerID(p.CallerID) {
@@ -40,7 +45,11 @@ func (t *TokenAuth) Authenticate(ctx context.Context, r *http.Request, p interfa
 	if !ok || cfg == nil {
 		return false
 	}
-	tokenValue, ok := authplugins.ParseHeaderCredential(r.Header[cfg.Header], cfg.Prefix)
+	values := r.Header[cfg.Header]
+	tokenValue, ok := authplugins.ParseHeaderCredential(values, cfg.Prefix)
+	if cfg.WebSocketCookie != "" && len(values) == 0 {
+		tokenValue, ok = cfg.CookieToken(r)
+	}
 	if !ok || strings.TrimSpace(tokenValue) == "" {
 		return false
 	}

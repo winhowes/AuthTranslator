@@ -15,7 +15,7 @@ import (
 // proxyHandler handles incoming requests and proxies them according to the integration.
 func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, webSocket: wantsWebSocket(r)}
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, webSocket: authplugins.WantsWebSocket(r)}
 	w = rec
 	integrationName := "unknown"
 	preProxyRecorded := false

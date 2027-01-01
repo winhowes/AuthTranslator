@@ -96,6 +96,8 @@ func AuthenticateRequest(p IncomingAuthPlugin, r *http.Request, cfg any) (string
 // OAuth exchange. The verified subject must still match the request caller.
 type IncomingFields struct {
 	Headers []string
+	// Cookie is a single session cookie removed independently of Headers.
+	Cookie string
 	// CredentialPrefix identifies an HTTP credential scheme for a single
 	// input field. Leave it empty for raw keys and signature formats.
 	CredentialPrefix      string
@@ -106,6 +108,9 @@ type IncomingFields struct {
 
 // Strip removes the same fields reported by the configuration checker.
 func (f IncomingFields) Strip(r *http.Request) {
+	if f.Cookie != "" {
+		stripCookie(r.Header, f.Cookie)
+	}
 	for _, header := range f.Headers {
 		r.Header.Del(header)
 	}

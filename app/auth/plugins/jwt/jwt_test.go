@@ -163,6 +163,9 @@ func TestJWTIdentifyNoSub(t *testing.T) {
 }
 
 func TestJWTParseParamsDefaultsAndError(t *testing.T) {
+	if _, err := (&JWTAuth{}).ParseParams(map[string]any{"secrets": []string{"env:KEY"}, "algorithm": "HS256", "websocket_cookie": "sid"}); err == nil {
+		t.Fatal("accepted missing origins")
+	}
 	p := JWTAuth{}
 	cfg, err := p.ParseParams(map[string]interface{}{"algorithm": "HS256", "secrets": []string{"env:X"}})
 	if err != nil {

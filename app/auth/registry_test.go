@@ -477,3 +477,91 @@ func TestIncomingFieldsStrip(t *testing.T) {
 		t.Fatal("stripping did not remove exactly the declared fields")
 	}
 }
+
+func TestWebSocketSource(t *testing.T) {
+	var disabled WebSocketSource
+	if err := disabled.PrepareWebSocket(nil, "Authorization"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := disabled.Credential(&http.Request{Header: http.Header{"Cookie": {"sid=unexpected"}}}, "Authorization", "Bearer "); ok {
+		t.Fatal("cookie enabled by default")
+	}
+	for _, tc := range []struct {
+		name    string
+		origins []string
+		header  string
+	}{
+		{"", []string{"https://app.example"}, "H"},
+		{"x y", []string{"https://app.example"}, "H"},
+		{"sid", nil, "H"},
+		{"sid", []string{"https://app.example"}, "cOOkie"},
+		{"sid", []string{"https://app.example"}, "ORIGIN"},
+	} {
+		src := WebSocketSource{WebSocketCookie: tc.name, WebSocketOrigins: tc.origins}
+		if src.PrepareWebSocket(map[string]any{"WebSocket_Cookie": tc.name}, tc.header) == nil {
+			t.Fatalf("accepted invalid settings %+v", tc)
+		}
+	}
+	for _, raw := range []string{"", "null", "*", "https://*.example", "https://a:b@site", "https://site:0", "https://site/path", "https://site?", "https://site#", "https://site//", "ws://site", "https://%zz", "https://app.example,https://other.example"} {
+		src := WebSocketSource{WebSocketCookie: "sid", WebSocketOrigins: []string{raw}}
+		if src.PrepareWebSocket(map[string]any{"websocket_origins": src.WebSocketOrigins}, "Authorization") == nil {
+			t.Fatalf("accepted invalid origin %q", raw)
+		}
+	}
+	src := WebSocketSource{WebSocketCookie: "sid", WebSocketOrigins: []string{"HTTPS://App.Example:443/", "http://localhost:80", "https://[::1]:8443"}}
+	if err := src.PrepareWebSocket(map[string]any{"websocket_cookie": "sid"}, "Authorization"); err != nil {
+		t.Fatal(err)
+	}
+	newRequest := func() *http.Request {
+		return &http.Request{Method: "GET", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{
+			"Upgrade": {"WebSocket"}, "Origin": {"https://app.example"}, "Cookie": {`theme="dark"; sid="a.b=c"; affinity=one`, "a=1; SID=case-sensitive"},
+		}}
+	}
+	for _, origin := range []string{"https://app.example", "http://localhost", "https://[::1]:8443"} {
+		r := newRequest()
+		r.Header.Set("Origin", origin)
+		if v, ok := src.Credential(r, "Authorization", "Bearer "); !ok || v != "a.b=c" {
+			t.Fatalf("missing cookie for %s", origin)
+		}
+		IncomingFields{Cookie: "sid"}.Strip(r)
+		if got := strings.Join(r.Header.Values("Cookie"), "|"); got != `theme="dark"; affinity=one|a=1; SID=case-sensitive` {
+			t.Fatalf("modified unrelated cookies: %s", got)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*http.Request)
+	}{
+		{"ordinary", func(r *http.Request) { r.Header.Del("Upgrade") }},
+		{"post", func(r *http.Request) { r.Method = http.MethodPost }},
+		{"missing origin", func(r *http.Request) { r.Header.Del("Origin") }},
+		{"duplicate origin", func(r *http.Request) { r.Header.Add("Origin", "https://app.example") }},
+		{"different scheme", func(r *http.Request) { r.Header.Set("Origin", "http://app.example") }},
+		{"different port", func(r *http.Request) { r.Header.Set("Origin", "https://app.example:8443") }},
+		{"suffix", func(r *http.Request) { r.Header.Set("Origin", "https://app.example.other") }},
+		{"comma", func(r *http.Request) { r.Header.Set("Origin", "https://app.example,null") }},
+		{"missing cookie", func(r *http.Request) { r.Header.Set("Cookie", "id=1; SID=1") }},
+		{"empty cookie", func(r *http.Request) { r.Header.Set("Cookie", "sid=") }},
+		{"duplicate cookie", func(r *http.Request) { r.Header.Add("Cookie", "sid=other") }},
+		{"bad cookie", func(r *http.Request) { r.Header.Set("Cookie", `sid="unterminated`) }},
+		{"multiple tokens", func(r *http.Request) { r.Header.Set("Cookie", "sid=a,b") }},
+		{"bad credential header", func(r *http.Request) { r.Header.Set("Authorization", "Basic bad") }},
+	} {
+		r := newRequest()
+		tc.edit(r)
+		if _, ok := src.Credential(r, "Authorization", "Bearer "); ok {
+			t.Errorf("accepted %s", tc.name)
+		}
+	}
+	r := newRequest()
+	r.Header.Set("Authorization", "Bearer header")
+	r.Header.Del("Origin")
+	r.Header.Set("Cookie", "sid=ignored")
+	if v, ok := src.Credential(r, "Authorization", "Bearer "); !ok || v != "header" {
+		t.Fatal("missing explicit header")
+	}
+	IncomingFields{Cookie: "sid", Headers: []string{"Authorization"}}.Strip(r)
+	if _, ok := r.Header["Cookie"]; ok || r.Header.Get("Authorization") != "" {
+		t.Fatal("left credentials")
+	}
+}

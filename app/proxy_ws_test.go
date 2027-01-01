@@ -469,6 +469,10 @@ func TestSignedWebSocketExample(t *testing.T) {
 	upstream := startUpgradeServer(t, true, websocket.Handler(func(conn *websocket.Conn) {
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		r := conn.Request()
+		if r.Header.Get("Cookie") != "affinity=blue" {
+			t.Error("wrong upstream cookies")
+			return
+		}
 		auth := r.Header.Values("Authorization")
 		if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") || r.URL.Path != "/v1/alerts" {
 			t.Error("wrong upstream WebSocket request")
@@ -496,6 +500,8 @@ func TestSignedWebSocketExample(t *testing.T) {
 	i.Destination = "wss://" + upstream.Listener.Addr().String() + "/v1"
 	i.TLSCA = upstreamCARef(t, upstream)
 	i.IncomingAuth[0].Params["secrets"] = keyRef("verify.pem", "PUBLIC KEY", publicDER)
+	i.IncomingAuth[0].Params["websocket_cookie"] = "__Host-events"
+	i.IncomingAuth[0].Params["websocket_origins"] = []string{"https://app.example"}
 	i.OutgoingAuth[0].Params["secrets"] = keyRef("sign.pem", "PRIVATE KEY", privateDER)
 	if err := AddIntegration(i); err != nil {
 		t.Fatal(err)
@@ -515,7 +521,16 @@ func TestSignedWebSocketExample(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	var last string
-	for range 2 {
+	for attempt := range 3 {
+		cfg.Header.Set("Cookie", "affinity=blue")
+		if attempt == 1 {
+			cfg.Header.Del("Authorization")
+			cfg.Header.Set("Cookie", "__Host-events="+incoming+"; affinity=blue")
+		}
+		if attempt == 2 {
+			cfg.Header.Set("Authorization", "Bearer "+incoming)
+			cfg.Header.Set("Cookie", "affinity=blue; __Host-events=stale")
+		}
 		conn, err := cfg.DialContext(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -871,5 +886,63 @@ func TestRejectedWebSocketClosesConnection(t *testing.T) {
 				t.Fatalf("ordinary HTTP challenge changed: %d, %v", resp.StatusCode, err)
 			}
 		}
+	}
+}
+
+func TestBrowserCookieHandshake(t *testing.T) {
+	t.Setenv("WS_COOKIE_IN", "client")
+	route := &Integration{Name: "events.example", Destination: "http://service.example", IncomingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{
+		"secrets": []string{"env:WS_COOKIE_IN"}, "caller_id": "user", "websocket_cookie": "sid", "websocket_origins": []string{"https://app.example"},
+	}}}}
+	if err := AddIntegration(route); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(route.Name) })
+	var hits int
+	tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits++
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "lang=en; site=blue" {
+			t.Error("unexpected upstream credentials")
+		}
+		return &http.Response{Request: r, StatusCode: 204, Body: http.NoBody, Header: http.Header{}}, nil
+	})
+	route.proxy.Transport = tr
+	if route.webSocketProxy != nil {
+		route.webSocketProxy.Transport = tr
+	}
+	for _, tc := range []struct {
+		name   string
+		edit   func(*http.Request)
+		status int
+	}{
+		{"cookie", func(*http.Request) {}, 204},
+		{"ordinary HTTP", func(r *http.Request) {
+			r.Header.Del("Upgrade")
+			r.Header.Del("Connection")
+			r.Header.Del("Sec-WebSocket-Key")
+		}, 401},
+		{"HTTP with header", func(r *http.Request) {
+			r.Header = http.Header{"Authorization": {"Bearer client"}, "Cookie": {"lang=en; sid=unused; site=blue"}}
+		}, 204},
+		{"bad header", func(r *http.Request) { r.Header.Set("Authorization", "Bearer bad") }, 401},
+		{"wrong origin", func(r *http.Request) { r.Header.Set("Origin", "https://another.example") }, 401},
+		{"bad cookie", func(r *http.Request) { r.Header.Set("Cookie", "sid=wrong") }, 401},
+		{"ambiguous", func(r *http.Request) { r.Header.Add("Cookie", "sid=other") }, 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := openingRequest()
+			r.Host = route.Name
+			r.Header.Set("Cookie", "lang=en; sid=client; site=blue")
+			r.Header.Set("Origin", "https://app.example")
+			tc.edit(r)
+			w := httptest.NewRecorder()
+			proxyHandler(w, r)
+			if w.Code != tc.status {
+				t.Fatalf("got %d, want %d", w.Code, tc.status)
+			}
+		})
+	}
+	if hits != 2 {
+		t.Fatalf("got %d requests", hits)
 	}
 }

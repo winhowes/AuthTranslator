@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -281,6 +282,24 @@ func TestGoogleOIDCIncomingAuth(t *testing.T) {
 	if p.Authenticate(t.Context(), &http.Request{Header: http.Header{"Authorization": {"Bearer " + bound}}}, cfg) {
 		t.Fatal("accepted a sender-constrained ID token as a bearer credential")
 	}
+	browser, err := p.ParseParams(map[string]any{"audience": "aud1", "websocket_cookie": "login", "websocket_origins": []string{"https://app.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := &http.Request{Method: "GET", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{
+		"Upgrade": {"websocket"}, "Origin": {"https://app.example"}, "Cookie": {"login=" + tok},
+	}}
+	if !p.Authenticate(t.Context(), open, browser) {
+		t.Fatal("rejected browser ID token")
+	}
+	if id, ok := p.Identify(open, browser); !ok || id != "user1" {
+		t.Fatal("missing verified identity")
+	}
+	p.StripAuth(open, browser)
+	if open.Header.Get("Cookie") != "" {
+		t.Fatal("ID token leaked")
+	}
+
 	// Simulate signing key rotation between authentication and identification.
 	keyCache.mu.Lock()
 	keyCache.keys = map[string]*rsa.PublicKey{}
@@ -488,6 +507,9 @@ func TestGoogleOIDCParseParamsCustomAndMissing(t *testing.T) {
 }
 
 func TestGoogleOIDCAuthParseParamsCustomAndMissing(t *testing.T) {
+	if _, err := (&GoogleOIDCAuth{}).ParseParams(map[string]any{"audience": "aud", "websocket_cookie": "sid"}); err == nil {
+		t.Fatal("accepted missing origins")
+	}
 	g := GoogleOIDCAuth{}
 	cfg, err := g.ParseParams(map[string]interface{}{
 		"audience": "a",
@@ -688,7 +710,7 @@ func TestGoogleOIDCParamMethods(t *testing.T) {
 	if got := a.RequiredParams(); len(got) != 1 || got[0] != "audience" {
 		t.Fatalf("unexpected required params %v", got)
 	}
-	if got := a.OptionalParams(); len(got) != 2 || got[0] != "header" || got[1] != "prefix" {
+	if got := a.OptionalParams(); !slices.Equal(got, []string{"header", "prefix", "websocket_cookie", "websocket_origins"}) {
 		t.Fatalf("unexpected optional params %v", got)
 	}
 }

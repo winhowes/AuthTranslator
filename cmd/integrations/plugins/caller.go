@@ -12,6 +12,11 @@ import (
 
 func (f *presetFlags) callerFlags() {
 	f.secret("caller-token", "caller token reference, e.g. env:CALLER_TOKEN (default scheme Bearer)")
+	f.String("websocket-cookie", "", "also accept the caller credential in this browser cookie during a WebSocket upgrade")
+	f.Func("websocket-origin", "trusted page origin for -websocket-cookie, e.g. https://app.example (repeatable)", func(origin string) error {
+		f.webSocketOrigins = append(f.webSocketOrigins, origin)
+		return nil
+	})
 	f.String("caller-id", "", "caller ID shared by holders of -caller-token")
 	f.secret("caller-jwt-key", "JWT verification key reference, e.g. file:/keys/issuer.pem (caller ID from sub)")
 	f.String("caller-algorithm", "", "required with -caller-jwt-key, e.g. RS256")
@@ -33,6 +38,13 @@ func (f *presetFlags) configureCaller(values map[string]string) error {
 		}
 	}
 	params := make(map[string]any)
+	if cookie, set := values["websocket-cookie"]; set || len(f.webSocketOrigins) != 0 {
+		if (!hasJWT && !hasToken) || cookie == "" || len(f.webSocketOrigins) == 0 {
+			return errors.New("use -websocket-cookie and -websocket-origin with -caller-jwt-key or -caller-token")
+		}
+		params["websocket_cookie"] = cookie
+		params["websocket_origins"] = f.webSocketOrigins
+	}
 	for _, name := range []string{"header", "prefix"} {
 		if v, set := values["caller-"+name]; set {
 			params[name] = v
@@ -81,19 +93,19 @@ func (f *presetFlags) configureCaller(values map[string]string) error {
 	return nil
 }
 
-// ValidateDelegation checks the dependencies of the two caller options
-// produced by API presets. Use the same identity and token declarations
-// as the proxy, without loading credentials or contacting a provider.
-func ValidateDelegation(route Integration) error {
+// ValidateCaller checks delegation and browser credentials after merging
+// an update with any retained caller options. Use the same declarations as
+// the proxy, without loading credentials or contacting a provider.
+func ValidateCaller(route Integration) error {
 	var needID, needToken bool
 	for _, out := range route.OutgoingAuth {
 		needID = needID || out.Type == "jwt" && out.Params["subject_from_caller"] == true
 		needToken = needToken || out.Type == "oauth2" && out.Params["subject_token_from_caller"] == true
 	}
-	if !needID && !needToken {
-		return nil
-	}
 	for _, step := range route.IncomingAuth {
+		if !needID && !needToken && !authplugins.HasParam(step.Params, "websocket_cookie") {
+			continue
+		}
 		plugin := authplugins.GetIncoming(step.Type)
 		if plugin == nil {
 			// Custom verifiers may be linked only into the proxy.
@@ -101,7 +113,7 @@ func ValidateDelegation(route Integration) error {
 		}
 		cfg, err := plugin.ParseParams(step.Params)
 		if err != nil {
-			return fmt.Errorf("check the existing %s caller settings before enabling delegation", step.Type)
+			return fmt.Errorf("check the existing %s caller settings before updating authentication", step.Type)
 		}
 		if authplugins.CanIdentify(plugin, cfg) {
 			needID = false

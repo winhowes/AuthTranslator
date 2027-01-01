@@ -117,7 +117,7 @@ func addIntegration(i plugins.Integration) {
 // Updates can inherit an existing verifier. Check the resulting route,
 // without evaluating or changing unrelated entries in the file.
 func saveRoute(list []plugins.Integration, index int) error {
-	if err := plugins.ValidateDelegation(list[index]); err != nil {
+	if err := plugins.ValidateCaller(list[index]); err != nil {
 		return err
 	}
 	return writeConfig(list)
@@ -146,7 +146,7 @@ func preserveCallerOptions(current, replacement []plugins.AuthPluginConfig) {
 			continue
 		}
 		switch strings.ToLower(key) {
-		case "caller_id", "issuer", "audience", "require_exp", "leeway", "require_certificate_binding":
+		case "caller_id", "issuer", "audience", "require_exp", "leeway", "require_certificate_binding", "websocket_cookie", "websocket_origins":
 			params[key] = value
 		case "header", "prefix":
 			if !newHeader {
