@@ -9,9 +9,8 @@ import (
 	"net/http"
 )
 
-// MaxBodySize limits how many bytes GetBody will read. Applications may
-// override this value to enforce a custom limit. A value of zero or negative
-// disables the limit entirely.
+// MaxBodySize bounds the request snapshot. GetBody may read one extra byte
+// to detect a streaming overflow. A nonpositive value disables the limit.
 var MaxBodySize int64 = 10 << 20 // 10MB
 
 // ErrBodyTooLarge is returned when a request body exceeds MaxBodySize.
@@ -19,42 +18,67 @@ var ErrBodyTooLarge = errors.New("body too large")
 
 type bodyKey struct{}
 
-// GetBody returns the request body bytes while caching the result for
-// subsequent calls. It also resets r.Body so callers can read it again.
-type readCloseMulti struct {
+// The original stream remains responsible for Close, even on a read failure.
+type replayBody struct {
 	io.Reader
 	io.Closer
 }
 
-func (rcm readCloseMulti) Close() error {
-	if rcm.Closer != nil {
-		return rcm.Closer.Close()
+type readFailure struct{ err error }
+
+func (f readFailure) Read([]byte) (int, error) { return 0, f.err }
+
+// Size small buffers for a typical single allocation. Never reserve a
+// large buffer based solely on an untrusted Content-Length. The reader
+// enforces the actual size limit regardless of the hint.
+func readBody(reader io.Reader, hint int64) ([]byte, error) {
+	if hint < bytes.MinRead || hint > 32<<10 {
+		return io.ReadAll(reader)
 	}
-	return nil
+	var buf bytes.Buffer
+	buf.Grow(int(hint) + bytes.MinRead)
+	_, err := buf.ReadFrom(reader)
+	return buf.Bytes(), err
 }
 
+// GetBody returns a shared, read-only snapshot of the request body. The
+// proxy replays exactly the inspected bytes and closes the original stream.
 func GetBody(r *http.Request) ([]byte, error) {
 	if b, ok := r.Context().Value(bodyKey{}).([]byte); ok {
 		return b, nil
 	}
 
+	if MaxBodySize > 0 && r.ContentLength > MaxBodySize {
+		return nil, ErrBodyTooLarge
+	}
 	orig := r.Body
-	if orig == nil {
-		orig = http.NoBody
+	if orig == nil || orig == http.NoBody {
+		if r.ContentLength > 0 {
+			return nil, io.ErrUnexpectedEOF
+		}
+		r.Body = http.NoBody
+		return nil, nil
 	}
 	var reader io.Reader = orig
 	if MaxBodySize > 0 && MaxBodySize < math.MaxInt64 {
 		reader = io.LimitReader(orig, MaxBodySize+1)
 	}
 
-	b, err := io.ReadAll(reader)
-	// restore the consumed bytes so callers can read the body even on error
-	r.Body = &readCloseMulti{Reader: io.MultiReader(bytes.NewReader(b), orig), Closer: orig}
-	if err != nil {
-		return nil, err
-	}
-	if MaxBodySize > 0 && int64(len(b)) > MaxBodySize {
+	b, err := readBody(reader, r.ContentLength)
+	replay := &replayBody{Reader: bytes.NewReader(b), Closer: orig}
+	r.Body = replay
+	if err == nil && MaxBodySize > 0 && int64(len(b)) > MaxBodySize {
+		// Only a limit violation leaves a potentially unread tail.
+		replay.Reader = io.MultiReader(replay.Reader, orig)
 		return nil, ErrBodyTooLarge
+	}
+	if err == nil && r.ContentLength > 0 && int64(len(b)) != r.ContentLength {
+		err = errors.New("request body length differs from Content-Length")
+	}
+	if err != nil {
+		// A second consumer must not mistake a partial read for success.
+		replay.Reader = io.MultiReader(replay.Reader, readFailure{err})
+		return nil, err
 	}
 	ctx := context.WithValue(r.Context(), bodyKey{}, b)
 	*r = *r.WithContext(ctx)

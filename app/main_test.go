@@ -2187,6 +2187,12 @@ func TestListenerLimits(t *testing.T) {
 	if srv.ReadHeaderTimeout != 2*time.Second || srv.IdleTimeout != 2*time.Second {
 		t.Error("overrode shorter read timeout")
 	}
+	for _, flag := range []string{"-max_body_size=-1", "-secret-refresh=-1s", "-read-timeout=-1s", "-write-timeout=-1s"} {
+		out, err := runMainCmd(flag, "-version").CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "must be nonnegative") {
+			t.Fatalf("invalid %s: %v %s", flag, err, out)
+		}
+	}
 	for _, flag := range []string{"-read-header-timeout=0", "-idle-timeout=-1s"} {
 		out, err := runMainCmd(flag, "-version").CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "must be positive") {
