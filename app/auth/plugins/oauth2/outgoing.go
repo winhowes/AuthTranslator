@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	jose "github.com/golang-jwt/jwt/v5"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
@@ -31,7 +32,8 @@ type oauth2Params struct {
 	RefreshToken           string            `json:"refresh_token"`
 	Scope                  string            `json:"scope"`
 	Scopes                 []string          `json:"scopes"`
-	Audience               string            `json:"audience"`
+	Audience               jose.ClaimStrings `json:"audience"`
+	Resource               jose.ClaimStrings `json:"resource"`
 	Header                 string            `json:"header"`
 	Prefix                 string            `json:"prefix"`
 	ExtraParams            map[string]string `json:"extra_params"`
@@ -39,6 +41,8 @@ type oauth2Params struct {
 	SubjectToken           string            `json:"subject_token"`
 	SubjectTokenFromCaller bool              `json:"subject_token_from_caller"`
 	SubjectTokenType       string            `json:"subject_token_type"`
+	ActorToken             string            `json:"actor_token"`
+	ActorTokenType         string            `json:"actor_token_type"`
 	RequestedTokenType     string            `json:"requested_token_type"`
 
 	grantSigner *jwt.Signer
@@ -56,7 +60,11 @@ func (p *oauth2Params) OutgoingFields() authplugins.OutgoingFields {
 func (o *OAuth2) Name() string             { return "oauth2" }
 func (o *OAuth2) RequiredParams() []string { return []string{"token_url"} }
 func (o *OAuth2) OptionalParams() []string {
-	return []string{"grant_type", "client_id", "client_secret", "refresh_token", "scope", "scopes", "audience", "client_auth", "client_assertion", "header", "prefix", "extra_params", "assertion", "subject_token", "subject_token_from_caller", "subject_token_type", "requested_token_type"}
+	return []string{
+		"grant_type", "client_id", "client_secret", "refresh_token", "scope", "scopes", "audience", "resource",
+		"client_auth", "client_assertion", "header", "prefix", "extra_params", "assertion",
+		"subject_token", "subject_token_from_caller", "subject_token_type", "actor_token", "actor_token_type", "requested_token_type",
+	}
 }
 
 func (o *OAuth2) ParseParams(m map[string]any) (any, error) {
@@ -101,12 +109,28 @@ func (o *OAuth2) ParseParams(m map[string]any) (any, error) {
 			}
 		}
 	}
+	for _, audience := range p.Audience {
+		if audience == "" {
+			return nil, errors.New("empty audience")
+		}
+	}
+	for _, resource := range p.Resource {
+		// RFC 8707 resource indicators are identifiers, not endpoints to contact.
+		u, err := url.Parse(resource)
+		if err != nil || !u.IsAbs() || strings.ContainsAny(resource, "# \t\r\n") {
+			return nil, errors.New("resource must be an absolute URI without a fragment")
+		}
+	}
 	for k := range p.ExtraParams {
 		key := strings.ToLower(strings.TrimSpace(k))
 		switch key {
 		case "":
 			return nil, errors.New("extra_params cannot contain empty keys")
-		case "grant_type", "client_id", "client_secret", "client_assertion", "client_assertion_type", "refresh_token", "scope", "audience", "assertion", "subject_token", "subject_token_type", "requested_token_type", "actor_token", "code", "code_verifier", "password", "username":
+		case "resource":
+			if len(p.Resource) != 0 {
+				return nil, errors.New("extra_params cannot override resource")
+			}
+		case "grant_type", "client_id", "client_secret", "client_assertion", "client_assertion_type", "refresh_token", "scope", "audience", "assertion", "subject_token", "subject_token_type", "requested_token_type", "actor_token", "actor_token_type", "code", "code_verifier", "password", "username":
 			return nil, fmt.Errorf("extra_params cannot override %q", key)
 		}
 	}
@@ -171,8 +195,16 @@ func (p *oauth2Params) prepareGrant() error {
 		if p.SubjectTokenType == "" {
 			p.SubjectTokenType = accessTokenType
 		}
-		if !validTokenType(p.SubjectTokenType) || p.RequestedTokenType != "" && !validTokenType(p.RequestedTokenType) {
-			return errors.New("token exchange types must be absolute URIs")
+		if p.ActorToken == "" && p.ActorTokenType != "" {
+			return errors.New("actor_token_type requires actor_token")
+		}
+		if p.ActorToken != "" && p.ActorTokenType == "" {
+			p.ActorTokenType = accessTokenType
+		}
+		for _, kind := range []string{p.SubjectTokenType, p.ActorTokenType, p.RequestedTokenType} {
+			if kind != "" && !validTokenType(kind) {
+				return errors.New("token exchange types must be absolute URIs")
+			}
 		}
 		if p.RequestedTokenType == "urn:ietf:params:oauth:token-type:refresh_token" {
 			return errors.New("cannot request a refresh token as a bearer credential")
@@ -186,7 +218,8 @@ func (p *oauth2Params) prepareGrant() error {
 	if p.GrantType != bearerGrant && p.Assertion != nil {
 		return errors.New("assertion requires jwt_bearer grant")
 	}
-	if p.GrantType != exchangeGrant && (p.SubjectToken != "" || p.SubjectTokenFromCaller || p.SubjectTokenType != "" || p.RequestedTokenType != "") {
+	if p.GrantType != exchangeGrant && (p.SubjectToken != "" || p.SubjectTokenFromCaller || p.SubjectTokenType != "" ||
+		p.ActorToken != "" || p.ActorTokenType != "" || p.RequestedTokenType != "") {
 		return errors.New("token exchange fields require token_exchange grant")
 	}
 	return nil
@@ -194,7 +227,7 @@ func (p *oauth2Params) prepareGrant() error {
 
 func (p *oauth2Params) SecretRefs() []string {
 	refs := p.clientParams.SecretRefs()
-	for _, ref := range []string{p.RefreshToken, p.SubjectToken} {
+	for _, ref := range []string{p.RefreshToken, p.SubjectToken, p.ActorToken} {
 		if ref != "" {
 			refs = append(refs, ref)
 		}
@@ -259,8 +292,11 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 	if cfg.Scope != "" {
 		form.Set("scope", cfg.Scope)
 	}
-	if cfg.Audience != "" {
-		form.Set("audience", cfg.Audience)
+	if len(cfg.Audience) != 0 {
+		form["audience"] = cfg.Audience
+	}
+	if len(cfg.Resource) != 0 {
+		form["resource"] = cfg.Resource
 	}
 	for k, v := range cfg.ExtraParams {
 		form.Set(k, v)
@@ -291,6 +327,14 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 		}
 		form.Set("subject_token", token)
 		form.Set("subject_token_type", cfg.SubjectTokenType)
+		if cfg.ActorToken != "" {
+			actor, err := credential(ctx, cfg.ActorToken, "actor_token")
+			if err != nil {
+				return issuedToken{}, err
+			}
+			form.Set("actor_token", actor)
+			form.Set("actor_token_type", cfg.ActorTokenType)
+		}
 		if cfg.RequestedTokenType != "" {
 			form.Set("requested_token_type", cfg.RequestedTokenType)
 		}
