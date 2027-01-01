@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
@@ -67,7 +68,7 @@ func (gcpKMSPlugin) Load(ctx context.Context, id string) (string, error) {
 	var result struct {
 		Plaintext *string `json:"plaintext"`
 	}
-	if json.Unmarshal(data, &result) != nil || result.Plaintext == nil {
+	if jsonv2.Unmarshal(data, &result) != nil || result.Plaintext == nil {
 		return "", fmt.Errorf("invalid KMS response")
 	}
 	plaintext, err := base64.StdEncoding.DecodeString(*result.Plaintext)

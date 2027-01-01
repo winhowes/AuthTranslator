@@ -823,8 +823,14 @@ func TestParseExpiryValues(t *testing.T) {
 	if d := parseExpiry("h." + part); !d.IsZero() {
 		t.Fatalf("unexpected expiry %v", d)
 	}
+	for _, bad := range []string{`{"EXP":123}`, `{"exp":12,"\u0065xp":123}`} {
+		payload := base64.RawURLEncoding.EncodeToString([]byte(bad))
+		if !parseExpiry("h." + payload + ".sig").IsZero() {
+			t.Fatal("accepted an ambiguous expiry")
+		}
+	}
 	expTime := time.Now().Add(time.Hour).Unix()
-	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, expTime)))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d,"EXP":2}`, expTime)))
 	d := parseExpiry("h." + payload + ".sig")
 	if d.Unix() != expTime {
 		t.Fatalf("unexpected expiry %v", d)
@@ -1190,6 +1196,10 @@ func TestGoogleKeyEndpointBoundaries(t *testing.T) {
 			fmt.Fprint(w, strings.ReplaceAll(jwks, "RS256", "PS256"))
 		case "/weak":
 			fmt.Fprint(w, weak)
+		case "/duplicate":
+			fmt.Fprint(w, strings.Replace(jwks, `"kid"`, `"k\u0069d":"unexpected","kid"`, 1))
+		case "/wrong-case":
+			fmt.Fprint(w, strings.Replace(jwks, `"keys"`, `"KEYS"`, 1))
 		case "/valid":
 			fmt.Fprint(w, jwks)
 		default:
@@ -1198,7 +1208,7 @@ func TestGoogleKeyEndpointBoundaries(t *testing.T) {
 	}))
 	defer ts.Close()
 	HTTPClient = ts.Client()
-	for _, path := range []string{"/redirect", "/failure", "/oversized", "/wrong-alg", "/weak"} {
+	for _, path := range []string{"/redirect", "/failure", "/oversized", "/wrong-alg", "/weak", "/duplicate", "/wrong-case"} {
 		CertsURL = ts.URL + path
 		if _, _, err := fetchKeys(t.Context()); err == nil {
 			t.Errorf("accepted %s", path)

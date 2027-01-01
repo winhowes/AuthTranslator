@@ -63,7 +63,7 @@ func TestK8sLoad(t *testing.T) {
 		if r.URL.Path != "/api/v1/namespaces/ns/secrets/sec" {
 			t.Errorf("bad path: %s", r.URL.Path)
 		}
-		json.NewEncoder(w).Encode(map[string]map[string]string{"data": {"foo": "YmFy"}})
+		fmt.Fprint(w, `{"data":{"foo":"YmFy","FOO":"Zm9v","empty":""},"Data":{"foo":"Zm9v"}}`)
 	}))
 	defer ts.Close()
 	restoreClient := setTestClient(ts)
@@ -81,11 +81,14 @@ func TestK8sLoad(t *testing.T) {
 	if got != "bar" {
 		t.Fatalf("expected bar, got %s", got)
 	}
+	if got, err := p.Load(t.Context(), "ns/sec#empty"); err != nil || got != "" {
+		t.Fatalf("expected explicit empty value, got %q, %v", got, err)
+	}
 }
 
 func TestK8sLoadMissingKey(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]map[string]string{"data": {"foo": "YmFy"}})
+		fmt.Fprint(w, `{"data":{"foo":"YmFy","null":null}}`)
 	}))
 	defer ts.Close()
 	restoreClient := setTestClient(ts)
@@ -96,8 +99,10 @@ func TestK8sLoadMissingKey(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
 
 	p := k8sPlugin{}
-	if _, err := p.Load(context.Background(), "ns/sec#missing"); err == nil {
-		t.Fatal("expected error")
+	for _, key := range []string{"missing", "null"} {
+		if _, err := p.Load(t.Context(), "ns/sec#"+key); err == nil {
+			t.Errorf("accepted %s value", key)
+		}
 	}
 }
 

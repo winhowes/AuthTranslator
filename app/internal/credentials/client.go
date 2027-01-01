@@ -2,7 +2,6 @@ package credentials
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -82,6 +83,20 @@ func ValidToken(v string) bool {
 	return v != "" && httpguts.ValidHeaderFieldValue(v) && !strings.ContainsAny(v, " \t,")
 }
 
+// BearerResponse contains the common fields in cloud access token replies.
+// Some endpoints omit token_type. A supplied type must explicitly be Bearer.
+type BearerResponse struct {
+	AccessToken string         `json:"access_token"`
+	TokenType   jsontext.Value `json:"token_type"`
+	Error       jsontext.Value `json:"error"`
+}
+
+func (b BearerResponse) Valid() bool {
+	var kind string
+	return len(b.Error) == 0 && ValidToken(b.AccessToken) &&
+		(len(b.TokenType) == 0 || json.Unmarshal(b.TokenType, &kind) == nil && strings.EqualFold(kind, "Bearer"))
+}
+
 const GoogleMetadataHost = "http://metadata.google.internal"
 
 // GoogleAccessToken requests a service-account token for the default identity.
@@ -97,12 +112,10 @@ func GoogleAccessToken(ctx context.Context, client *http.Client, host string) (s
 		return "", time.Time{}, err
 	}
 	var result struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-		TokenType   string `json:"token_type"`
+		BearerResponse
+		ExpiresIn int64 `json:"expires_in"`
 	}
-	if json.Unmarshal(data, &result) != nil || !ValidToken(result.AccessToken) ||
-		result.TokenType != "" && !strings.EqualFold(result.TokenType, "Bearer") ||
+	if json.Unmarshal(data, &result) != nil || !result.Valid() ||
 		result.ExpiresIn <= 0 || result.ExpiresIn > math.MaxInt64/int64(time.Second) {
 		return "", time.Time{}, errors.New("invalid metadata token response")
 	}

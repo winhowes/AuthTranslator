@@ -2,7 +2,6 @@ package azuremanagedidentity
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"net"
@@ -10,8 +9,11 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 )
@@ -85,83 +87,96 @@ func (*AzureManagedIdentity) Invalidate(r *http.Request, params any) {
 }
 
 func fetchToken(ctx context.Context, resource, clientID string) (string, time.Time, error) {
-	metaURL, headers, err := metadataRequest(resource, clientID)
+	started := time.Now()
+	req, err := metadataRequest(ctx, resource, clientID)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-
-	started := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("invalid metadata endpoint")
-	}
-	u := req.URL
-	linkLocal := u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLinkLocalUnicast()
-	if u.User != nil || u.Fragment != "" || (!linkLocal && !credentials.ValidEndpoint(u)) {
-		return "", time.Time{}, fmt.Errorf("untrusted metadata endpoint")
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-
 	body, _, err := credentials.MetadataRequest(HTTPClient, req)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	var tr struct {
-		AccessToken string          `json:"access_token"`
-		ExpiresIn   json.Number     `json:"expires_in"`
-		ExpiresOn   json.RawMessage `json:"expires_on"`
+		credentials.BearerResponse
+		ExpiresIn jsontext.Value `json:"expires_in"`
+		ExpiresOn jsontext.Value `json:"expires_on"`
 	}
-	if err := json.Unmarshal(body, &tr); err != nil {
+	if json.Unmarshal(body, &tr) != nil || !tr.Valid() {
 		return "", time.Time{}, fmt.Errorf("invalid managed identity response")
 	}
-	if tr.AccessToken == "" {
-		return "", time.Time{}, fmt.Errorf("empty access token")
-	}
-
-	// Managed identity endpoints use either a JSON number, a quoted
-	// timestamp or a formatted date for expires_on.
-	var expiresOn string
-	if len(tr.ExpiresOn) > 0 && json.Unmarshal(tr.ExpiresOn, &expiresOn) != nil {
-		expiresOn = string(tr.ExpiresOn)
-	}
-	exp := parseExpiry(started, expiresOn, tr.ExpiresIn)
+	exp := parseExpiry(started, expiryText(tr.ExpiresOn), expiryText(tr.ExpiresIn))
 	return tr.AccessToken, exp, nil
 }
 
-func metadataRequest(resource, clientID string) (string, map[string]string, error) {
-	q := url.Values{}
+func metadataRequest(ctx context.Context, resource, clientID string) (*http.Request, error) {
+	endpoint := MetadataHost + "/metadata/identity/oauth2/token"
+	version, clientParam := "2018-02-01", "client_id"
+	header, value := "Metadata", "true"
+	if modern := os.Getenv("IDENTITY_ENDPOINT"); modern != "" {
+		endpoint, version = modern, "2019-08-01"
+		header, value = "X-IDENTITY-HEADER", os.Getenv("IDENTITY_HEADER")
+		if value == "" {
+			return nil, fmt.Errorf("missing IDENTITY_HEADER for IDENTITY_ENDPOINT")
+		}
+	} else if legacy := os.Getenv("MSI_ENDPOINT"); legacy != "" {
+		endpoint, version, clientParam = legacy, "2017-09-01", "clientid"
+		header, value = "Secret", os.Getenv("MSI_SECRET")
+		if value == "" {
+			return nil, fmt.Errorf("missing MSI_SECRET for MSI_ENDPOINT")
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("invalid metadata endpoint")
+	}
+	u := req.URL
+	linkLocal := u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLinkLocalUnicast()
+	if u.User != nil || u.Fragment != "" || (!linkLocal && !credentials.ValidEndpoint(u)) {
+		return nil, fmt.Errorf("untrusted metadata endpoint")
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return nil, fmt.Errorf("invalid metadata endpoint query")
+	}
+	// Preserve endpoint routing parameters. A configured identity overrides
+	// the endpoint's mutually exclusive identity selectors.
+	for k := range q {
+		switch strings.ToLower(k) {
+		case "api-version", "resource":
+			delete(q, k)
+		case "client_id", "clientid", "object_id", "principal_id", "mi_res_id", "msi_res_id":
+			if clientID != "" {
+				delete(q, k)
+			}
+		}
+	}
+	q.Set("api-version", version)
 	q.Set("resource", resource)
 	if clientID != "" {
-		q.Set("client_id", clientID)
+		q.Set(clientParam, clientID)
 	}
+	u.RawQuery = q.Encode()
+	req.Header.Set(header, value)
+	return req, nil
+}
 
-	if endpoint := os.Getenv("IDENTITY_ENDPOINT"); endpoint != "" {
-		header := os.Getenv("IDENTITY_HEADER")
-		if header == "" {
-			return "", nil, fmt.Errorf("missing IDENTITY_HEADER for IDENTITY_ENDPOINT")
-		}
-		q.Set("api-version", "2019-08-01")
-		return fmt.Sprintf("%s?%s", endpoint, q.Encode()), map[string]string{"X-IDENTITY-HEADER": header}, nil
+// Managed identity endpoints return both quoted and numeric lifetimes,
+// as well as formatted App Service dates. Preserve exact integer seconds.
+func expiryText(raw jsontext.Value) string {
+	if raw.Kind() == '0' {
+		return string(raw)
 	}
-
-	if endpoint := os.Getenv("MSI_ENDPOINT"); endpoint != "" {
-		secret := os.Getenv("MSI_SECRET")
-		if secret == "" {
-			return "", nil, fmt.Errorf("missing MSI_SECRET for MSI_ENDPOINT")
-		}
-		q.Set("api-version", "2017-09-01")
-		return fmt.Sprintf("%s?%s", endpoint, q.Encode()), map[string]string{"Secret": secret}, nil
+	var value string
+	if len(raw) > 0 && json.Unmarshal(raw, &value) != nil {
+		return string(raw)
 	}
-
-	q.Set("api-version", "2018-02-01")
-	return fmt.Sprintf("%s/metadata/identity/oauth2/token?%s", MetadataHost, q.Encode()), map[string]string{"Metadata": "true"}, nil
+	return value
 }
 
 // Use the earlier bound when the service returns both absolute and
 // relative expiry. Network time already counts against the lifetime.
-func parseExpiry(started time.Time, expiresOn string, expiresIn json.Number) time.Time {
+func parseExpiry(started time.Time, expiresOn, expiresIn string) time.Time {
 	var expiry time.Time
 	if expiresOn != "" {
 		if ts, err := strconv.ParseInt(expiresOn, 10, 64); err == nil && ts > 0 {
@@ -175,7 +190,7 @@ func parseExpiry(started time.Time, expiresOn string, expiresIn json.Number) tim
 		}
 	}
 	if expiresIn != "" {
-		secs, err := expiresIn.Int64()
+		secs, err := strconv.ParseInt(expiresIn, 10, 64)
 		if err != nil || secs <= 0 || secs > math.MaxInt64/int64(time.Second) {
 			return time.Time{}
 		}

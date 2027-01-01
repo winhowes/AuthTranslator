@@ -88,6 +88,11 @@ func TestGoogleAccessToken(t *testing.T) {
 		ok   bool
 	}{
 		{`{"access_token":"opaque","expires_in":5,"token_type":"Bearer"}`, true},
+		{`{"access_token":"opaque","ACCESS_TOKEN":"other","expires_in":5}`, true},
+		{`{"access_token":"secret","access_\u0074oken":"other","expires_in":5}`, false},
+		{`{"access_token":"secret\ud800","expires_in":5}`, false},
+		{`{"access_token":"secret","expires_in":5,"token_type":""}`, false},
+		{`{"access_token":"secret","expires_in":5,"error":{"message":"private"}}`, false},
 		{`{"access_token":"secret","expires_in":0}`, false},
 		{`{"access_token":"secret","expires_in":-3}`, false},
 		{`{"access_token":"secret","expires_in":9223372036854775807}`, false},

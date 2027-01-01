@@ -60,16 +60,16 @@ func TestAzureKMSLoad(t *testing.T) {
 		switch {
 		case r.Method == "POST" && r.URL.Path == "/tenant/oauth2/v2.0/token":
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"access_token":"tok"}`)
+			fmt.Fprint(w, `{"access_token":"tok","ACCESS_TOKEN":"other","token_type":"bearer"}`)
 		case r.Method == "GET" && r.URL.Path == "/secrets/foo":
 			if r.Header.Get("Authorization") != "Bearer tok" {
 				t.Errorf("missing auth header")
 			}
-			if r.URL.Query().Get("api-version") != "7.2" {
+			if r.URL.Query().Get("api-version") != "2026-04-01" {
 				t.Errorf("wrong api version %s", r.URL.RawQuery)
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"value":"secret"}`)
+			fmt.Fprint(w, `{"value":"secret","Value":"other"}`)
 		default:
 			http.NotFound(w, r)
 		}

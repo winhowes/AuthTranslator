@@ -3,7 +3,6 @@ package plugins
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/go-json-experiment/json"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
@@ -56,7 +56,7 @@ func (azureKMSPlugin) Load(ctx context.Context, id string) (string, error) {
 		return "", err
 	}
 
-	req, err := newRequest(http.MethodGet, id+"?api-version=7.2", nil)
+	req, err := newRequest(http.MethodGet, id+"?api-version=2026-04-01", nil)
 	if err != nil {
 		return "", errors.New("invalid Key Vault request")
 	}
@@ -91,10 +91,8 @@ func getAzureToken(ctx context.Context, tenant, client, secret string) (string, 
 	if err != nil {
 		return "", err
 	}
-	var out struct {
-		AccessToken string `json:"access_token"`
-	}
-	if json.Unmarshal(data, &out) != nil || !credentials.ValidToken(out.AccessToken) {
+	var out credentials.BearerResponse
+	if json.Unmarshal(data, &out) != nil || !out.Valid() {
 		return "", errors.New("invalid Azure token response")
 	}
 	return out.AccessToken, nil

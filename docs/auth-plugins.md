@@ -83,6 +83,10 @@ Each configured plugin shares one in-flight refresh among its callers, including
 
 The metadata clients reject redirects, responses over 1 MiB and invalid or expired credentials. Google metadata must return an ID token with a usable expiry. Azure accepts numeric and quoted Unix timestamps and App Service date strings for `expires_on`, or a positive `expires_in` in seconds. Google access tokens require a positive `expires_in`. Azure tokens without an expiry are rejected. If both Azure expiry fields are supplied the earlier bound applies. Azure identity endpoints must use HTTPS, loopback or link-local HTTP.
 
+The Azure plugin checks `IDENTITY_ENDPOINT` with `IDENTITY_HEADER` first, then `MSI_ENDPOINT` with `MSI_SECRET`, then VM metadata. Existing routing parameters are preserved. An explicit `client_id` selects the identity, overriding any endpoint identity selector. The plugin uses [`client_id` on current endpoints](https://learn.microsoft.com/en-us/azure/app-service/overview-managed-identity) and [`clientid` for the 2017 App Service API](https://github.com/Azure/go-autorest/blob/main/autorest/adal/token.go#L825-L843).
+
+Metadata token and signing key responses use case-sensitive JSON names. Ambiguous duplicate names and invalid Unicode are rejected. Azure and Google access token replies can omit `token_type`. A supplied type must be `Bearer`, matched without regard to case.
+
 ### Inbound `google_oidc`
 
 Set `audience` to the client ID or service URL that should receive this [Google ID token](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token). AuthTranslator checks the RS256 signature against Google's signing keys, the Google issuer, the configured audience, and a required expiry and subject. It checks `iat` and `nbf` when present. The caller ID comes from the verified `sub`. Empty, wildcard, whitespace-padded or control-character identities are rejected across Google, JWT and OAuth verification.
