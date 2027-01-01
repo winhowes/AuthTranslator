@@ -1432,3 +1432,34 @@ func TestCanceledExchangeDoesNotAttachCredential(t *testing.T) {
 		t.Fatalf("canceled exchange: %v", err)
 	}
 }
+
+func TestOAuth2AssertionOptionNames(t *testing.T) {
+	p := OAuth2{}
+	for _, input := range []any{
+		"not an object",
+		map[string]any{"unknown": true},
+		map[string]any{"Algorithm": "HS512", "algorithm": "HS256"},
+		map[string]any{"TTL": "5s", "ttl": "1h"},
+	} {
+		if _, err := p.ParseParams(map[string]any{
+			"token_url": "https://auth.example/token", "client_auth": "client_secret_jwt", "client_id": "id",
+			"client_secret": "env:KEY", "Client_Assertion": input,
+		}); err == nil {
+			t.Fatalf("accepted ambiguous assertion settings %v", input)
+		}
+	}
+	cfg, err := p.ParseParams(map[string]any{
+		"token_url": "https://auth.example/token", "client_auth": "client_secret_jwt", "client_id": "id", "client_secret": "env:KEY",
+		"Client_Assertion": map[string]any{"Algorithm": "HS384", "claims": map[string]any{"clientId": "a", "clientID": "b", "large": uint64(9007199254740993)}},
+		"Extra_Params":     map[string]string{"tenant": "one", "Tenant": "two"}, "Prefix": "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.(*oauth2Params)
+	claims := got.ClientAssertion.Claims
+	if got.Prefix != "" || got.ClientAssertion.Algorithm != "HS384" || claims["clientId"] != "a" ||
+		claims["clientID"] != "b" || claims["large"] != json.Number("9007199254740993") || len(got.ExtraParams) != 2 {
+		t.Fatal("lost option or case-sensitive provider values")
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
@@ -27,6 +28,23 @@ var HTTPClient = &http.Client{Timeout: providerTimeout}
 type assertionConfig struct {
 	jwt.SigningOptions
 	Secrets []string `json:"secrets"`
+}
+
+// Assertions are nested typed option objects. Apply the same field
+// checks as the outer plugin without folding names in the claims map.
+func (a *assertionConfig) UnmarshalJSON(data []byte) error {
+	var params map[string]json.RawMessage
+	if err := json.Unmarshal(data, &params); err != nil {
+		return err
+	}
+	type fields assertionConfig
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	dec.UseNumber()
+	if err := dec.Decode((*fields)(a)); err != nil {
+		return err
+	}
+	return authplugins.ValidateParamNames(params)
 }
 
 // clientParams is shared by token and introspection endpoint authentication.

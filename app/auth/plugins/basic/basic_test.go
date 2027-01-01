@@ -406,3 +406,32 @@ func TestBasicValidatesHeaderAndSecret(t *testing.T) {
 		t.Fatal("invalid secret emitted")
 	}
 }
+
+func TestBasicExplicitPrefixCase(t *testing.T) {
+	t.Setenv("MIXED_CASE_BASIC", "user:password")
+	in, out := BasicAuth{}, BasicAuthOut{}
+	encoded := base64.StdEncoding.EncodeToString([]byte("user:password"))
+	for _, prefix := range []string{"", "Custom ", "basic "} {
+		opts := map[string]any{"Secrets": []string{"env:MIXED_CASE_BASIC"}, "Header": "X-Client", "PreFix": prefix}
+		cfg, err := out.ParseParams(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &http.Request{Header: http.Header{}}
+		if err := out.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("X-Client") != prefix+encoded {
+			t.Fatalf("ignored explicit prefix %q: %v", prefix, err)
+		}
+		if prefix == "basic " {
+			r.Header.Set("X-Client", "BASIC   "+encoded)
+		}
+		if !in.Authenticate(t.Context(), r, cfg) {
+			t.Fatalf("rejected prefix %q", prefix)
+		}
+		if prefix == "Custom " {
+			r.Header.Set("X-Client", "custom "+encoded)
+			if in.Authenticate(t.Context(), r, cfg) {
+				t.Fatal("matched a different custom prefix")
+			}
+		}
+	}
+}

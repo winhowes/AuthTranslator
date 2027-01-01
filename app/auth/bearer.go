@@ -31,7 +31,7 @@ func BearerHeader(header, prefix *string, params map[string]any) error {
 	if *header == "" {
 		*header = "Authorization"
 	}
-	if _, set := params["prefix"]; !set {
+	if !HasParam(params, "prefix") {
 		*prefix = "Bearer "
 	}
 	if !httpguts.ValidHeaderFieldName(*header) || !httpguts.ValidHeaderFieldValue(*prefix) {
@@ -48,7 +48,8 @@ func Credential(r *http.Request, header, prefix string) (string, bool) {
 		return "", false
 	}
 	v := values[0]
-	if (prefix == "Bearer " || prefix == "Basic ") && len(v) >= len(prefix) && strings.EqualFold(v[:len(prefix)], prefix) {
+	standard := strings.EqualFold(prefix, "Bearer ") || strings.EqualFold(prefix, "Basic ")
+	if standard && len(v) >= len(prefix) && strings.EqualFold(v[:len(prefix)], prefix) {
 		v = strings.TrimLeft(v[len(prefix):], " ")
 	} else {
 		var ok bool

@@ -39,7 +39,7 @@ func (b *BasicAuth) ParseParams(m map[string]interface{}) (interface{}, error) {
 	if p.Header == "" {
 		p.Header = "Authorization"
 	}
-	if _, set := m["prefix"]; !set {
+	if !authplugins.HasParam(m, "prefix") {
 		p.Prefix = "Basic "
 	}
 	if !httpguts.ValidHeaderFieldName(p.Header) || !httpguts.ValidHeaderFieldValue(p.Prefix) {

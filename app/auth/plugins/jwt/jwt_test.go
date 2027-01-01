@@ -613,3 +613,33 @@ func TestJWTExplicitVerificationPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestJWTExplicitPrefixCase(t *testing.T) {
+	t.Setenv("CASE_SIGNING_KEY", signingSecret)
+	in, out := JWTAuth{}, JWTAuthOut{}
+	for _, prefix := range []string{"", "Custom ", "bearer "} {
+		params := map[string]any{"Secrets": []string{"env:CASE_SIGNING_KEY"}, "Algorithm": "HS256", "Header": "X-Auth", "PREFIX": prefix}
+		sign, err := out.ParseParams(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify, err := in.ParseParams(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &http.Request{Header: http.Header{}}
+		if err := out.AddAuth(t.Context(), r, sign); err != nil {
+			t.Fatal(err)
+		}
+		token, ok := strings.CutPrefix(r.Header.Get("X-Auth"), prefix)
+		if !ok || strings.Contains(token, " ") {
+			t.Fatalf("ignored prefix %q", prefix)
+		}
+		if prefix == "bearer " {
+			r.Header.Set("X-Auth", "BEARER    "+token)
+		}
+		if !in.Authenticate(t.Context(), r, verify) {
+			t.Fatalf("failed to verify with prefix %q", prefix)
+		}
+	}
+}

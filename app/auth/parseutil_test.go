@@ -55,3 +55,19 @@ func TestParseParamsNumbers(t *testing.T) {
 		t.Fatalf("rounded config values: %#v", cfg)
 	}
 }
+
+func TestAmbiguousParameterNames(t *testing.T) {
+	type options struct {
+		Secrets []string       `json:"secrets"`
+		Claims  map[string]any `json:"claims"`
+	}
+	for _, key := range []string{"Secrets", "SECRETS", "ſecrets"} {
+		if _, err := ParseParams[options](map[string]any{"secrets": []string{"first"}, key: []string{"second"}}); err == nil {
+			t.Errorf("accepted conflicting parameter %q", key)
+		}
+	}
+	opts, err := ParseParams[options](map[string]any{"Secrets": []string{"key"}, "claims": map[string]any{"subId": true, "subID": false}})
+	if err != nil || len(opts.Secrets) != 1 || opts.Claims["subId"] != true || opts.Claims["subID"] != false {
+		t.Fatalf("valid mixed case parameters or case-sensitive claim names were lost: %v", err)
+	}
+}

@@ -6,6 +6,8 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 * **Policy checks** run after authentication and rate limiting. A denylist match or failed allowlist check returns 403.
 * **Outgoing plugins** run in order after these checks. They modify the upstream request. An authentication failure returns 401 without sending it.
 
+Use the documented lowercase option names in `params`. The built-in auth plugins also accept a single mixed-case spelling. Defining both `prefix` and `Prefix` in the same options object is ambiguous and fails validation. An explicitly empty prefix stays empty. Names inside JWT `claims` and OAuth `extra_params` remain case-sensitive.
+
 Configure one outgoing writer per header. For example, a signed JWT and a service token need distinct output headers. Names are compared case-insensitively after applying defaults. The proxy rejects routing, framing, forwarding, WebSocket negotiation and internal headers as credential targets. A `find_replace` entry must run before any HMAC plugin that signs the body it changes. A conflicting chain fails to load, leaving the previous configuration active on reload.
 
 The proxy removes client-supplied `X-TLS-Client-CN` before policy checks and forwarding. Only outgoing `mtls` sets this header from its configured certificate when the common name is present. Upstreams should verify the certificate on the TLS connection.
