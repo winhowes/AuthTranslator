@@ -19,28 +19,28 @@ func TestBuilders(t *testing.T) {
 		args []string
 		want Integration
 	}{
-		{"asana", []string{"-name", "a", "-token", "tok"}, Asana("a", "tok")},
-		{"github", []string{"-name", "gh", "-token", "tok", "-webhook-secret", "sec"}, GitHub("gh", "tok", "sec")},
-		{"ghe", []string{"-name", "ghe1", "-domain", "corp.example.com", "-token", "tok", "-webhook-secret", "sec"}, must(GitHubEnterprise("ghe1", "corp.example.com", "tok", "sec"))},
-		{"gitlab", []string{"-name", "gl", "-token", "tok"}, GitLab("gl", "tok")},
-		{"jira", []string{"-name", "j1", "-token", "tok", "-cloud-id", "test-site"}, must(Jira("j1", "tok", "", "test-site"))},
-		{"jira", []string{"-name", "j2", "-domain", "jira.example.com", "-token", "tok"}, must(Jira("j2", "tok", "jira.example.com", ""))},
-		{"confluence", []string{"-name", "c1", "-token", "tok", "-cloud-id", "test-site"}, must(Confluence("c1", "tok", "", "test-site"))},
-		{"confluence", []string{"-name", "c2", "-domain", "confluence.example.com", "-token", "tok"}, must(Confluence("c2", "tok", "confluence.example.com", ""))},
-		{"datadog", []string{"-name", "dd", "-api-key", "ak", "-app-key", "app"}, Datadog("dd", "ak", "app")},
-		{"linear", []string{"-name", "lin", "-token", "tok"}, Linear("lin", "tok")},
-		{"monday", []string{"-name", "mon", "-token", "tok"}, Monday("mon", "tok")},
-		{"okta", []string{"-name", "ok", "-domain", "okta.example.com", "-token", "tok"}, must(Okta("ok", "okta.example.com", "tok"))},
-		{"sendgrid", []string{"-name", "sg", "-token", "tok"}, SendGrid("sg", "tok")},
-		{"trufflehog", []string{"-name", "th", "-token", "tok"}, TruffleHog("th", "tok")},
-		{"servicenow", []string{"-name", "sn", "-domain", "sn.example.com", "-token", "tok"}, must(ServiceNow("sn", "sn.example.com", "tok"))},
-		{"slack", []string{"-name", "sl", "-token", "tok", "-signing-secret", "sec"}, Slack("sl", "tok", "sec")},
-		{"stripe", []string{"-name", "st", "-token", "tok"}, Stripe("st", "tok")},
-		{"twilio", []string{"-name", "tw", "-token", "tok"}, Twilio("tw", "tok")},
-		{"workday", []string{"-name", "wd", "-domain", "work.example.com", "-token", "tok"}, must(Workday("wd", "work.example.com", "tok"))},
-		{"openai", []string{"-name", "oa", "-token", "tok"}, OpenAI("oa", "tok")},
-		{"pagerduty", []string{"-name", "pd", "-token", "tok"}, PagerDuty("pd", "tok")},
-		{"zendesk", []string{"-name", "zd", "-domain", "zd.example.com", "-token", "tok"}, must(Zendesk("zd", "zd.example.com", "tok"))},
+		{"asana", []string{"-name", "a", "-token", "env:TOK"}, Asana("a", "env:TOK")},
+		{"github", []string{"-name", "gh", "-token", "env:TOK", "-webhook-secret", "env:SEC"}, GitHub("gh", "env:TOK", "env:SEC")},
+		{"ghe", []string{"-name", "ghe1", "-domain", "corp.example.com", "-token", "env:TOK", "-webhook-secret", "env:SEC"}, must(GitHubEnterprise("ghe1", "corp.example.com", "env:TOK", "env:SEC"))},
+		{"gitlab", []string{"-name", "gl", "-token", "env:TOK"}, GitLab("gl", "env:TOK")},
+		{"jira", []string{"-name", "j1", "-token", "env:TOK", "-cloud-id", "test-site"}, must(Jira("j1", "env:TOK", "", "test-site"))},
+		{"jira", []string{"-name", "j2", "-domain", "jira.example.com", "-token", "env:TOK"}, must(Jira("j2", "env:TOK", "jira.example.com", ""))},
+		{"confluence", []string{"-name", "c1", "-token", "env:TOK", "-cloud-id", "test-site"}, must(Confluence("c1", "env:TOK", "", "test-site"))},
+		{"confluence", []string{"-name", "c2", "-domain", "confluence.example.com", "-token", "env:TOK"}, must(Confluence("c2", "env:TOK", "confluence.example.com", ""))},
+		{"datadog", []string{"-name", "dd", "-api-key", "env:AK", "-app-key", "env:APP"}, Datadog("dd", "env:AK", "env:APP")},
+		{"linear", []string{"-name", "lin", "-token", "env:TOK"}, Linear("lin", "env:TOK")},
+		{"monday", []string{"-name", "mon", "-token", "env:TOK"}, Monday("mon", "env:TOK")},
+		{"okta", []string{"-name", "ok", "-domain", "okta.example.com", "-token", "env:TOK"}, must(Okta("ok", "okta.example.com", "env:TOK"))},
+		{"sendgrid", []string{"-name", "sg", "-token", "env:TOK"}, SendGrid("sg", "env:TOK")},
+		{"trufflehog", []string{"-name", "th", "-token", "env:TOK"}, TruffleHog("th", "env:TOK")},
+		{"servicenow", []string{"-name", "sn", "-domain", "sn.example.com", "-token", "env:TOK"}, must(ServiceNow("sn", "sn.example.com", "env:TOK"))},
+		{"slack", []string{"-name", "sl", "-token", "env:TOK", "-signing-secret", "env:SEC"}, Slack("sl", "env:TOK", "env:SEC")},
+		{"stripe", []string{"-name", "st", "-token", "env:TOK"}, Stripe("st", "env:TOK")},
+		{"twilio", []string{"-name", "tw", "-token", "env:TOK"}, Twilio("tw", "env:TOK")},
+		{"workday", []string{"-name", "wd", "-domain", "work.example.com", "-token", "env:TOK"}, must(Workday("wd", "work.example.com", "env:TOK"))},
+		{"openai", []string{"-name", "oa", "-token", "env:TOK"}, OpenAI("oa", "env:TOK")},
+		{"pagerduty", []string{"-name", "pd", "-token", "env:TOK"}, PagerDuty("pd", "env:TOK")},
+		{"zendesk", []string{"-name", "zd", "-domain", "zd.example.com", "-token", "env:TOK"}, must(Zendesk("zd", "zd.example.com", "env:TOK"))},
 	}
 
 	for _, tt := range tests {
@@ -66,19 +66,19 @@ func TestBuilderErrors(t *testing.T) {
 		args []string
 	}{
 		{"asana", []string{}},
-		{"ghe", []string{"-domain", "d", "-token", "t"}},
+		{"ghe", []string{"-domain", "d", "-token", "env:T"}},
 		{"confluence", []string{}},
-		{"slack", []string{"-token", "t"}},
+		{"slack", []string{"-token", "env:T"}},
 		{"twilio", []string{}},
-		{"workday", []string{"-token", "t"}},
-		{"github", []string{"-token", "t"}},
+		{"workday", []string{"-token", "env:T"}},
+		{"github", []string{"-token", "env:T"}},
 		{"gitlab", []string{}},
 		{"openai", []string{}},
 		{"sendgrid", []string{}},
 		{"servicenow", []string{}},
 		{"monday", []string{}},
 		{"jira", []string{}},
-		{"okta", []string{"-token", "t"}},
+		{"okta", []string{"-token", "env:T"}},
 		{"linear", []string{}},
 		{"linear", []string{"-api-key", "env:KEY", "-token", "env:OAUTH"}},
 		{"datadog", []string{}},
@@ -94,7 +94,7 @@ func TestBuilderErrors(t *testing.T) {
 		}
 		if _, err := b(tt.args); err == nil {
 			t.Errorf("%s: expected error for args %v", tt.name, tt.args)
-		} else if tt.name == "slack" && err.Error() != "-token and -signing-secret are required" {
+		} else if tt.name == "slack" && !strings.Contains(err.Error(), "-caller-token") {
 			t.Errorf("unexpected slack error: %v", err)
 		}
 	}
@@ -105,11 +105,11 @@ func TestBuilderErrors(t *testing.T) {
 }
 
 func TestTenantDomainIntegrations(t *testing.T) {
-	serviceNow, err := ServiceNow("sn", "sn.example.com/", "tok")
+	serviceNow, err := ServiceNow("sn", "sn.example.com/", "env:TOK")
 	if err != nil || serviceNow.Destination != "https://sn.example.com" {
 		t.Fatalf("unexpected ServiceNow destination: %s", serviceNow.Destination)
 	}
-	zendesk, err := Zendesk("zd", "https://zd.example.com/", "tok")
+	zendesk, err := Zendesk("zd", "https://zd.example.com/", "env:TOK")
 	if err != nil || zendesk.Destination != "https://zd.example.com" {
 		t.Fatalf("unexpected Zendesk destination: %s", zendesk.Destination)
 	}
@@ -183,6 +183,69 @@ func TestAtlassianCloudSelection(t *testing.T) {
 			if _, err := Get(name)(append([]string{"-token", "env:TOKEN"}, extra...)); err == nil {
 				t.Errorf("accepted %s options %v", name, extra)
 			}
+		}
+	}
+}
+
+func TestPresetCallerFlags(t *testing.T) {
+	for _, tc := range []struct {
+		preset string
+		args   []string
+		params map[string]any
+	}{
+		{"slack", []string{"-token", "env:UP", "-caller-id", "reports"}, map[string]any{"caller_id": "reports"}},
+		{"github", []string{"-token=env:UP", "-caller-header=X-Key"}, map[string]any{"header": "X-Key"}},
+		{"ghe", []string{"-domain", "gh.example.org", "-token", "env:UP", "-caller-prefix="}, map[string]any{"prefix": ""}},
+		{"gdrive", nil, map[string]any{}},
+		{"asana", []string{"-token", "env:UP", "-caller-prefix", "Token "}, map[string]any{"prefix": "Token "}},
+		{"jira", []string{"-cloud-id", "org", "-token", "env:UP"}, map[string]any{}},
+		{"linear", []string{"-api-key", "env:KEY"}, map[string]any{}},
+		{"okta", []string{"-domain", "org.example.org", "-token", "env:UP"}, map[string]any{}},
+		{"datadog", []string{"-api-key", "env:KEY", "-app-key", "env:APP"}, map[string]any{}},
+	} {
+		t.Run(tc.preset, func(t *testing.T) {
+			i, err := Get(tc.preset)(append([]string{"-caller-token", "env:CALLER"}, tc.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.params["secrets"] = []string{"env:CALLER"}
+			want := []AuthPluginConfig{{Type: "token", Params: tc.params}}
+			if !reflect.DeepEqual(i.IncomingAuth, want) || len(i.OutgoingAuth) == 0 {
+				t.Fatalf("unexpected preset %#v", i)
+			}
+			for _, step := range i.OutgoingAuth {
+				if reflect.DeepEqual(step.Params["secrets"], tc.params["secrets"]) {
+					t.Fatal("sent caller credential upstream")
+				}
+			}
+		})
+	}
+}
+
+func TestPresetFlagMistakes(t *testing.T) {
+	for _, tc := range []struct {
+		preset string
+		args   []string
+		hint   string
+	}{
+		{"ghe", []string{"-caller-token", "env:AUTH", "-token", "env:UP"}, "-domain"},
+		{"github", []string{"-caller-token", "env:AUTH"}, "-token"},
+		{"slack", []string{"-signing-secret", "env:SIGN"}, "-token"},
+		{"slack", []string{"-signing-secret", "env:SIGN", "-caller-token", "env:AUTH", "-token", "env:UP"}, "choose"},
+		{"datadog", []string{"-api-key", "env:KEY", "-app-key", "PRIVATE"}, "-app-key"},
+		{"openai", []string{"-token", "PRIVATE"}, "env:NAME"},
+		{"gdrive", []string{"-caller-token", "bad:PRIVATE"}, "-caller-token"},
+		{"gdrive", []string{"-caller-token="}, "-caller-token"},
+		{"gdrive", []string{"-caller-prefix="}, "-caller-token"},
+		{"gdrive", []string{"-caller-header", "X-Auth"}, "-caller-token"},
+		{"gdrive", []string{"-caller-id", "reports"}, "-caller-token"},
+		{"gdrive", []string{"-caller-token", "env:AUTH", "-caller-id", "*"}, "caller_id"},
+		{"gdrive", []string{"-caller-token", "env:AUTH", "-caller-header", "bad name"}, "header"},
+		{"gdrive", []string{"-caller-token", "env:AUTH", "-caller-prefix", "PRIVATE\n"}, "prefix"},
+	} {
+		i, err := Get(tc.preset)(tc.args)
+		if err == nil || strings.Contains(err.Error(), "PRIVATE") || !strings.Contains(err.Error(), tc.hint) || i.Name != "" {
+			t.Errorf("expected redacted %s hint for %s, got %v", tc.hint, tc.preset, err)
 		}
 	}
 }

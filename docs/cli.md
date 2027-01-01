@@ -1,139 +1,67 @@
-# Command‑Line Helpers
+# Command-line helpers
 
-AuthTranslator ships with two small helper binaries under **`cmd/`**:
+Run these from the repository root. To install both helpers, run `go install ./cmd/integrations ./cmd/allowlist`.
 
-| Binary         | Purpose                                       | Typical usage                                     |
-| -------------- | --------------------------------------------- | ------------------------------------------------- |
-| `integrations` | Modify or inspect *config.yaml*. | `go run ./cmd/integrations -file config.yaml slack -token env:SLACK_TOKEN -signing-secret env:SLACK_SIGNING` |
-| `allowlist`    | Modify or inspect *allowlist.yaml*.           | `go run ./cmd/allowlist add -integration slack -caller bot -capability post_as -params username=AuthTranslator` |
-These helpers complement the [Configuration Reference](configuration-overview.md) and [Allowlist Configuration](allowlist-yaml.md) docs.
+## Connect a caller to Slack
 
-Put `-file` **before** the command. Both helpers reject unexpected positional arguments. Use a regular file in a trusted directory. A missing file can be created by an add or update. To start with an empty document, use `integrations: []` for integrations or `[]` for the allowlist.
+Start in a checkout without a local `config.yaml` or `allowlist.yaml`. These commands write [secret references](secret-backends.md). No credentials are needed to generate and check the files.
 
-The helpers accept one YAML document up to 16 MiB. They reject malformed or empty files, unknown fields, symlinks and read-only targets. On Unix, each edit replaces the file in one rename after writing and closing a private temporary file in the same directory. A failed write leaves the previous file intact. The replacement belongs to the editing user with mode `0600`. Run the helper as the account that reads the file, including when using `-watch`. Serialize edits to avoid overwriting another writer's changes. YAML comments and formatting may change.
-
----
-
-After editing files, [validate the result](runtime.md#check-configuration-before-starting) with the proxy itself. This also checks generated capabilities against the configured integration names.
-
-```bash
+```sh
+go run ./cmd/integrations slack \
+  -caller-token env:CALLER_TOKEN -caller-id bot \
+  -token env:SLACK_TOKEN
+go run ./cmd/allowlist add -integration slack -caller bot \
+  -capability post_channels -params 'channels=["C123","C456"]'
 go run ./app -check -config config.yaml -allowlist allowlist.yaml
 ```
 
-## 1  Installing (optional)
+Replace the channel IDs before use. The bot sends `Authorization: Bearer <CALLER_TOKEN>` and `X-AT-Int: slack`. AuthTranslator checks access, removes the caller credential and sends the separate Slack token. See [Getting started](getting-started.md) to run the proxy.
 
-You can run directly with `go run`, but for faster iteration:
+## Integration presets
 
-```bash
-go install ./cmd/integrations ./cmd/allowlist
+```sh
+go run ./cmd/integrations -help        # Available presets
+go run ./cmd/integrations slack -help  # Options for a preset
+go run ./cmd/integrations list         # Configured integrations
 ```
 
-Make sure `$GOBIN` is on your `PATH`.
+Put `-file PATH` **before** the command to select another file. The default is `config.yaml`. Each [preset](integration-plugins.md) supports `-name` and these caller options.
 
----
+| Option | Effect |
+| --- | --- |
+| `-caller-token env:CALLER_TOKEN` | Verify a bearer token before forwarding. |
+| `-caller-id bot` | Assign a verified token to one named service. Use this ID in policies. |
+| `-caller-header X-Auth` | Read a raw token from a specific header. |
+| `-caller-prefix 'Token '` | Set the exact prefix. Use `-caller-prefix=` for a raw value. |
 
-## 2  `integrations` helper
+For signed webhooks, use `-signing-secret` on Slack or `-webhook-secret` on GitHub and GitHub Enterprise **instead of** `-caller-token`. Other presets allow outbound credentials alone, for example behind an authenticated gateway. [Check the configuration](runtime.md#check-configuration-before-starting) for routes with no incoming authentication.
 
-```text
-integrations [-file config.yaml] <command> [flags]
+### Rotate credentials
+
+```sh
+go run ./cmd/integrations update slack \
+  -caller-token env:CALLER_TOKEN_V2 -token env:SLACK_TOKEN_V2
 ```
 
-### Common commands
+`update` creates a missing integration or refreshes the preset's destination and supplied credentials. A new `-caller-token` replaces the caller secret list and keeps the caller ID, header and prefix. Specifying a header resets its prefix unless you also supply `-caller-prefix`. Edit [YAML](config-yaml.md) for overlapping rotation keys or custom chains.
 
-| Command    | Purpose                                                             |
-| ---------- | ------------------------------------------------------------------- |
-| `list`     | Print the names of integrations defined in `config.yaml`.     |
-| `update`   | Create an integration or refresh its destination and authentication with a plugin builder.   |
-| `delete`   | Remove an integration by name.   |
-| `<plugin>` | Generate a new integration using that plugin's flags and append it to the file.   |
+Existing rate limits, timeouts and pool settings survive updates. A destination change clears `tls_ca`. An outbound-only update keeps existing inbound checks. The helper refuses to replace a different chain of plugin types.
 
-```bash
-# Add a Slack integration from env vars
-go run ./cmd/integrations -file config.yaml slack \
-  -token env:SLACK_TOKEN -signing-secret env:SLACK_SIGNING
+Use `go run ./cmd/integrations delete slack` to remove a route. Remove its policy entries too.
 
-# Refresh the Slack credentials
-go run ./cmd/integrations -file config.yaml update slack \
-  -token env:SLACK_TOKEN_V2 -signing-secret env:SLACK_SIGNING_V2
+## Caller permissions
 
-# Delete an integration
-go run ./cmd/integrations -file config.yaml delete slack
-```
-
-#### Flags
-
-| Flag       | Default                              | Meaning                    |
-| ---------- | ------------------------------------ | -------------------------- |
-| `-file`   | `config.yaml` | Path to the configuration file. |
-
-`update` preserves rate limits, timeouts and connection pool settings. The CLI preserves the `tls_ca` trust bundle for the same destination and clears it when switching destinations. Each authentication chain supplied by the builder gets new parameters. A builder with only outbound credentials keeps the existing inbound checks. The command refuses to replace a different chain of plugin types. Edit custom chains directly.
-
-## 3  `allowlist` helper
-
-```text
-allowlist [-file allowlist.yaml] <command> [flags]
-```
-
-The allowlist CLI rejects unreadable or malformed inputs and exits with a nonzero status without rewriting the file. Use `[]` for an intentionally empty policy.
-
-Removing a capability preserves direct rules and unrelated callers. When the last caller is removed the CLI writes `callers: []`, which denies everyone for that integration. When a named caller would inherit wildcard permissions, the CLI writes `rules: []` for that caller to keep access revoked.
-
-### Common commands
-
-| Command  | Purpose                                              |
-| -------- | ---------------------------------------------------- |
-| `list`   | Show capabilities provided by integration plugins.   |
-| `add`    | Append a capability entry to `allowlist.yaml`.       |
-| `remove` | Delete an entry from `allowlist.yaml`.               |
-
-```bash
-# Show available capabilities
+```sh
 go run ./cmd/allowlist list
-
-# Grant a caller permission
-go run ./cmd/allowlist add -integration slack \
-  -caller bot-123 -capability post_as -params username=AuthTranslator
-
-# Revoke that permission
-go run ./cmd/allowlist remove -integration slack \
-  -caller bot-123 -capability post_as
+go run ./cmd/allowlist remove -integration slack -caller bot -capability post_channels
 ```
 
-#### Flags
+`list` prints [installed capabilities](capabilities.md) and their parameters. `add` creates or replaces a grant by integration, caller and capability. `remove` revokes the named grant. Both edit `allowlist.yaml` unless you put `-file PATH` before the command.
 
-| Flag            | Default          | Meaning                             |
-| --------------- | ---------------- | ----------------------------------- |
-| `-file`        | `allowlist.yaml` | Path to YAML file for `add`/`remove`. |
-| `-caller`      | –                | Caller ID for `add`/`remove`.       |
-| `-integration` | –                | Integration name for `add`/`remove`. |
-| `-capability`  | –                | Capability name for `add`/`remove`. |
-| `-params`      | ""               | Extra `key=value` pairs for `add` (optional). |
+Use each key once in `-params`. Separate pairs with commas, as in `'username=bot,channels=["C123","C456"]'`. Arrays, objects, quoted strings, `true`, `false` and `null` use JSON syntax. Other values are strings. Use [literal resource IDs](capabilities.md#restricting-a-grant-to-named-resources).
 
-`allowlist list` prints the capability names registered by each integration plug-in
-and the parameter keys they expect. It does **not** read `allowlist.yaml`; the
-command is purely a discovery tool to help you decide which capability name and
-parameter keys to pass to `add`.
+## File handling
 
-Pass each key once in `-params`, using commas between pairs. For example, `post_channels_as` accepts `username=bot,channels=["C123","C456"]`. Duplicate keys are rejected. Values starting with `[`, `{` or `"` are parsed as JSON. The literals `true`, `false` and `null` have their JSON meanings. Other values are strings.
+Use a regular, writable file in a trusted directory. Each helper reads one YAML or JSON document up to 16 MiB. Missing files can be created. For an empty setup use `integrations: []` or `[]` for the allowlist. Empty files, unknown fields and symlinks are rejected.
 
-Use [literal resource identifiers](capabilities.md#restricting-a-grant-to-named-resources) for repository, project and channel grants.
-
-```bash
-go run ./cmd/allowlist add -integration slack -caller bot \
-  -capability post_channels -params 'channels=["C123","C456"]'
-```
-
----
-
-## 4  Using helpers in CI
-
-To check that a rendered integration file exists and parses before running the proxy, use the following step.
-
-```yaml
-- name: Check integration configuration
-  run: |
-    test -s config.yaml
-    go run ./cmd/integrations -file config.yaml list
-```
-
-The command checks the document structure and integration names. Start the proxy in a test environment to validate plugin settings, load policy files and confirm that required secrets are available. `allowlist list` prints installed capabilities without loading a policy file.
+Run edits one at a time as the account that reads the file. On Unix each edit replaces it atomically with a private file (mode `0600`) owned by that user. A failed write leaves the old file intact. Comments and formatting may change.

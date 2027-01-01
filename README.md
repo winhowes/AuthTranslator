@@ -98,18 +98,17 @@ Need another store? Writing a plug‑in takes \~50 LoC – see [`app/secrets/plu
 
 ---
 
-## 🔧 CLI helpers
+## CLI helpers
 
-```bash
-# List loaded integrations
-go run ./cmd/integrations list
+Generate a Slack route and grant one service access to a channel.
 
-# Add a Slack integration from env vars
-go run ./cmd/integrations slack \
-  -token env:SLACK_TOKEN -signing-secret env:SLACK_SIGNING
+```sh
+go run ./cmd/integrations slack -caller-token env:CALLER_TOKEN -caller-id bot -token env:SLACK_TOKEN
+go run ./cmd/allowlist add -integration slack -caller bot -capability post_channels -params 'channels=["C123"]'
+go run ./app -check -config config.yaml -allowlist allowlist.yaml
 ```
 
-Also see [`cmd/allowlist`](cmd/allowlist) for CRUD operations on the allowlist.
+See the [CLI guide](docs/cli.md) for custom headers, webhook signatures and rotation.
 
 ---
 

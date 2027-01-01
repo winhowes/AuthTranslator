@@ -12,7 +12,7 @@ func TestCLIListDeleteUpdate(t *testing.T) {
 	cfg := filepath.Join(dir, "config.yaml")
 
 	// add
-	out, err := exec.Command("go", "run", ".", "-file", cfg, "slack", "-token", "t", "-signing-secret", "s").CombinedOutput()
+	out, err := exec.Command("go", "run", ".", "-file", cfg, "slack", "-token", "env:T", "-signing-secret", "env:S").CombinedOutput()
 	if err != nil {
 		t.Fatalf("add failed: %v\n%s", err, out)
 	}
@@ -24,7 +24,7 @@ func TestCLIListDeleteUpdate(t *testing.T) {
 	}
 
 	// update
-	out, err = exec.Command("go", "run", ".", "-file", cfg, "update", "slack", "-token", "t2", "-signing-secret", "s2").CombinedOutput()
+	out, err = exec.Command("go", "run", ".", "-file", cfg, "update", "slack", "-token", "env:T2", "-signing-secret", "env:S2").CombinedOutput()
 	if err != nil {
 		t.Fatalf("update failed: %v\n%s", err, out)
 	}

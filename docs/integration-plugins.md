@@ -1,16 +1,16 @@
-# Integration Plugins
+# Integration presets
 
-While **auth plugins** focus on translating credentials, an **integration plugin** bundles everything required to speak to a specific upstream service—URL, auth hints, default rate‑limits, and convenience CLI helpers.
-Think of it as a *cookie‑cutter* that stamps out a ready‑to‑run block in your `config.yaml` so teams don’t reinvent the wheel for common SaaS APIs. If you want to fully customize the resulting YAML, hop over to the [config walkthrough](config-yaml.md) for a field-by-field tour.
+A preset generates a [configuration entry](config-yaml.md) with the service URL, rate limits and outgoing [authentication](auth-plugins.md). The [CLI guide](cli.md) covers caller options, rotation and file updates.
 
-> **Why separate the concerns?**
-> *Auth plugin* → **how** to sign a request (Bearer, Basic, etc.).
-> *Integration plugin* → **where** to send it, typical timeouts, headers, and which auth plugin to use.
+```sh
+go run ./cmd/integrations slack \
+  -caller-token env:CALLER_TOKEN -caller-header X-Auth \
+  -token env:SLACK_TOKEN
+```
 
----
+For inbound Slack webhooks, replace the caller options with `-signing-secret env:SLACK_SIGNING`. For GitHub webhooks, use `-webhook-secret env:GITHUB_WEBHOOK`.
 
-## Built‑in integrations
-
+## Built-in integrations
 
 | Name | Upstream base URL | Default outgoing auth |
 | ---- | ----------------- | -------------------- |
@@ -35,10 +35,8 @@ Think of it as a *cookie‑cutter* that stamps out a ready‑to‑run block in y
 | `twilio` | `https://api.twilio.com` | `basic` |
 | `workday` | `https://<domain>/api` (configurable) | `token` |
 | `zendesk` | `https://<subdomain>.zendesk.com` (configurable) | `token` |
-*(Full list lives under **[`cmd/integrations/plugins/`](../cmd/integrations/plugins/)**)*
 
-See [**Built-in Capabilities**](capabilities.md) for the convenience permissions
-each integration exposes.
+Use `go run ./cmd/integrations <preset> -help` for flags and [capabilities](capabilities.md) for grants.
 
 ### Selecting an organization
 
@@ -47,11 +45,11 @@ The `ghe`, `okta`, `servicenow`, `workday`, `zendesk`, `jira` and `confluence` p
 For [Jira Cloud](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/) and [Confluence Cloud](https://developer.atlassian.com/cloud/confluence/oauth-2-3lo-apps/), supply the ID of the approved site from the OAuth accessible resources response. Use `-domain` only for a custom site. Older presets pointing at `api.atlassian.com` need the product and site prefix in the table above. Pass only the API path to the proxy.
 
 ```sh
-go run ./cmd/integrations -file config.yaml jira -cloud-id "$SITE_ID" -token env:JIRA_ACCESS_TOKEN
-go run ./cmd/integrations -file config.yaml confluence -cloud-id "$SITE_ID" -token env:CONFLUENCE_ACCESS_TOKEN
+go run ./cmd/integrations -file config.yaml jira -caller-token env:CALLER_TOKEN -cloud-id "$SITE_ID" -token env:JIRA_ACCESS_TOKEN
+go run ./cmd/integrations -file config.yaml confluence -caller-token env:CALLER_TOKEN -cloud-id "$SITE_ID" -token env:CONFLUENCE_ACCESS_TOKEN
 ```
 
-These presets attach an existing access token. To obtain and refresh credentials in the proxy, configure [OAuth](oauth2.md) as the outgoing plugin. Set inbound authentication and an allowlist before exposing the proxy to clients.
+These presets attach an existing access token. To obtain and refresh credentials in the proxy, configure [OAuth](oauth2.md) as the outgoing plugin. Grant only the [permissions](allowlist-yaml.md) each caller needs.
 
 ### Updating existing presets
 
@@ -59,70 +57,8 @@ GitLab, Monday, Okta and TruffleHog now use the origin as the destination. Their
 
 Monday and Linear require an [approved GraphQL document](capabilities.md#graphql-capabilities). For [Linear authentication](https://linear.app/developers/graphql), use `linear -token env:LINEAR_ACCESS_TOKEN` for an OAuth bearer token or `linear -api-key env:LINEAR_API_KEY` for a personal key. These flags take secret references.
 
-## Creating an integration via the CLI
+## Add a preset
 
-```bash
-# Append a Slack integration to config.yaml
-go run ./cmd/integrations -file config.yaml slack \
-  -token env:SLACK_TOKEN -signing-secret env:SLACK_SIGNING
-```
+Start with a [built-in preset](../cmd/integrations/plugins/) or the [example builder](../cmd/integrations/plugins/example/). Register a builder in `init`, parse flags with `plugins.ParseFlags` and return a `plugins.Integration`. For a separate package, import it into the CLI so its registration runs.
 
-The CLI replaces `config.yaml` with a private file. See [file handling and updates](cli.md) before editing a shared configuration.
-
----
-
-## Anatomy of an integration plugin
-
-1. **Package location**: `cmd/integrations/plugins/<name>`.
-2. **Registration** in `init()` with the CLI registry:
-
-   ```go
-   func init() { plugins.Register("slack", builder) }
-   ```
-3. **Parse CLI flags** in the builder (`--timeout`, etc.).
-4. **Return** a `plugins.Integration` value that can be marshalled to YAML.
-
-Minimal template:
-
-```go
-func builder(args []string) (plugins.Integration, error) {
-    fs := flag.NewFlagSet("example", flag.ContinueOnError)
-    name := fs.String("name", "example", "integration name")
-    if err := fs.Parse(args); err != nil {
-        return plugins.Integration{}, err
-    }
-    return plugins.Integration{
-        Name:           *name,
-        Destination:    "https://example.com",
-        OutgoingAuth: []plugins.AuthPluginConfig{{
-            Type:   "token",
-            Params: map[string]any{"header": "X-Api-Key", "secrets": []string{"env:EXAMPLE_KEY"}},
-        }},
-        IdleConnTimeout: 10 * time.Second,
-        InRateLimit:     100,
-        OutRateLimit:    1000,
-        RateLimitWindow: time.Minute,
-    }, nil
-}
-```
-
----
-
-## Referencing in `config.yaml`
-
-Generated YAML lands under the key you choose:
-
-```yaml
-integrations:
-  - name: slack
-    << generated block >>
-```
-
-For a development service with a private CA, set [`tls_ca`](config-yaml.md#upstream-tls) to a reference to the issuing CA bundle. The server certificate must match the destination hostname.
-
----
-
-## Best practices for authors
-
-* **Set sane timeouts** SaaS APIs differ; codify them so callers don’t guess.
-* **Keep zero secrets** Integration plugins should only reference secret URIs, never raw tokens.
+Keep credentials as references. Use duration strings such as `"10s"`. For a private CA, set [`tls_ca`](config-yaml.md#upstream-tls) to the issuing CA bundle reference.
