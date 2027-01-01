@@ -149,10 +149,7 @@ func WriteProm(w http.ResponseWriter) {
 	internalResponseCounts.writeCounter(w, "integration", "code", "reason")
 	upstreamStatusCounts.writeCounter(w, "integration", "code")
 
-	mu.RLock()
-	ps := plugins
-	mu.RUnlock()
-	for _, p := range ps {
+	for _, p := range active.Load().all {
 		p.WriteProm(w)
 	}
 }

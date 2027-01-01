@@ -22,8 +22,6 @@ type tokenCounter struct {
 	totals map[string]uint64
 }
 
-func (t *tokenCounter) OnRequest(string, *http.Request) {}
-
 func (t *tokenCounter) OnResponse(integ, caller string, r *http.Request, resp *http.Response) {
 	if integ != "openai" {
 		return

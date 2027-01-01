@@ -16,7 +16,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -1030,14 +1029,6 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	metricsHost := r.Host
-	metricsRequestURI := r.RequestURI
-	var metricsURL *url.URL
-	if r.URL != nil {
-		u := *r.URL
-		metricsURL = &u
-	}
-
 	if !integ.acceptsQuery(&check) {
 		rejectTarget(w, integ.Name)
 		return
@@ -1065,6 +1056,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "WebSocket upgrade required", status)
 		return
 	}
+	// Keep the client-facing target on the stack until a hook needs it.
+	metricsHost, metricsURI, metricsURL := r.Host, r.RequestURI, *r.URL
 	applyResolvedDestination(r, resolvedDest)
 	r.Header.Del(destinationHeader)
 	r.Header.Del(integrationHeader)
@@ -1087,18 +1080,15 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proxyHost := r.Host
-	proxyRequestURI := r.RequestURI
-	proxyURL := r.URL
-	// Metrics hooks observe the proxy-facing route, but must use the live
-	// request so body reads are restored for the upstream proxy.
-	r.Host = metricsHost
-	r.RequestURI = metricsRequestURI
-	r.URL = metricsURL
-	metrics.OnRequest(integ.Name, r)
-	r.Host = proxyHost
-	r.RequestURI = proxyRequestURI
-	r.URL = proxyURL
+	if metrics.HasRequestObservers() {
+		// Hooks use the live request so any buffered body is restored for
+		// forwarding. Give them a separate copy of the original URL.
+		host, uri, target := r.Host, r.RequestURI, r.URL
+		original := metricsURL
+		r.Host, r.RequestURI, r.URL = metricsHost, metricsURI, &original
+		metrics.OnRequest(integ.Name, r)
+		r.Host, r.RequestURI, r.URL = host, uri, target
+	}
 	handoffStart := time.Now()
 	r = r.WithContext(metrics.WithUpstreamRoundtripStart(r.Context(), handoffStart))
 	metrics.RecordPreProxyDuration(integ.Name, handoffStart.Sub(start))

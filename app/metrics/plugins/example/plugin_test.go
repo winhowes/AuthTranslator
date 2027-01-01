@@ -49,7 +49,6 @@ func exampleResponse(data string) *http.Response {
 func TestTokenCounterInvalidAndSkippedResponses(t *testing.T) {
 	tc := &tokenCounter{}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	tc.OnRequest("other", req)
 	tc.OnResponse("other", "caller", req, exampleResponse(`{"usage":{"total_tokens":42}}`))
 	huge := exampleResponse("")
 	huge.ContentLength = metrics.MaxResponseBodySize + 1

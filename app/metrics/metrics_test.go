@@ -13,9 +13,7 @@ import (
 
 type promPlugin struct{}
 
-func (*promPlugin) OnRequest(string, *http.Request)                          {}
-func (*promPlugin) OnResponse(string, string, *http.Request, *http.Response) {}
-func (*promPlugin) WriteProm(w http.ResponseWriter)                          { fmt.Fprintln(w, "custom_metric 1") }
+func (*promPlugin) WriteProm(w http.ResponseWriter) { fmt.Fprintln(w, "custom_metric 1") }
 
 type blockingResponseWriter struct {
 	header  http.Header
@@ -248,15 +246,7 @@ func TestUpstreamRoundtripStartContext(t *testing.T) {
 
 func TestWritePromPlugins(t *testing.T) {
 	Reset()
-	mu.Lock()
-	saved := plugins
-	mu.Unlock()
-	Reset()
-	t.Cleanup(func() {
-		mu.Lock()
-		plugins = saved
-		mu.Unlock()
-	})
+	t.Cleanup(Reset)
 
 	Register(&promPlugin{})
 

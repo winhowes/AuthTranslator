@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"net/http"
+	"sync"
 	"testing"
 )
 
@@ -29,16 +30,8 @@ func (*resetPlugin) WriteProm(http.ResponseWriter)                            {}
 func (r *resetPlugin) ResetMetrics()                                          { r.cleared = true }
 
 func TestRegistry(t *testing.T) {
-	// save original state
-	mu.Lock()
-	saved := plugins
-	mu.Unlock()
 	Reset()
-	t.Cleanup(func() {
-		mu.Lock()
-		plugins = saved
-		mu.Unlock()
-	})
+	t.Cleanup(Reset)
 
 	tp := &testPlugin{}
 	Register(tp)
@@ -56,15 +49,8 @@ func TestRegistry(t *testing.T) {
 }
 
 func TestResetClearsPlugins(t *testing.T) {
-	mu.Lock()
-	saved := plugins
-	mu.Unlock()
 	Reset()
-	t.Cleanup(func() {
-		mu.Lock()
-		plugins = saved
-		mu.Unlock()
-	})
+	t.Cleanup(Reset)
 
 	rp := &resetPlugin{}
 	Register(rp)
@@ -120,5 +106,84 @@ func TestRemoveDuringDispatch(t *testing.T) {
 	OnRequest("two", nil)
 	if peer.reqs != 1 {
 		t.Errorf("in-flight snapshot changed, got %d calls", peer.reqs)
+	}
+}
+
+func BenchmarkMetricCallbacks(b *testing.B) {
+	for _, registered := range []bool{false, true} {
+		name := "empty"
+		if registered {
+			name = "both"
+		}
+		b.Run(name, func(b *testing.B) {
+			Reset()
+			b.Cleanup(Reset)
+			if registered {
+				Register(&resetPlugin{})
+			}
+			b.ReportAllocs()
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					OnRequest("service", nil)
+					OnResponse("service", "caller", nil, nil)
+				}
+			})
+		})
+	}
+}
+
+type responseObserver struct{ codes []int }
+
+func (*responseObserver) WriteProm(http.ResponseWriter) {}
+func (p *responseObserver) OnResponse(_, _ string, _ *http.Request, r *http.Response) {
+	p.codes = append(p.codes, r.StatusCode)
+}
+
+func TestOptionalMetricHooks(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	Register(&promPlugin{})
+	responses := &responseObserver{}
+	removeResponse := Register(responses)
+	if HasRequestObservers() {
+		t.Fatal("scrape and response plugins do not need the request target")
+	}
+	both := &testPlugin{}
+	removeBoth := Register(both)
+	if !HasRequestObservers() {
+		t.Fatal("request observer was not registered")
+	}
+	OnRequest("demo", nil)
+	OnResponse("demo", "", nil, &http.Response{StatusCode: 101})
+	removeBoth()
+	if HasRequestObservers() {
+		t.Fatal("request observer was not removed")
+	}
+	OnResponse("demo", "", nil, &http.Response{StatusCode: 204})
+	removeResponse()
+	OnResponse("demo", "", nil, &http.Response{StatusCode: 400})
+	if len(responses.codes) != 2 || responses.codes[0] != 101 || responses.codes[1] != 204 || both.reqs != 1 || both.resps != 1 {
+		t.Fatalf("unexpected callbacks: %v, %+v", responses.codes, both)
+	}
+}
+
+func TestConcurrentMetricHookChanges(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				remove := Register(&resetPlugin{})
+				OnRequest("events", nil)
+				OnResponse("events", "", nil, nil)
+				remove()
+				remove()
+			}
+		})
+	}
+	wg.Wait()
+	if HasRequestObservers() || len(active.Load().all) != 0 {
+		t.Fatal("unexpected remaining observers")
 	}
 }
