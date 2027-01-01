@@ -69,38 +69,13 @@ func compileCaller(name, id string, c CallerConfig, allowEmpty bool) ([]CallRule
 	// An append must not overwrite the input or another live snapshot.
 	rules := slices.Clip(c.Rules)
 	for _, capability := range c.Capabilities {
-		generated, err := generateCapability(name, capability)
+		generated, err := integrationplugins.GenerateCapability(name, capability)
 		if err != nil {
 			return nil, err
 		}
 		rules = append(rules, generated...)
 	}
 	return compileRules(id, rules, allowEmpty)
-}
-
-func generateCapability(integration string, cap integrationplugins.CapabilityConfig) ([]CallRule, error) {
-	spec, ok := integrationplugins.CapabilitiesFor(integration)[cap.Name]
-	if !ok {
-		// Check for globally registered capabilities such as
-		// DangerouslyAllowFullAccess.
-		spec, ok = integrationplugins.CapabilitiesFor(integrationplugins.GlobalIntegration)[cap.Name]
-		if !ok {
-			return nil, fmt.Errorf("unknown capability %s", cap.Name)
-		}
-	}
-	for p := range cap.Params {
-		if !slices.Contains(spec.Params, p) {
-			return nil, fmt.Errorf("unknown param %s for capability %s", p, cap.Name)
-		}
-	}
-	if spec.Generate == nil {
-		return nil, fmt.Errorf("capability %s has no rule generator", cap.Name)
-	}
-	rules, err := spec.Generate(cap.Params)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params for capability %s: %v", cap.Name, err)
-	}
-	return rules, nil
 }
 
 func hasMatchingConstraint(existing []RequestConstraint, cons RequestConstraint) bool {

@@ -1167,3 +1167,49 @@ func TestRejectAmbiguousCapabilityResource(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedCapabilityEdits(t *testing.T) {
+	old := *file
+	*file = filepath.Join(t.TempDir(), "policy.yaml")
+	t.Cleanup(func() { *file = old })
+	args := func(route, grant string) []string {
+		return []string{"-integration", route, "-caller", "bot", "-capability", grant}
+	}
+	add := func(route, grant, user string) {
+		t.Helper()
+		if !addEntry(append(args(route, grant), "-params", "username="+user)) {
+			t.Fatal("grant failed")
+		}
+	}
+	add("slack-prod", "slack.post_as", "first")
+	add("slack", "post_as", "old")
+	add("SLACK", "slack.post_as", "updated")
+	add("slack-prod", "slack.post_as", "prod")
+	entries, err := readEntries(false)
+	if err != nil || len(entries) != 2 {
+		t.Fatal(entries, err)
+	}
+	for j, want := range []struct{ name, user string }{{"slack.post_as", "prod"}, {"post_as", "updated"}} {
+		if len(entries[j].Callers) != 1 {
+			t.Fatal("lost caller")
+		}
+		grants := entries[j].Callers[0].Capabilities
+		if len(grants) != 1 || grants[0].Name != want.name || grants[0].Params["username"] != want.user {
+			t.Fatalf("incorrect grants %+v", grants)
+		}
+	}
+	if !removeEntry(args("SLACK", "slack.post_as")) {
+		t.Fatal("failed to remove short name by qualified name")
+	}
+	entries, err = readEntries(false)
+	if err != nil || len(entries) != 2 || len(entries[0].Callers) != 1 || len(entries[1].Callers) != 0 {
+		t.Fatalf("removed wrong grant %v, %v", entries, err)
+	}
+	if !removeEntry(args("slack-prod", "slack.post_as")) {
+		t.Fatal("failed to remove named capability")
+	}
+	entries, err = readEntries(false)
+	if err != nil || len(entries[0].Callers) != 0 {
+		t.Fatal("kept a revoked grant", entries, err)
+	}
+}

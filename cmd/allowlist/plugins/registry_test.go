@@ -123,3 +123,16 @@ func snapshotRegistry(t *testing.T) func() {
 		}
 	}
 }
+
+func TestCapabilityName(t *testing.T) {
+	for _, tc := range []struct{ integration, input, want string }{
+		{"slack", "slack.post_as", "post_as"},
+		{"slack-dev", "slack.post_as", "slack.post_as"},
+		{"slack", "post_as", "post_as"},
+		{"slack", "slack.removed", "slack.removed"},
+	} {
+		if got := CapabilityName(tc.integration, tc.input); got != tc.want {
+			t.Errorf("%s on %s = %q", tc.input, tc.integration, got)
+		}
+	}
+}

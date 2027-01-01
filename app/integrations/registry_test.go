@@ -118,7 +118,7 @@ func TestGetCapabilityFallback(t *testing.T) {
 	capabilityRegistry = map[string]map[string]CapabilitySpec{}
 	t.Cleanup(func() { capabilityRegistry = orig })
 
-	spec, ok := getCapability("unknown", "capability")
+	_, spec, ok := ResolveCapability("unknown", "capability")
 	if ok {
 		t.Fatalf("expected lookup to fail, got ok")
 	}
@@ -150,5 +150,38 @@ func TestExpandCapabilitiesGlobal(t *testing.T) {
 	}
 	if _, ok := r.Methods["GET"]; !ok {
 		t.Errorf("expected GET method in rule")
+	}
+}
+
+func TestResolveQualifiedCapabilities(t *testing.T) {
+	original := capabilityRegistry
+	capabilityRegistry = map[string]map[string]CapabilitySpec{}
+	t.Cleanup(func() { capabilityRegistry = original })
+	spec := func(path string) CapabilitySpec {
+		return CapabilitySpec{Generate: func(map[string]any) ([]CallRule, error) { return []CallRule{{Path: path}}, nil }}
+	}
+	RegisterCapability("service", "read", spec("/from-service"))
+	RegisterCapability("custom", "service.read", spec("/literal"))
+	RegisterCapability(GlobalIntegration, DangerouslyAllowFullAccess, spec("/**"))
+	for _, tc := range []struct{ route, grant, name, path string }{
+		{"service", "read", "read", "/from-service"},
+		{"service", "service.read", "read", "/from-service"},
+		{"service-dev", "service.read", "service.read", "/from-service"},
+		{"custom", "service.read", "service.read", "/literal"},
+		{"alias", DangerouslyAllowFullAccess, DangerouslyAllowFullAccess, "/**"},
+	} {
+		name, _, ok := ResolveCapability(tc.route, tc.grant)
+		rules, err := GenerateCapability(tc.route, CapabilityConfig{Name: tc.grant})
+		if !ok || err != nil || len(rules) != 1 || rules[0].Path != tc.path || name != tc.name {
+			t.Fatalf("%+v, got %q, %v, %v", tc, name, rules, err)
+		}
+	}
+	for _, grant := range []string{"read", "missing.read", "service.", ".read", "service." + DangerouslyAllowFullAccess, "*." + DangerouslyAllowFullAccess, "service.service.read"} {
+		if _, err := GenerateCapability("service-dev", CapabilityConfig{Name: grant}); err == nil {
+			t.Errorf("granted %q by inference or global fallback", grant)
+		}
+	}
+	if _, err := GenerateCapability("alias", CapabilityConfig{Name: "service.read", Params: map[string]any{"extra": true}}); err == nil {
+		t.Fatal("ignored unknown parameter")
 	}
 }
