@@ -38,12 +38,14 @@ func (t *TokenAuthOut) AddAuth(ctx context.Context, r *http.Request, p interface
 	if !ok || cfg == nil || len(cfg.Secrets) == 0 {
 		return fmt.Errorf("invalid config")
 	}
-	token, err := secrets.LoadRandomSecret(ctx, cfg.Secrets)
+	token, err := secrets.PrepareSecret(ctx, cfg.Secrets, func(token string) (string, error) {
+		if strings.TrimSpace(token) == "" || !httpguts.ValidHeaderFieldValue(token) {
+			return "", fmt.Errorf("empty or invalid outgoing token")
+		}
+		return token, nil
+	})
 	if err != nil {
 		return err
-	}
-	if strings.TrimSpace(token) == "" || !httpguts.ValidHeaderFieldValue(token) {
-		return fmt.Errorf("empty or invalid outgoing token")
 	}
 	r.Header.Set(cfg.Header, cfg.Prefix+token)
 	return nil

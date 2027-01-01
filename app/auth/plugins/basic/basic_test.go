@@ -405,6 +405,18 @@ func TestBasicValidatesHeaderAndSecret(t *testing.T) {
 	if err := out.AddAuth(t.Context(), r, cfg); err == nil || len(r.Header) != 0 {
 		t.Fatal("invalid secret emitted")
 	}
+	cfg, err = out.ParseParams(map[string]any{"secrets": []string{"dangerousLiteral:invalid", "dangerousLiteral:user:valid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 16 {
+		if err := out.AddAuth(t.Context(), r, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if user, pass, ok := r.BasicAuth(); !ok || user != "user" || pass != "valid" {
+			t.Fatal("did not select valid credentials")
+		}
+	}
 }
 
 func TestBasicExplicitPrefixCase(t *testing.T) {

@@ -32,14 +32,15 @@ func (b *BasicAuthOut) AddAuth(ctx context.Context, r *http.Request, p interface
 	if !ok || cfg == nil || len(cfg.Secrets) == 0 {
 		return fmt.Errorf("invalid config")
 	}
-	cred, err := secrets.LoadRandomSecret(ctx, cfg.Secrets)
+	enc, err := secrets.PrepareSecret(ctx, cfg.Secrets, func(cred string) (string, error) {
+		if _, valid := splitCredentials([]byte(cred)); !valid {
+			return "", fmt.Errorf("invalid basic credentials")
+		}
+		return base64.StdEncoding.EncodeToString([]byte(cred)), nil
+	})
 	if err != nil {
 		return err
 	}
-	if _, valid := splitCredentials([]byte(cred)); !valid {
-		return fmt.Errorf("invalid basic credentials")
-	}
-	enc := base64.StdEncoding.EncodeToString([]byte(cred))
 	r.Header.Set(cfg.Header, cfg.Prefix+enc)
 	return nil
 }

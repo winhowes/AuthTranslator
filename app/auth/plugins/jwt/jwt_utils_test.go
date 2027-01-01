@@ -735,3 +735,26 @@ func TestJWTSigningAndVerificationKeyRotation(t *testing.T) {
 		last = token
 	}
 }
+
+func TestJWTSelectsOnlyUsableSigningKeys(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	const name = "JWT_OVERLAP_KEY"
+	t.Setenv(name, signingSecret)
+	s, err := NewSigner([]string{"dangerousLiteral:short", "env:" + name}, SigningOptions{Algorithm: "HS256"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 16 {
+		raw, err := s.Sign(t.Context(), "caller")
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkSignedToken(t, raw, "HS256", []byte(signingSecret))
+	}
+	t.Setenv(name, "also short")
+	secrets.ClearCache()
+	if raw, err := s.Sign(t.Context(), "caller"); err == nil || raw != "" {
+		t.Fatal("reused a retired key when all active keys were unusable")
+	}
+}

@@ -49,7 +49,7 @@ Reload after rotating the bundle. An unreadable source or a bundle without a rea
 
 Use `secrets: [env:CURRENT, env:NEXT]` for interchangeable credentials with the same permissions. Incoming `token` and `jwt` checks accept either key. Keep old verification keys until previously issued tokens expire.
 
-Outgoing `token`, `basic`, `jwt`, `hmac_signature` and `url_path` start at a random entry. If it’s missing, empty or unavailable, the proxy tries each remaining entry once. A loaded key must pass format checks. The proxy never resends a request with another credential. [OAuth grants](oauth2.md) use separate references.
+Outgoing `token`, `basic`, `jwt`, `hmac_signature` and `url_path` start at a random entry. The proxy skips unavailable, empty or malformed values and tries each reference at most once. It signs and sends only after selecting a usable credential. An upstream rejection never triggers a retry with another key. [OAuth grants](oauth2.md) use separate references.
 
 ## Request headers and trailers
 

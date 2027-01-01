@@ -66,3 +66,23 @@ func TestWebhookHMACConstructionFailure(t *testing.T) {
 		t.Fatal("signed without a secret")
 	}
 }
+
+func TestSignHMACSkipsRejectedKey(t *testing.T) {
+	t.Setenv("HOOK_NEXT_A", "one valid signing key")
+	t.Setenv("HOOK_NEXT_B", "one valid signing key")
+	body := []byte("payload")
+	first := true
+	factory := func() hash.Hash {
+		if first {
+			first = false
+			panic("runtime rejected the first key")
+		}
+		return sha256.New()
+	}
+	got, err := SignHMAC(t.Context(), []string{"env:HOOK_NEXT_A", "env:HOOK_NEXT_B"}, factory, body)
+	want := hmac.New(sha256.New, []byte("one valid signing key"))
+	want.Write(body)
+	if err != nil || !hmac.Equal(got, want.Sum(nil)) {
+		t.Fatal("did not sign with the available key", err)
+	}
+}

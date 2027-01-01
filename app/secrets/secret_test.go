@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -267,5 +268,50 @@ func TestLoadRandomSecretRotation(t *testing.T) {
 		if value, err := secrets.LoadRandomSecret(ctx, refs); !errors.Is(err, context.Canceled) || value != "" || len(p.seen) != 1 {
 			t.Fatal("attempted another reference for a canceled caller", err)
 		}
+	}
+}
+
+func TestPrepareSecret(t *testing.T) {
+	t.Setenv("PREPARE_FIRST", "first")
+	t.Setenv("PREPARE_SECOND", "second")
+	refs := []string{"env:PREPARE_FIRST", "env:PREPARE_SECOND"}
+	invalid := errors.New("unsupported format")
+	var first string
+	calls := 0
+	n, err := secrets.PrepareSecret(t.Context(), refs, func(raw string) (int, error) {
+		calls++
+		if calls == 1 {
+			first = raw
+			return 42, invalid
+		}
+		if raw == first {
+			t.Fatal("retried the rejected value")
+		}
+		return 7, nil
+	})
+	if err != nil || calls != 2 || n != 7 {
+		t.Fatalf("selection: result %d, error %v, %d attempts", n, err, calls)
+	}
+	n, err = secrets.PrepareSecret(t.Context(), append(refs, "missing-source:id"), func(string) (int, error) {
+		return 42, invalid
+	})
+	if n != 0 || !errors.Is(err, invalid) {
+		t.Fatal("returned a rejected result or lost the format error", n, err)
+	}
+	for _, result := range []error{nil, invalid} {
+		ctx, cancel := context.WithCancel(t.Context())
+		calls = 0
+		n, err = secrets.PrepareSecret(ctx, refs, func(string) (int, error) {
+			calls++
+			cancel()
+			return 42, result
+		})
+		cancel()
+		if n != 0 || calls != 1 || !errors.Is(err, context.Canceled) {
+			t.Fatal("continued after cancellation", n, err, calls)
+		}
+	}
+	if v, err := secrets.LoadRandomSecret(t.Context(), []string{"file:" + filepath.Join(t.TempDir(), "private-key")}); v != "" || err == nil || strings.Contains(err.Error(), "private-key") {
+		t.Fatal("returned provider error details")
 	}
 }

@@ -38,12 +38,14 @@ func (u *URLPathAuthOut) AddAuth(ctx context.Context, r *http.Request, p interfa
 	if !ok || cfg == nil || len(cfg.Secrets) == 0 {
 		return fmt.Errorf("invalid config")
 	}
-	sec, err := secrets.LoadRandomSecret(ctx, cfg.Secrets)
+	sec, err := secrets.PrepareSecret(ctx, cfg.Secrets, func(sec string) (string, error) {
+		if !authplugins.ValidPathSegment(sec) {
+			return "", fmt.Errorf("invalid URL credential segment")
+		}
+		return sec, nil
+	})
 	if err != nil {
 		return err
-	}
-	if !authplugins.ValidPathSegment(sec) {
-		return fmt.Errorf("invalid URL credential segment")
 	}
 	raw := r.URL.EscapedPath()
 	if !strings.HasSuffix(raw, "/") {
