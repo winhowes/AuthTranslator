@@ -22,7 +22,7 @@ The proxy reads the value from its own environment. With the [default token sett
 | `vault:secret/data/reports` | Set `VAULT_ADDR` and `VAULT_TOKEN`. Use HTTPS or loopback HTTP. Supply the path after `/v1/`. Store a string under `value` in KV v1 or v2. |
 | `azure:https://acme.vault.azure.net/secrets/reports` | Set `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. Optionally append `/<version>`. The proxy sets the [API version](https://github.com/Azure/azure-sdk-for-go/blob/main/sdk/security/keyvault/azsecrets/client.go#L178-L216). |
 | `gcp:projects/p/locations/global/keyRings/r/cryptoKeys/k:BASE64` | Replace `BASE64` with Cloud KMS ciphertext. Grant the metadata service identity permission to decrypt with this key. |
-| `aws:BASE64` | Legacy **local** AES-GCM envelope. Set `AWS_KMS_KEY` to a base64-encoded 32-byte key. This provider makes no AWS KMS calls. |
+| `aws:BASE64` | Legacy **local** AES-256-GCM envelope. Encode the 12-byte nonce, ciphertext and 16-byte tag together in base64. Set `AWS_KMS_KEY` to a base64-encoded 32-byte key. No AWS KMS call is made. |
 | `keychain:github-cli#octocat` | macOS Keychain via `security` with `service#account`. |
 | `secretservice:service=reports,user=bot` | Linux Secret Service via `secret-tool` with comma-separated attributes. |
 | `wincred:reports#utf16le` | Windows Credential Manager generic credential. Choose `#raw` (default), `#utf8` or `#utf16le`. |

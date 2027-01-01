@@ -6,27 +6,23 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
-func encryptAWS(t *testing.T, key []byte, plaintext string) string {
+func encryptAWS(t testing.TB, key []byte, plaintext string) string {
 	t.Helper()
-	nonce := make([]byte, 12)
-	for i := range nonce {
-		nonce[i] = byte(i)
-	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		t.Fatalf("cipher: %v", err)
 	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		t.Fatalf("gcm: %v", err)
 	}
-	ct := gcm.Seal(nil, nonce, []byte(plaintext), nil)
-	ct = append(nonce, ct...)
+	ct := gcm.Seal(nil, nil, []byte(plaintext), nil)
 	return base64.StdEncoding.EncodeToString(ct)
 }
 
@@ -181,5 +177,25 @@ func TestLegacyKeyRotation(t *testing.T) {
 	}
 	if got, err := secrets.LoadSecret(t.Context(), ref2); err != nil || got != "second" {
 		t.Fatalf("rotated key unavailable: %v", err)
+	}
+}
+
+func BenchmarkLocalEnvelope(b *testing.B) {
+	key := make([]byte, 32)
+	b.Setenv("AWS_KMS_KEY", base64.StdEncoding.EncodeToString(key))
+	p := &awsKMSPlugin{}
+	for _, size := range []int{48, 2048, 16384} {
+		b.Run(fmt.Sprintf("%d", size), func(b *testing.B) {
+			raw := strings.Repeat("v", size)
+			id := encryptAWS(b, key, raw)
+			ctx := b.Context()
+			b.ReportAllocs()
+			b.SetBytes(int64(size))
+			for b.Loop() {
+				if got, err := p.Load(ctx, id); err != nil || got != raw {
+					b.Fatal("unexpected plaintext", err)
+				}
+			}
+		})
 	}
 }
