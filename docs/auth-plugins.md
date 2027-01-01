@@ -162,6 +162,8 @@ incoming_auth:
       public_origin: https://hooks.example.org
 ```
 
+In [Go’s FIPS-only mode](https://go.dev/doc/security/fips140), `-check` rejects SHA-1 webhooks. HMAC keys shorter than 14 bytes fail at request time. Use a strong random key and the algorithm your provider specifies.
+
 Set `public_origin` when a gateway changes Twilio's external scheme or host. It must be HTTPS. Otherwise the proxy uses listener TLS and Host. Keep the escaped path and query intact. Use unique URL-encoded form names or, for raw bodies, one signed `bodySHA256` query parameter with the hex SHA-256 digest.
 
 ## `url_path`

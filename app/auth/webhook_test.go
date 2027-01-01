@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"hash"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -42,5 +43,26 @@ func TestBodyHMAC(t *testing.T) {
 	bad := &http.Request{Header: req.Header, Body: errReadCloser{}}
 	if cfg.Verify(t.Context(), bad, "v1:123:") {
 		t.Fatal("ignored body error")
+	}
+}
+
+func TestWebhookHMACConstructionFailure(t *testing.T) {
+	t.Setenv("HOOK_HMAC_TEST", "test shared secret")
+	refs := []string{"env:HOOK_HMAC_TEST"}
+	body := []byte("message")
+	shared := sha256.New()
+	reused := func() hash.Hash { return shared }
+	if sig, err := SignHMAC(t.Context(), refs, reused, body); err == nil || sig != nil {
+		t.Fatal("signed with an unavailable hash")
+	}
+	if VerifyHMAC(t.Context(), refs, reused, nil, body) {
+		t.Fatal("empty result verified after MAC construction failed")
+	}
+	sig, err := SignHMAC(t.Context(), refs, sha256.New, body)
+	if err != nil || !VerifyHMAC(t.Context(), refs, sha256.New, sig, body[:2], body[2:]) {
+		t.Fatal("unrelated requests failed after MAC rejection", err)
+	}
+	if sig, err := SignHMAC(t.Context(), nil, sha256.New, body); err == nil || sig != nil {
+		t.Fatal("signed without a secret")
 	}
 }

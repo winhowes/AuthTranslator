@@ -17,7 +17,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
-	"github.com/winhowes/AuthTranslator/app/secrets"
+	"github.com/winhowes/AuthTranslator/app/internal/cryptopolicy"
 )
 
 type twilioSigParams struct {
@@ -56,8 +56,8 @@ func (t *TwilioSignatureAuth) ParseParams(m map[string]interface{}) (interface{}
 	if p.Algo == "" {
 		p.Algo = "sha1"
 	}
-	if p.Algo != "sha1" && p.Algo != "sha256" {
-		return nil, fmt.Errorf("Twilio algo must be sha1 or sha256")
+	if p.Algo != "sha256" && (p.Algo != "sha1" || !cryptopolicy.SHA1Available()) {
+		return nil, fmt.Errorf("unsupported or unavailable Twilio signature algorithm %q", p.Algo)
 	}
 	if p.PublicOrigin != "" {
 		u, err := url.Parse(p.PublicOrigin)
@@ -172,18 +172,7 @@ func (t *TwilioSignatureAuth) Authenticate(ctx context.Context, r *http.Request,
 	if !ok {
 		return false
 	}
-	for _, ref := range cfg.Secrets {
-		secret, err := secrets.LoadSecret(ctx, ref)
-		if err != nil {
-			continue
-		}
-		mac := hmac.New(newHash, []byte(secret))
-		mac.Write([]byte(base))
-		if hmac.Equal(mac.Sum(nil), got) {
-			return true
-		}
-	}
-	return false
+	return authplugins.VerifyHMAC(ctx, cfg.Secrets, newHash, got, []byte(base))
 }
 
 func (t *TwilioSignatureAuth) StripAuth(r *http.Request, params interface{}) {

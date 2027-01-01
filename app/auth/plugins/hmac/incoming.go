@@ -12,6 +12,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/internal/cryptopolicy"
 )
 
 // signatureParams configures generic HMAC signing and verification.
@@ -36,14 +37,15 @@ func (h *HMACSignatureAuth) OptionalParams() []string { return []string{"header"
 func hashFunc(algo string) (func() hash.Hash, error) {
 	switch algo {
 	case "sha1":
-		return sha1.New, nil
+		if cryptopolicy.SHA1Available() {
+			return sha1.New, nil
+		}
 	case "sha256", "":
 		return sha256.New, nil
 	case "sha512":
 		return sha512.New, nil
-	default:
-		return nil, fmt.Errorf("unsupported algo %s", algo)
 	}
+	return nil, fmt.Errorf("unsupported or unavailable HMAC algorithm %q", algo)
 }
 
 func (h *HMACSignatureAuth) ParseParams(m map[string]interface{}) (interface{}, error) {

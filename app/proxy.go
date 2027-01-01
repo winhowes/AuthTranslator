@@ -24,6 +24,7 @@ const (
 	internalReasonInvalidDestination     = "invalid_destination"
 	internalReasonInvalidRoute           = "invalid_request_target"
 	internalReasonInvalidUpgrade         = "invalid_websocket_upgrade"
+	internalReasonWebSocketUnavailable   = "websocket_unavailable"
 	internalReasonOutgoingAuthFailure    = "outgoing_auth_failure"
 	internalReasonNoProxyConfigured      = "no_proxy_configured"
 )
@@ -33,6 +34,23 @@ func rejectTarget(w http.ResponseWriter, integration string) {
 	w.Header().Set(upstreamErrorHeader, "false")
 	w.Header().Set(errorReasonHeader, "invalid request target")
 	http.Error(w, "Bad Request: invalid request target", http.StatusBadRequest)
+}
+
+func rejectWebSocket(w http.ResponseWriter, integration string, status int) {
+	reason, metric := "invalid websocket upgrade", internalReasonInvalidUpgrade
+	switch status {
+	case http.StatusUpgradeRequired:
+		reason = "websocket upgrade required"
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", "websocket")
+		w.Header().Set("Sec-Websocket-Version", "13")
+	case http.StatusNotImplemented:
+		reason, metric = "websocket handshake unavailable", internalReasonWebSocketUnavailable
+	}
+	metrics.IncInternalResponse(integration, status, metric)
+	w.Header().Set(upstreamErrorHeader, "false")
+	w.Header().Set(errorReasonHeader, reason)
+	http.Error(w, http.StatusText(status)+": "+reason, status)
 }
 
 // proxyHandler handles incoming requests and proxies them according to the integration.
@@ -199,15 +217,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	isWebSocket, status := webSocketHandshake(r, resolvedDest.Scheme)
 	if status != 0 {
-		metrics.IncInternalResponse(integ.Name, status, internalReasonInvalidUpgrade)
-		w.Header().Set(upstreamErrorHeader, "false")
-		w.Header().Set(errorReasonHeader, "invalid websocket upgrade")
-		if status == http.StatusUpgradeRequired {
-			w.Header().Set("Connection", "Upgrade")
-			w.Header().Set("Upgrade", "websocket")
-			w.Header().Set("Sec-Websocket-Version", "13")
-		}
-		http.Error(w, "WebSocket upgrade required", status)
+		rejectWebSocket(w, integ.Name, status)
 		return
 	}
 	// Keep the client-facing target on the stack until a hook needs it.

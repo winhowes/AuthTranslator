@@ -8,6 +8,7 @@ import (
 	"net/http/httputil"
 	"strings"
 
+	"github.com/winhowes/AuthTranslator/app/internal/cryptopolicy"
 	"github.com/winhowes/AuthTranslator/app/internal/tlsconfig"
 	"golang.org/x/net/http/httpguts"
 )
@@ -86,6 +87,10 @@ func stripConnectionHeaders(h http.Header) bool {
 	return true
 }
 
+// RFC 6455 requires SHA-1 for the public challenge. The runtime policy
+// cannot change after startup.
+var webSocketAvailable = cryptopolicy.SHA1Available()
+
 func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
 	if len(r.Header.Values("Upgrade")) == 0 {
 		if scheme == "ws" || scheme == "wss" {
@@ -115,6 +120,9 @@ func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
 	}
 	if _, ok := offeredProtocols(r.Header); !ok || !validExtensions(r.Header.Values("Sec-Websocket-Extensions"), nil) {
 		return false, http.StatusBadRequest
+	}
+	if !webSocketAvailable {
+		return false, http.StatusNotImplemented
 	}
 	return true, 0
 }
@@ -209,7 +217,7 @@ func validWebSocketResponse(resp *http.Response) bool {
 	req, h := resp.Request, resp.Header
 	// Upgrades require HTTP/1.1. Informational responses have no HTTP
 	// message body, including a 101 followed by WebSocket frames.
-	if resp.ProtoMajor != 1 || resp.ProtoMinor != 1 || resp.ContentLength > 0 ||
+	if !webSocketAvailable || resp.ProtoMajor != 1 || resp.ProtoMinor != 1 || resp.ContentLength > 0 ||
 		req.Method != http.MethodGet || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") ||
 		len(req.Header.Values("Sec-Websocket-Key")) != 1 ||
 		len(h.Values("Upgrade")) != 1 || !strings.EqualFold(h.Get("Upgrade"), "websocket") ||
