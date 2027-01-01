@@ -265,6 +265,9 @@ func TestCustomAPI(t *testing.T) {
 		{"oauth2", "https://orders.example.org/v1", []string{"-token-url", "https://id.example.org/token", "-client-id", "orders", "-client-secret", "env:SECRET", "-client-auth", "basic", "-scope", "orders.read orders.write", "-resource", "https://orders.example.org", "-audience", "primary"}, map[string]any{
 			"token_url": "https://id.example.org/token", "client_id": "orders", "client_secret": "env:SECRET", "client_auth": "basic", "scope": "orders.read orders.write", "resource": "https://orders.example.org", "audience": "primary",
 		}},
+		{"oauth2", "https://reports.example.org", []string{"-token-url", "https://id.example.org/token", "-client-id", "worker", "-tls-ca", "file:/id-roots.pem", "-tls-cert", "env:CERT", "-tls-key", "env:KEY"}, map[string]any{
+			"token_url": "https://id.example.org/token", "client_id": "worker", "tls_ca": "file:/id-roots.pem", "tls_cert": "env:CERT", "tls_key": "env:KEY",
+		}},
 		{"oauth2", "https://*.example.org", []string{"-token-url", "https://id.example.org/token", "-refresh-token", "file:/grant", "-client-auth", "none"}, map[string]any{"token_url": "https://id.example.org/token", "refresh_token": "file:/grant", "client_auth": "none"}},
 	} {
 		t.Run(tc.command, func(t *testing.T) {

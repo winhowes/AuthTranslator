@@ -87,7 +87,8 @@ func (c *referenceChange) apply(steps []plugins.AuthPluginConfig) {
 func credentialField(plugin, field string) bool {
 	switch plugin {
 	case "oauth2":
-		return field == "client_secret" || field == "refresh_token" || field == "subject_token" || field == "actor_token"
+		return field == "client_secret" || field == "refresh_token" || field == "subject_token" || field == "actor_token" ||
+			field == "tls_ca" || field == "tls_cert" || field == "tls_key"
 	case "mtls":
 		return field == "cert" || field == "key"
 	case "find_replace":

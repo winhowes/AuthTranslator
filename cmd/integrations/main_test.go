@@ -795,6 +795,9 @@ func TestRotateAuthReferences(t *testing.T) {
           grant_type: token_exchange
           client_id: api
           Client_Secret: env:OLD
+          tls_ca: env:OLD
+          tls_cert: env:OLD
+          tls_key: env:OLD
           actor_token: env:OLD
           subject_token: env:OLD
           scopes: [read, export]
@@ -837,7 +840,7 @@ func TestRotateAuthReferences(t *testing.T) {
 	route.IncomingAuth[0].Params["Secrets"].([]any)[0] = replacement
 	auth := route.OutgoingAuth
 	auth[0].Params["secrets"].([]any)[1] = replacement
-	for _, key := range []string{"Client_Secret", "actor_token", "subject_token"} {
+	for _, key := range []string{"Client_Secret", "tls_ca", "tls_cert", "tls_key", "actor_token", "subject_token"} {
 		auth[1].Params[key] = replacement
 	}
 	auth[2].Params["client_assertion"].(map[string]any)["SeCreTs"].([]any)[0] = replacement
@@ -856,7 +859,7 @@ func TestRotateAuthReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := captureOutput(func() { err = rotate(args) })
-	if err != nil || !strings.Contains(out, "Updated 10 secret references on svc") {
+	if err != nil || !strings.Contains(out, "Updated 13 secret references on svc") {
 		t.Fatalf("rotate: %v %q", err, out)
 	}
 	got, err := readConfig()

@@ -42,7 +42,7 @@ outgoing_auth:
 
 | `grant_type` | Use | Required inputs |
 | --- | --- | --- |
-| `client_credentials` | Authenticate a service. This is the default. | `client_id` and `client_secret` or a private key client assertion. |
+| `client_credentials` | Authenticate a service. This is the default. | `client_id` and a secret, signed assertion or client certificate. |
 | `refresh_token` | Use an existing grant. Inferred if `refresh_token` is set without `grant_type`. | A `refresh_token` secret reference and any client authentication required by the issuer. |
 | `jwt_bearer` | Present a signed [JWT bearer grant](https://www.rfc-editor.org/rfc/rfc7523). | `assertion` with `issuer`, `subject` and signing `secrets`. |
 | `token_exchange` | Exchange credentials using [OAuth token exchange](https://www.rfc-editor.org/rfc/rfc8693). | Exactly one of `subject_token` (secret reference) or `subject_token_from_caller: true`. |
@@ -91,10 +91,25 @@ Use [secret references](secret-backends.md) for `client_secret` and signing keys
 | `basic` | Form-encoded client ID and secret in HTTP Basic. Default for introspection. |
 | `body` | ID and secret in form fields. Default for outbound grants. |
 | `none` | Optional client ID with no secret. Only for providers that allow an unauthenticated grant. Unavailable for introspection and client credentials. |
+| `tls_client_auth`, `self_signed_tls_client_auth` | Set `client_id`, `tls_cert` and `tls_key`. Omit `client_secret`. A certificate pair without a secret defaults to `tls_client_auth`. |
 | `private_key_jwt` | Set `client_id` and `client_assertion` with an asymmetric `algorithm` and private key `secrets`. |
 | `client_secret_jwt` | Set `client_id` and `client_secret`. Defaults to HS256. Set `client_assertion.algorithm` to HS384 or HS512 if required by the issuer. The minimum secret sizes are 32, 48 and 64 bytes respectively. |
 
 `assertion` supplies a grant. `client_assertion` authenticates the client and uses `client_id` for both issuer and subject. Each accepts [JWT options](auth-plugins.md#outbound-jwt), defaults its audience to the endpoint URL and gets a fresh token ID.
+
+### Private CAs and mutual TLS
+
+Set these [secret references](secret-backends.md) inside the OAuth plugin’s `params` for its token or introspection endpoint. Use the issuer’s [mTLS endpoint](https://www.rfc-editor.org/rfc/rfc8705.html#section-5) if it has one.
+
+```yaml
+client_id: reports-reader
+client_auth: tls_client_auth
+tls_cert: file:/run/secrets/client.pem
+tls_key: file:/run/secrets/client.key
+tls_ca: file:/run/secrets/issuer-ca.pem
+```
+
+`tls_ca` replaces system roots for this provider only. Omit it for a public CA. You can use it without a client certificate. TLS settings require HTTPS and load at startup, `-check` and reload. For certificate-bound access tokens, configure the same certificate separately on the [upstream mTLS step](auth-plugins.md#inbound-mtls).
 
 ## Caching, rotation and failures
 

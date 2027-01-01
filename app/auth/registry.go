@@ -17,6 +17,14 @@ type IncomingAuthPlugin interface {
 	OptionalParams() []string
 }
 
+// ProviderConfig lets a parsed plugin own a private HTTP connection pool.
+// The proxy prepares it before publishing a route and retires idle
+// connections on replacement without interrupting active requests.
+type ProviderConfig interface {
+	PrepareProvider() error
+	CloseIdleConnections()
+}
+
 // Identifier is implemented by incoming auth plugins that can derive a caller
 // identifier from the request. The identifier is used by allowlist checks.
 type Identifier interface {

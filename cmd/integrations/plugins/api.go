@@ -109,20 +109,24 @@ func oauthAPI(args []string) (Integration, error) {
 	f := newAPIFlags(&oauth2.OAuth2{})
 	f.option("token-url", "OAuth token endpoint URL")
 	f.option("client-id", "OAuth client ID")
-	f.option("client-auth", "client authentication method (body, basic, client_secret_jwt or none)")
-	clientSecret := f.secret("client-secret", "client secret reference, e.g. env:CLIENT_SECRET")
-	refresh := f.secret("refresh-token", "refresh token reference to use instead of client credentials")
+	f.option("client-auth", "client auth (body, basic, client_secret_jwt, tls_client_auth, self_signed_tls_client_auth or none)")
+	refs := map[string]*string{
+		"client_secret": f.secret("client-secret", "client secret reference, e.g. env:CLIENT_SECRET"),
+		"refresh_token": f.secret("refresh-token", "refresh token reference to use instead of client credentials"),
+		"tls_ca":        f.secret("tls-ca", "PEM CA bundle reference for the token endpoint"),
+		"tls_cert":      f.secret("tls-cert", "client certificate reference for the token endpoint"),
+		"tls_key":       f.secret("tls-key", "client key reference for the token endpoint"),
+	}
 	f.option("scope", "space-separated scopes")
 	f.option("audience", "requested audience")
 	f.option("resource", "resource URI")
 	if err := f.parse(args); err != nil {
 		return Integration{}, err
 	}
-	if *clientSecret != "" {
-		f.params["client_secret"] = *clientSecret
-	}
-	if *refresh != "" {
-		f.params["refresh_token"] = *refresh
+	for key, ref := range refs {
+		if *ref != "" {
+			f.params[key] = *ref
+		}
 	}
 	return f.route()
 }

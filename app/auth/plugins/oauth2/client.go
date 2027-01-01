@@ -21,8 +21,9 @@ import (
 
 const providerTimeout = 5 * time.Second
 
-// HTTPClient can be replaced by tests or an embedding application with a
-// client that trusts its private CA. Endpoint redirects are always disabled.
+// HTTPClient is the default for providers without custom TLS settings.
+// Each custom trust bundle or client certificate gets its own transport.
+// Endpoint redirects are always disabled.
 var HTTPClient = &http.Client{Timeout: providerTimeout}
 
 type assertionConfig struct {
@@ -53,6 +54,10 @@ type clientParams struct {
 	ClientSecret    string           `json:"client_secret"`
 	ClientAuth      string           `json:"client_auth"`
 	ClientAssertion *assertionConfig `json:"client_assertion"`
+	TLSCA           string           `json:"tls_ca"`
+	TLSCert         string           `json:"tls_cert"`
+	TLSKey          string           `json:"tls_key"`
+	tlsClient       func() (*http.Client, error)
 	signer          *jwt.Signer
 }
 
@@ -77,6 +82,10 @@ func (c *clientParams) prepare(endpoint string) error {
 	case "none":
 		if c.ClientSecret != "" {
 			return errors.New("client_secret cannot be used with client_auth none")
+		}
+	case tlsClientAuth, selfSignedTLSClientAuth:
+		if c.ClientID == "" || c.TLSCert == "" || c.ClientSecret != "" {
+			return errors.New("certificate client authentication requires client_id, tls_cert and tls_key without client_secret")
 		}
 	case "private_key_jwt", "client_secret_jwt":
 		if c.ClientID == "" {
@@ -112,13 +121,15 @@ func (c *clientParams) prepare(endpoint string) error {
 	default:
 		return errors.New("unsupported client_auth")
 	}
-	return nil
+	return c.prepareTLS(endpoint)
 }
 
 func (c *clientParams) SecretRefs() []string {
 	var refs []string
-	if c.ClientSecret != "" {
-		refs = append(refs, c.ClientSecret)
+	for _, ref := range []string{c.ClientSecret, c.TLSCA, c.TLSCert, c.TLSKey} {
+		if ref != "" {
+			refs = append(refs, ref)
+		}
 	}
 	if c.ClientAssertion != nil {
 		refs = append(refs, c.ClientAssertion.Secrets...)
@@ -174,8 +185,16 @@ func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url
 	return req, nil
 }
 
-func post(req *http.Request) (map[string]any, error) {
-	body, _, err := credentials.Request(HTTPClient, req)
+func (c *clientParams) post(req *http.Request) (map[string]any, error) {
+	client := HTTPClient
+	if c.tlsClient != nil {
+		var err error
+		client, err = c.tlsClient()
+		if err != nil {
+			return nil, err
+		}
+	}
+	body, _, err := credentials.Request(client, req)
 	if err != nil {
 		return nil, err
 	}
