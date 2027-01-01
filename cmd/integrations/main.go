@@ -107,11 +107,20 @@ func addIntegration(i plugins.Integration) {
 		}
 	}
 	list = append(list, i)
-	if err := writeConfig(list); err != nil {
+	if err := saveRoute(list, len(list)-1); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	fmt.Println("integration added")
+}
+
+// Updates can inherit an existing verifier. Check the resulting route,
+// without evaluating or changing unrelated entries in the file.
+func saveRoute(list []plugins.Integration, index int) error {
+	if err := plugins.ValidateDelegation(list[index]); err != nil {
+		return err
+	}
+	return writeConfig(list)
 }
 
 // Builders that only rotate outbound credentials do not own the inbound
@@ -127,7 +136,7 @@ func compatibleAuth(current, replacement []plugins.AuthPluginConfig) bool {
 // Selecting a header resets its prefix to the raw-token default.
 func preserveCallerOptions(current, replacement []plugins.AuthPluginConfig) {
 	if len(current) != 1 || len(replacement) != 1 ||
-		current[0].Type != "token" || replacement[0].Type != "token" || replacement[0].Params == nil {
+		current[0].Type != replacement[0].Type || (current[0].Type != "token" && current[0].Type != "jwt") || replacement[0].Params == nil {
 		return
 	}
 	params := replacement[0].Params
@@ -136,8 +145,13 @@ func preserveCallerOptions(current, replacement []plugins.AuthPluginConfig) {
 		if authplugins.HasParam(params, key) {
 			continue
 		}
-		if strings.EqualFold(key, "caller_id") || (!newHeader && (strings.EqualFold(key, "header") || strings.EqualFold(key, "prefix"))) {
+		switch strings.ToLower(key) {
+		case "caller_id", "issuer", "audience", "require_exp", "leeway", "require_certificate_binding":
 			params[key] = value
+		case "header", "prefix":
+			if !newHeader {
+				params[key] = value
+			}
 		}
 	}
 }
@@ -149,7 +163,7 @@ func updateIntegration(i plugins.Integration) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	found := false
+	edited := len(list)
 	for idx := range list {
 		if strings.EqualFold(list[idx].Name, i.Name) {
 			// Keep operator-defined rate limits and transport tuning.
@@ -170,14 +184,14 @@ func updateIntegration(i plugins.Integration) {
 			if len(i.OutgoingAuth) != 0 {
 				existing.OutgoingAuth = i.OutgoingAuth
 			}
-			found = true
+			edited = idx
 			break
 		}
 	}
-	if !found {
+	if edited == len(list) {
 		list = append(list, i)
 	}
-	if err := writeConfig(list); err != nil {
+	if err := saveRoute(list, edited); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

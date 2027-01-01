@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 
-	"github.com/winhowes/AuthTranslator/app/auth/plugins/token"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
 )
@@ -23,10 +22,7 @@ type presetFlags struct {
 func newPresetFlags(name string) *presetFlags {
 	f := &presetFlags{FlagSet: flag.NewFlagSet(name, flag.ContinueOnError)}
 	f.StringVar(&f.name, "name", name, "integration name")
-	f.secret("caller-token", "caller token reference, e.g. env:CALLER_TOKEN (default scheme Bearer)")
-	f.String("caller-id", "", "caller ID for policy and signing, shared by holders of the caller token")
-	f.String("caller-header", "", "read the raw caller token from this header, e.g. X-API-Key")
-	f.String("caller-prefix", "", "prefix before the caller token, e.g. 'Token '")
+	f.callerFlags()
 	return f
 }
 
@@ -41,7 +37,7 @@ func (f *presetFlags) apiToken() *string {
 
 func (f *presetFlags) webhook(name string) *string {
 	f.webhookFlag = name
-	return f.secret(name, "webhook signing secret reference instead of -caller-token")
+	return f.secret(name, "webhook signing secret reference instead of caller credentials")
 }
 
 func (f *presetFlags) parse(args []string) error {
@@ -58,31 +54,7 @@ func (f *presetFlags) parse(args []string) error {
 		}
 	}
 
-	ref, hasToken := values["caller-token"]
-	if f.webhookFlag != "" {
-		if _, hasWebhook := values[f.webhookFlag]; hasWebhook == hasToken {
-			return fmt.Errorf("choose -caller-token for API calls or -%s for signed webhooks", f.webhookFlag)
-		}
-	}
-
-	params := make(map[string]any)
-	for option, field := range map[string]string{"caller-id": "caller_id", "caller-header": "header", "caller-prefix": "prefix"} {
-		if value, set := values[option]; set {
-			params[field] = value
-		}
-	}
-	if !hasToken {
-		if len(params) != 0 {
-			return errors.New("-caller-id, -caller-header and -caller-prefix require -caller-token")
-		}
-		return nil
-	}
-	params["secrets"] = []string{ref}
-	if _, err := (&token.TokenAuth{}).ParseParams(params); err != nil {
-		return fmt.Errorf("invalid caller token settings: %w", err)
-	}
-	f.caller = []AuthPluginConfig{{Type: "token", Params: params}}
-	return nil
+	return f.configureCaller(values)
 }
 
 // For a webhook preset, parse has already selected exactly one verifier.

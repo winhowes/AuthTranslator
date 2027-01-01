@@ -236,6 +236,13 @@ func TestPresetFlagMistakes(t *testing.T) {
 		{"openai", []string{"-token", "PRIVATE"}, "env:NAME"},
 		{"gdrive", []string{"-caller-token", "bad:PRIVATE"}, "-caller-token"},
 		{"gdrive", []string{"-caller-token="}, "-caller-token"},
+		{"gdrive", []string{"-caller-token", "env:T", "-caller-jwt-key", "env:KEY"}, "choose"},
+		{"gdrive", []string{"-caller-jwt-key", "PRIVATE"}, "-caller-jwt-key"},
+		{"gdrive", []string{"-caller-jwt-key", "env:KEY"}, "-caller-algorithm"},
+		{"gdrive", []string{"-caller-jwt-key", "env:KEY", "-caller-algorithm", "PRIVATE"}, "algorithm"},
+		{"gdrive", []string{"-caller-jwt-key", "env:KEY", "-caller-id", "PRIVATE"}, "-caller-id"},
+		{"gdrive", []string{"-caller-audience", "PRIVATE"}, "-caller-jwt-key"},
+		{"slack", []string{"-caller-jwt-key", "env:KEY", "-signing-secret", "env:HOOK"}, "choose"},
 		{"gdrive", []string{"-caller-prefix="}, "-caller-token"},
 		{"gdrive", []string{"-caller-header", "X-Auth"}, "-caller-token"},
 		{"gdrive", []string{"-caller-id", "reports"}, "-caller-token"},
@@ -264,6 +271,12 @@ func TestCustomAPI(t *testing.T) {
 		}},
 		{"oauth2", "https://orders.example.org/v1", []string{"-token-url", "https://id.example.org/token", "-client-id", "orders", "-client-secret", "env:SECRET", "-client-auth", "basic", "-scope", "orders.read orders.write", "-resource", "https://orders.example.org", "-audience", "primary"}, map[string]any{
 			"token_url": "https://id.example.org/token", "client_id": "orders", "client_secret": "env:SECRET", "client_auth": "basic", "scope": "orders.read orders.write", "resource": "https://orders.example.org", "audience": "primary",
+		}},
+		{"jwt", "https://reports.example.org", []string{"-signing-key", "env:KEY", "-audience", "api", "-audience=viewer"}, map[string]any{
+			"secrets": []string{"env:KEY"}, "audience": []string{"api", "viewer"},
+		}},
+		{"oauth2", "https://orders.example.org", []string{"-token-url", "https://id.example.org/token", "-client-id", "orders", "-client-secret", "env:SECRET", "-scope", "one two", "-scope", "three", "-resource", "urn:example:orders", "-resource=https://orders.example.org", "-audience", "one", "-audience", "two", "-audience=three"}, map[string]any{
+			"token_url": "https://id.example.org/token", "client_id": "orders", "client_secret": "env:SECRET", "scope": "one two three", "resource": []string{"urn:example:orders", "https://orders.example.org"}, "audience": []string{"one", "two", "three"},
 		}},
 		{"oauth2", "https://reports.example.org", []string{"-token-url", "https://id.example.org/token", "-client-id", "worker", "-tls-ca", "file:/id-roots.pem", "-tls-cert", "env:CERT", "-tls-key", "env:KEY"}, map[string]any{
 			"token_url": "https://id.example.org/token", "client_id": "worker", "tls_ca": "file:/id-roots.pem", "tls_cert": "env:CERT", "tls_key": "env:KEY",
@@ -304,6 +317,8 @@ func TestCustomAPIRejectsInvalidOptions(t *testing.T) {
 		{"jwt", []string{"-signing-key", "env:KEY", "-algorithm", "none"}, "algorithm"},
 		{"jwt", []string{"-signing-key", "env:KEY", "-ttl", "0s"}, "ttl"},
 		{"jwt", []string{"-signing-key", "env:KEY", "-subject", "PRIVATE", "-subject-from-caller"}, "subject"},
+		{"jwt", []string{"-signing-key", "env:KEY", "-audience=", "-audience", "primary"}, "audience"},
+		{"oauth2", []string{"-token-url", "https://id.example.org/token", "-client-id", "orders", "-client-secret", "env:SECRET", "-resource", "PRIVATE", "-resource", "urn:example:orders"}, "resource"},
 		{"oauth2", nil, "token_url"},
 		{"oauth2", []string{"-token-url", "http://PRIVATE.test/token"}, "HTTPS"},
 		{"oauth2", []string{"-token-url", "https://issuer.test/token", "-client-id", "PRIVATE"}, "client_secret"},
@@ -314,6 +329,65 @@ func TestCustomAPIRejectsInvalidOptions(t *testing.T) {
 		i, err := Get(tc.command)(append([]string{"-destination", "https://api.example.org"}, tc.flags...))
 		if err == nil || i.Name != "" || !strings.Contains(err.Error(), tc.hint) || strings.Contains(err.Error(), "PRIVATE") {
 			t.Errorf("expected redacted %s error for %s, got %v", tc.hint, tc.command, err)
+		}
+	}
+}
+
+func TestCallerJWTAndExchange(t *testing.T) {
+	caller := []string{"-caller-jwt-key", "file:/keys/public.pem", "-caller-algorithm", "RS256", "-caller-issuer", "https://id.example", "-caller-audience", "proxy"}
+	for _, tc := range []struct {
+		header []string
+		prefix string
+	}{
+		{nil, ""}, {[]string{"-caller-header", "X-Auth"}, ""}, {[]string{"-caller-header", "X-Auth", "-caller-prefix", "JWT "}, "JWT "},
+	} {
+		args := append([]string{"-token", "env:UP"}, caller...)
+		route, err := Get("slack")(append(args, tc.header...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"secrets": []string{"file:/keys/public.pem"}, "algorithm": "RS256", "issuer": "https://id.example", "audience": "proxy"}
+		if tc.header != nil {
+			want["header"] = "X-Auth"
+			want["prefix"] = tc.prefix
+		}
+		if !reflect.DeepEqual(route.IncomingAuth, []AuthPluginConfig{{Type: "jwt", Params: want}}) || route.OutgoingAuth[0].Type != "token" {
+			t.Fatal(route)
+		}
+	}
+	args := []string{"-destination", "wss://api.example", "-token-url", "https://id.example/token", "-exchange-caller", "-subject-token-type", "urn:ietf:params:oauth:token-type:jwt", "-audience", "upstream", "-client-id", "proxy", "-client-secret", "env:OAUTH", "-client-auth", "basic"}
+	route, err := Get("oauth2")(append(args, caller...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"token_url": "https://id.example/token", "grant_type": "token_exchange", "subject_token_from_caller": true, "subject_token_type": "urn:ietf:params:oauth:token-type:jwt", "client_id": "proxy", "client_auth": "basic", "client_secret": "env:OAUTH", "audience": "upstream"}
+	if !reflect.DeepEqual(route.OutgoingAuth, []AuthPluginConfig{{Type: "oauth2", Params: want}}) || ValidateDelegation(route) != nil {
+		t.Fatal(route)
+	}
+	if _, err := Get("oauth2")(append(args, "-refresh-token", "env:REFRESH")); err == nil {
+		t.Fatal("accepted two grants")
+	}
+}
+
+func TestValidateDelegation(t *testing.T) {
+	exchange := AuthPluginConfig{Type: "oauth2", Params: map[string]any{"subject_token_from_caller": true}}
+	signer := AuthPluginConfig{Type: "jwt", Params: map[string]any{"subject_from_caller": true}}
+	token := AuthPluginConfig{Type: "token", Params: map[string]any{"secrets": []string{"env:CALLER"}}}
+	identified := AuthPluginConfig{Type: "token", Params: map[string]any{"secrets": []string{"env:CALLER"}, "caller_id": "bot"}}
+	introspect := AuthPluginConfig{Type: "oauth2", Params: map[string]any{"introspection_url": "https://id.example/introspect", "client_id": "reader", "client_secret": "env:KEY"}}
+	for _, tc := range []struct {
+		in   []AuthPluginConfig
+		out  AuthPluginConfig
+		hint string
+	}{
+		{nil, token, ""}, {nil, signer, "-subject-from-caller"}, {[]AuthPluginConfig{token}, signer, "-caller-id"},
+		{[]AuthPluginConfig{identified}, signer, ""}, {nil, exchange, "-exchange-caller"}, {[]AuthPluginConfig{identified}, exchange, "-caller-jwt-key"},
+		{[]AuthPluginConfig{introspect}, exchange, ""}, {[]AuthPluginConfig{{Type: "jwt"}}, exchange, "existing jwt"},
+		{[]AuthPluginConfig{{Type: "custom-linked-plugin"}}, exchange, ""},
+	} {
+		err := ValidateDelegation(Integration{IncomingAuth: tc.in, OutgoingAuth: []AuthPluginConfig{tc.out}})
+		if (err == nil) != (tc.hint == "") || err != nil && !strings.Contains(err.Error(), tc.hint) {
+			t.Errorf("%v -> %s: %v, expected %q", tc.in, tc.out.Type, err, tc.hint)
 		}
 	}
 }

@@ -66,21 +66,18 @@ Use `extra_params` for non-secret provider options. They cannot override credent
 
 ### Delegate a verified caller
 
-```yaml
-outgoing_auth:
-  - type: oauth2
-    params:
-      token_url: https://identity.example.com/token
-      grant_type: token_exchange
-      client_id: orders-proxy
-      client_auth: basic
-      client_secret: env:EXCHANGE_SECRET
-      subject_token_from_caller: true
-      subject_token_type: urn:ietf:params:oauth:token-type:access_token
-      requested_token_type: urn:ietf:params:oauth:token-type:access_token
-      audience: orders-api
-      scopes: [orders.read]
+Verify a JWT access token and exchange it for an orders token. Use a trusted signing key and the issuer and audience expected by this proxy.
+
+```sh
+go run ./cmd/integrations oauth2 -name orders -destination https://orders.example.org \
+  -caller-jwt-key file:/keys/issuer.pem -caller-algorithm RS256 \
+  -caller-issuer https://identity.example.com -caller-audience orders-proxy \
+  -exchange-caller -token-url https://identity.example.com/token \
+  -client-id orders-proxy -client-auth basic -client-secret env:EXCHANGE_SECRET \
+  -audience orders-api -scope orders.read
 ```
+
+`-exchange-caller` sets `grant_type: token_exchange` and `subject_token_from_caller: true`. The default subject type is an OAuth access token. Use `-subject-token-type` for another type URI. See [the YAML example](../examples/delegated.yaml) for introspection and a separate signed assertion.
 
 1. Authenticate the workload first, if needed. Verify the user's bearer token last with `oauth2`, `jwt` or `google_oidc`.
 2. Trust the exchange endpoint with the original token. The last verified token's ID must match the policy caller (`caller_claim` for introspection, `sub` for JWT or Google). A missing or different identity returns 403 before exchange. Caller-specific tokens are never shared or cached.

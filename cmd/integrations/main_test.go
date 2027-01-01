@@ -504,7 +504,7 @@ func TestMainUpdateBuilderError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error")
 	}
-	if !strings.Contains(string(out), "choose -caller-token for API calls or -signing-secret for signed webhooks") {
+	if !strings.Contains(string(out), "choose -caller-token or -caller-jwt-key for API calls or -signing-secret for signed webhooks") {
 		t.Fatalf("unexpected output: %s", out)
 	}
 }
@@ -586,7 +586,7 @@ func TestMainAddBuilderError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error")
 	}
-	if !strings.Contains(string(out), "choose -caller-token for API calls or -signing-secret for signed webhooks") {
+	if !strings.Contains(string(out), "choose -caller-token or -caller-jwt-key for API calls or -signing-secret for signed webhooks") {
 		t.Fatalf("unexpected output: %s", out)
 	}
 }
@@ -871,5 +871,54 @@ func TestRotateAuthReferences(t *testing.T) {
 	}
 	if err := rotate(args); err == nil {
 		t.Fatal("matched unrelated fields")
+	}
+}
+
+func TestDelegatedRouteUpdate(t *testing.T) {
+	old := *file
+	*file = filepath.Join(t.TempDir(), "config.yaml")
+	t.Cleanup(func() { *file = old })
+	build := func(options ...string) plugins.Integration {
+		t.Helper()
+		args := []string{"-name", "orders", "-destination", "https://orders.example", "-exchange-caller", "-token-url", "https://id.example/token", "-client-id", "proxy", "-client-secret", "env:SECRET"}
+		i, err := plugins.Get("oauth2")(append(args, options...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return i
+	}
+	missingCaller := []plugins.Integration{build("-caller-token", "env:CALLER", "-caller-id", "service")}
+	if err := saveRoute(missingCaller, 0); err == nil || !strings.Contains(err.Error(), "-exchange-caller") {
+		t.Fatalf("accepted static caller token: %v", err)
+	}
+	if _, err := os.Stat(*file); !os.IsNotExist(err) {
+		t.Fatal("invalid integration written")
+	}
+	route := build("-caller-jwt-key", "file:/old.pem", "-caller-algorithm", "RS256", "-caller-issuer", "original", "-caller-audience", "proxy", "-caller-header", "X-Auth", "-caller-prefix", "JWT ")
+	params := route.IncomingAuth[0].Params
+	params["require_exp"] = false
+	params["require_certificate_binding"] = true
+	params["leeway"] = "10s"
+	addIntegration(route)
+	for _, tc := range []struct {
+		options                     []string
+		key, issuer, header, prefix string
+	}{
+		{nil, "old", "original", "X-Auth", "JWT "},
+		{[]string{"-caller-jwt-key", "file:/new.pem", "-caller-algorithm", "RS256"}, "new", "original", "X-Auth", "JWT "},
+		{[]string{"-caller-jwt-key", "file:/new.pem", "-caller-algorithm", "RS256", "-caller-header", "X-Other", "-caller-issuer", "updated"}, "new", "updated", "X-Other", ""},
+	} {
+		updateIntegration(build(tc.options...))
+		list, err := readConfig()
+		if err != nil || len(list) != 1 || len(list[0].IncomingAuth) != 1 {
+			t.Fatal("invalid route", err)
+		}
+		want := map[string]any{
+			"secrets": []any{"file:/" + tc.key + ".pem"}, "algorithm": "RS256", "issuer": tc.issuer, "audience": "proxy",
+			"require_exp": false, "require_certificate_binding": true, "leeway": "10s", "header": tc.header, "prefix": tc.prefix,
+		}
+		if got := list[0].IncomingAuth[0]; got.Type != "jwt" || !reflect.DeepEqual(got.Params, want) {
+			t.Fatalf("wrong verification settings: %#v", got)
+		}
 	}
 }

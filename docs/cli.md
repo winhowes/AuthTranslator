@@ -35,7 +35,9 @@ go run ./cmd/integrations oauth2 -name orders -destination https://orders.exampl
 go run ./app -check
 ```
 
-Use `-refresh-token env:REFRESH_TOKEN` for a refresh grant. Set `-tls-ca` or the `-tls-cert` and `-tls-key` pair for [token endpoint TLS](oauth2.md#private-cas-and-mutual-tls). See [OAuth options](oauth2.md) for assertions and token exchange. The [JWT signer](auth-plugins.md#outbound-jwt) needs key material at runtime. A pre-issued token belongs in `token`.
+- **JWT** signs with a [key loaded at runtime](auth-plugins.md#outbound-jwt). Use `token` for a pre-issued token.
+- **OAuth** supports `-refresh-token env:REFRESH_TOKEN`, [`-exchange-caller`](oauth2.md#delegate-a-verified-caller) and [token endpoint TLS](oauth2.md#private-cas-and-mutual-tls) via `-tls-ca` or `-tls-cert` and `-tls-key`.
+- Repeat `-audience` for multiple JWT or OAuth recipients. OAuth also accepts repeated `-resource` and `-scope` flags.
 
 ## Integration presets
 
@@ -51,10 +53,12 @@ Put `-file PATH` **before** the command to select another file. The default is `
 | --- | --- |
 | `-caller-token env:CALLER_TOKEN` | Verify a bearer token before forwarding. |
 | `-caller-id bot` | Assign a verified token to one named service. Use this ID in policies. |
-| `-caller-header X-Auth` | Read a raw token from a specific header. |
+| `-caller-jwt-key file:/keys/issuer.pem -caller-algorithm RS256` | Verify a signed JWT instead of a static token. Its `sub` identifies the caller. |
+| `-caller-issuer URL -caller-audience NAME` | Check the caller JWT’s issuer and intended audience. |
+| `-caller-header X-Auth` | Read a raw token or JWT from a specific header. |
 | `-caller-prefix 'Token '` | Set the exact prefix. Use `-caller-prefix=` for a raw value. |
 
-For signed webhooks, use `-signing-secret` on Slack or `-webhook-secret` on GitHub and GitHub Enterprise **instead of** `-caller-token`. Other presets allow outbound credentials alone, for example behind an authenticated gateway. [Check the configuration](runtime.md#check-configuration-before-starting) for routes with no incoming authentication.
+For signed webhooks, replace caller credentials with `-signing-secret` on Slack or `-webhook-secret` on GitHub and GitHub Enterprise. Other presets allow outbound credentials alone, for example behind an authenticated gateway. [Check the configuration](runtime.md#check-configuration-before-starting) for routes with no incoming authentication.
 
 ### Rotate credentials
 
@@ -77,7 +81,7 @@ go run ./cmd/integrations update slack \
 
 `update` creates a missing route or replaces its destination and outgoing options. Repeat custom options to keep them. It preserves rate limits, timeouts and pool settings, clears `tls_ca` on destination changes and rejects a different plugin chain.
 
-Existing caller checks stay in place unless supplied. A new `-caller-token` replaces the caller secret list and keeps its ID, header and prefix. A new header resets the prefix unless `-caller-prefix` is supplied. See [overlapping keys](config-yaml.md#multiple-secrets).
+Omitted caller options stay in place. A new caller credential replaces its key list and retains the other verification settings. Changing the header resets the prefix unless `-caller-prefix` is supplied. See [overlapping keys](config-yaml.md#multiple-secrets).
 
 Use `go run ./cmd/integrations delete slack` to remove a route. Remove its policy entries too.
 
