@@ -19,6 +19,12 @@ variable "redis_address" {
   default     = ""
 }
 
+variable "redis_address_ref" {
+  description = "Optional secret reference for the Redis address and credentials. Takes precedence over redis_address."
+  type        = string
+  default     = ""
+}
+
 variable "redis_ca" {
   description = "Optional CA certificate for Redis TLS"
   type        = string

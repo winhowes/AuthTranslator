@@ -2,6 +2,8 @@
 
 Terraform in this folder deploys AuthTranslator to Cloud Run.
 
+Read the [container prerequisites and test instructions](../README.md) before applying this example.
+
 ## Variables
 
 Required:
@@ -12,7 +14,8 @@ Required:
 
 Optional:
 
-- `redis_address` – address for distributed rate limiting
+- `redis_address` – address without credentials for distributed rate limiting
+- `redis_address_ref` – [secret reference](../../docs/secret-backends.md) for a Redis URL, such as `env:REDIS_URL`. Takes precedence over `redis_address`.
 - `redis_ca` – CA file for verifying Redis TLS
 - `config_path` – path to the configuration file inside the container
 - `allowlist_path` – path to the allowlist file inside the container
