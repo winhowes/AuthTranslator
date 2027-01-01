@@ -8,6 +8,8 @@ AuthTranslator defaults to a fixed window. Each integration has an inbound limit
 2. A request that passes the inbound limit counts against the integration's outbound limit. The proxy checks both limits before evaluating policy or obtaining upstream credentials.
 3. If either limit is exhausted, the proxy returns 429. A zero or negative limit disables that check.
 
+In-memory limits advance on each request. One cleanup timer runs while a limiter holds local counters. Idle integrations and healthy Redis-backed limits have no background cleanup work. Redis fallback starts local cleanup only when needed. Reloading an unchanged limit keeps its window and counters.
+
 ## Config fields
 
 ```yaml
