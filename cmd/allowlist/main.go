@@ -82,7 +82,7 @@ func addEntry(args []string) bool {
 	}
 	integ := fs.String("integration", "", "integration name")
 	caller := fs.String("caller", "", "caller id")
-	capName := fs.String("capability", "", "capability name")
+	capName := fs.String("capability", "", "capability name, e.g. post_as or slack.post_as for a named route")
 	paramList := fs.String("params", "", "comma separated key=value")
 	fs.Parse(args)
 	if fs.NArg() != 0 || *integ == "" || *caller == "" || *capName == "" {
@@ -97,7 +97,8 @@ func addEntry(args []string) bool {
 	}
 
 	wantName := strings.ToLower(*integ)
-	if err := plugins.ValidateCapability(wantName, plugins.CapabilityConfig{Name: *capName, Params: params}); err != nil {
+	grant := plugins.CapabilityConfig{Name: plugins.CapabilityName(wantName, *capName), Params: params}
+	if err := plugins.ValidateCapability(wantName, grant); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return false
 	}
@@ -135,14 +136,14 @@ func addEntry(args []string) bool {
 	}
 	replaced := false
 	for i := range callerCfg.Capabilities {
-		if callerCfg.Capabilities[i].Name == *capName {
-			callerCfg.Capabilities[i].Params = params
+		if plugins.CapabilityName(wantName, callerCfg.Capabilities[i].Name) == grant.Name {
+			callerCfg.Capabilities[i] = grant
 			replaced = true
 			break
 		}
 	}
 	if !replaced {
-		callerCfg.Capabilities = append(callerCfg.Capabilities, plugins.CapabilityConfig{Name: *capName, Params: params})
+		callerCfg.Capabilities = append(callerCfg.Capabilities, grant)
 	}
 
 	saveEntries(entries)
@@ -286,7 +287,7 @@ func removeEntry(args []string) bool {
 	}
 	integ := fs.String("integration", "", "integration name")
 	caller := fs.String("caller", "", "caller id")
-	capName := fs.String("capability", "", "capability name")
+	capName := fs.String("capability", "", "capability name, e.g. post_as or slack.post_as for a named route")
 	fs.Parse(args)
 
 	if fs.NArg() != 0 || *integ == "" || *caller == "" || *capName == "" {
@@ -312,8 +313,10 @@ func removeEntry(args []string) bool {
 				continue
 			}
 			prev := len(c.Capabilities)
+			integration := strings.ToLower(*integ)
+			name := plugins.CapabilityName(integration, *capName)
 			c.Capabilities = slices.DeleteFunc(c.Capabilities, func(cap plugins.CapabilityConfig) bool {
-				return cap.Name == *capName
+				return plugins.CapabilityName(integration, cap.Name) == name
 			})
 			if len(c.Capabilities) == prev {
 				return true
@@ -330,7 +333,7 @@ func removeEntry(args []string) bool {
 					entry.Callers = slices.Delete(entry.Callers, ci, ci+1)
 				}
 			}
-			entry.Integration = strings.ToLower(*integ)
+			entry.Integration = integration
 			saveEntries(entries)
 			return true
 		}

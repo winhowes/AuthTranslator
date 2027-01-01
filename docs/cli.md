@@ -56,7 +56,7 @@ go run ./cmd/allowlist list
 go run ./cmd/allowlist remove -integration slack -caller bot -capability post_channels
 ```
 
-`list` prints [installed capabilities](capabilities.md) and their parameters. `add` creates or replaces a grant by integration, caller and capability. `remove` revokes the named grant. Both edit `allowlist.yaml` unless you put `-file PATH` before the command.
+`list` prints [installed capabilities](capabilities.md) and their parameters. With a custom route name, qualify the action, for example `-integration slack-prod -capability slack.post_channels`. See [named routes](capabilities.md#named-routes). `add` creates or replaces a grant by integration, caller and capability. `remove` revokes the named grant. Both edit `allowlist.yaml` unless you put `-file PATH` before the command.
 
 Use each key once in `-params`. Separate pairs with commas, as in `'username=bot,channels=["C123","C456"]'`. Arrays, objects, quoted strings, `true`, `false` and `null` use JSON syntax. Other values are strings. Use [literal resource IDs](capabilities.md#restricting-a-grant-to-named-resources).
 

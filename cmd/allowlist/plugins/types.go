@@ -1,6 +1,9 @@
 package plugins
 
-import "github.com/winhowes/AuthTranslator/internal/configfile"
+import (
+	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
+	"github.com/winhowes/AuthTranslator/internal/configfile"
+)
 
 // CallerConfig mirrors the server structure for CLI use.
 type CallerConfig struct {
@@ -9,10 +12,7 @@ type CallerConfig struct {
 	Rules        Rules              `json:"rules,omitempty" yaml:"rules,omitempty"`
 }
 
-type CapabilityConfig struct {
-	Name   string                 `json:"name" yaml:"name"`
-	Params map[string]interface{} `json:"params" yaml:"params,omitempty"`
-}
+type CapabilityConfig = integrationplugins.CapabilityConfig
 
 // Rules distinguishes an absent field from an explicit empty list. An
 // empty list denies this caller without falling back to wildcard permissions.

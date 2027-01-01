@@ -1,8 +1,19 @@
 # Built-in Capabilities
 
-Each integration plugin can expose **capabilities** – named groups of rules that map to common API actions. Assigning a capability in `allowlist.yaml` expands to the underlying HTTP rules automatically.
+A capability expands into HTTP allow rules for a specific action. Use `go run ./cmd/allowlist list` to see the installed actions and parameters.
 
-Run `go run ./cmd/allowlist list` to list capabilities from your build. For quick reference, the table below summarises the capabilities bundled with AuthTranslator.
+## Named routes
+
+Use `post_channels` on the default `slack` route. For a custom route such as `slack-prod`, qualify the action with the preset name in the CLI or [allowlist](allowlist-yaml.md).
+
+```sh
+go run ./cmd/allowlist add -integration slack-prod -caller bot \
+  -capability slack.post_channels -params 'channels=["C123"]'
+```
+
+Only `slack-prod` receives the grant. Check that its upstream uses the API paths expected by the preset. AuthTranslator looks up exact names first and never guesses a preset from the route or destination. Global actions use their unqualified names.
+
+## Reference
 
 | Integration | Capability | Parameters |
 |-------------|-----------|------------|

@@ -54,7 +54,7 @@ Look for a `capabilities.go` file under `app/integrations/plugins/<integration>/
           params:
             username: AuthTranslator
 ```
-Each capability item contains a `name` and optional `params` map.
+Each capability item contains a `name` and optional `params` map. For [custom route names](capabilities.md#named-routes), use a qualified name such as `slack.post_as`.
 
 > **Discovering capabilities** Run the CLI helper (see [Command-Line Helpers](cli.md)):
 >

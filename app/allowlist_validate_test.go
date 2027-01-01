@@ -417,3 +417,23 @@ func TestCapabilityResourceChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestQualifiedServiceCapability(t *testing.T) {
+	cap := integrationplugins.CapabilityConfig{Name: "slack.post_channels", Params: map[string]any{"channels": []any{"C123"}}}
+	caller := CallerConfig{ID: "worker", Capabilities: []integrationplugins.CapabilityConfig{cap}}
+	entries := []AllowlistEntry{{Integration: "slack-prod", Callers: []CallerConfig{caller}}}
+	policy, err := compileAllowlists(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := policy["slack-prod"]["worker"].Rules
+	if len(policy) != 1 || len(rules) != 1 || rules[0].Path != "/api/chat.postMessage" || rules[0].Methods["POST"].Body["channel"] != "C123" {
+		t.Fatalf("unexpected grant %+v", policy)
+	}
+	for _, grant := range []string{"post_channels", "slack.missing", "unknown.post_channels", "slack." + integrationplugins.DangerouslyAllowFullAccess} {
+		caller.Capabilities[0].Name = grant
+		if _, err := compileAllowlists(entries); err == nil {
+			t.Errorf("unexpected grant %q", grant)
+		}
+	}
+}
