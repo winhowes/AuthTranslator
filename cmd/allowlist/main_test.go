@@ -186,7 +186,7 @@ func TestAddEntryIntegrationCaseInsensitive(t *testing.T) {
 }
 
 func TestListCapsOutput(t *testing.T) {
-	out := captureOutput(listCaps)
+	out := captureOutput(func() { listCaps(nil) })
 	if !strings.Contains(out, "slack:") {
 		t.Fatalf("missing slack integration in output: %s", out)
 	}
@@ -1250,4 +1250,105 @@ func TestEditTargetValidation(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestListOnePreset(t *testing.T) {
+	got := captureOutput(func() {
+		if !listCaps([]string{"OpenAI"}) {
+			t.Error("unrecognized preset")
+		}
+	})
+	if !strings.HasPrefix(got, "openai:\n") || !strings.Contains(got, "  responses_websocket\n") || !strings.Contains(got, "  create_response (params: model)\n") || strings.Contains(got, "slack:") || strings.Contains(got, "(params: )") {
+		t.Fatal(got)
+	}
+	if !listCaps([]string{"-help"}) {
+		t.Error("failed to show list help")
+	}
+	message := captureStderr(func() {
+		if listCaps([]string{"wrong_preset"}) {
+			t.Error("unknown preset succeeded")
+		}
+	})
+	if !strings.Contains(message, "unknown preset") {
+		t.Error(message)
+	}
+}
+
+func TestReplaceCapabilitySet(t *testing.T) {
+	old := *file
+	*file = filepath.Join(t.TempDir(), "policy.yaml")
+	t.Cleanup(func() { *file = old })
+	const before = `- integration: github
+  callers:
+    - id: bot
+      capabilities:
+        - name: comment
+          params: {repo: team/common}
+        - name: github.create_issue
+          params: {repo: team/old}
+        - name: update_issue
+          params: {repo: team/common}
+        - name: create_issue
+          params: {repo: team/stale}
+    - id: other
+      capabilities:
+        - name: create_issue
+          params: {repo: team/other}
+`
+	if err := os.WriteFile(*file, []byte(before), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-integration", "GitHub", "-caller", "bot", "-capability", "create_issue"}
+	add := func(groups ...string) bool {
+		command := append([]string{}, args...)
+		for _, g := range groups {
+			command = append(command, "-params", g)
+		}
+		return addEntry(command)
+	}
+	for _, bad := range []string{"broken", "repo=team/*"} {
+		msg := captureStderr(func() {
+			if add("repo=team/api", bad) {
+				t.Error("accepted a partially invalid edit")
+			}
+		})
+		if data, err := os.ReadFile(*file); err != nil || string(data) != before || !strings.Contains(msg, "grant 2") {
+			t.Fatalf("did not reject grant 2 atomically: %v %s", err, msg)
+		}
+	}
+	check := func(repos ...string) {
+		t.Helper()
+		entries, err := readEntries(false)
+		if err != nil || len(entries) != 1 || len(entries[0].Callers) != 2 {
+			t.Fatal(entries, err)
+		}
+		callers := entries[0].Callers
+		if len(callers[1].Capabilities) != 1 || callers[1].Capabilities[0].Params["repo"] != "team/other" {
+			t.Fatal("edited other caller")
+		}
+		grants := callers[0].Capabilities
+		if len(grants) != len(repos)+2 || grants[0].Name != "comment" || grants[len(grants)-1].Name != "update_issue" {
+			t.Fatalf("unrelated or stale grants: %+v", grants)
+		}
+		for i, repo := range repos {
+			if g := grants[i+1]; g.Name != "create_issue" || g.Params["repo"] != repo {
+				t.Fatal(grants)
+			}
+		}
+	}
+	for range 2 {
+		if !add("repo=team/api", "repo=team/web") {
+			t.Fatal("could not grant both repositories")
+		}
+		check("team/api", "team/web")
+	}
+	args[5] = "github.create_issue"
+	if !add("repo=team/web") {
+		t.Fatal("could not narrow permissions")
+	}
+	check("team/web")
+	if !add("repo=team/api", "repo=team/web") || !removeEntry(args) {
+		t.Fatal("could not revoke both grants")
+	}
+	check()
 }
