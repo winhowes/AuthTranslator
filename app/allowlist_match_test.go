@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestMatchPath verifies wildcard path matching
@@ -353,7 +354,8 @@ func TestPolicyJSONRequiresUnambiguousObjects(t *testing.T) {
 		`{"a":1,"a":2}`, `{"a":null,"\u0061":2}`, `{"nested":[{"a":1,"a":1}]}`,
 		`{"a":{},"b":{"x":1,"x":2}}`, `{"a":1} {"a":2}`, `{"a":1} null`, `{"a":1} junk`,
 		`{"a":tr`, `{not-a-key}`, `{"a":[}`, `{"a":[1,]}`, `{"a":1`, "null", "[]", "", "{\"\xff\":1}",
-		`{"n":1e99999999}`, `{"n":` + strings.Repeat("1", 257) + "}",
+		`{"\ud800":"ok"}`, `{"a":["\udfff"]}`, `{"x":"\ud800\ud800"}`,
+		`{"n":2e}`, `{"n":1e99999999}`, `{"n":` + strings.Repeat("1", 257) + "}",
 		`{"x":` + strings.Repeat("[", 129) + strings.Repeat("]", 129) + "}",
 		`{"x":[` + strings.Repeat("0,", 100_000) + "0]}",
 	} {
@@ -363,6 +365,81 @@ func TestPolicyJSONRequiresUnambiguousObjects(t *testing.T) {
 	}
 	if _, ok := decodePolicyBody([]byte(`{"a":[{},true,0,null],"b":{"a":1}}`)); !ok {
 		t.Fatal("different objects can reuse a key")
+	}
+}
+
+func TestPolicyJSONUnicodeAndLimits(t *testing.T) {
+	rule := RequestConstraint{Body: map[string]any{"id": "\ufffd"}}
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{`{"id":"\ud800"}`, false}, {`{"id":"\udfff"}`, false},
+		{`{"id":"\ufffd"}`, true}, {"{\"id\":\"\ufffd\"}", true},
+	} {
+		r := newRequest("POST", "http://test", "application/json", []byte(tc.text))
+		if validateRequest(r, rule) != tc.want {
+			t.Errorf("incorrect Unicode comparison for %q", tc.text)
+		}
+	}
+	obj, ok := decodePolicyBody([]byte(`{"\ud83d\ude80":"\\ud800","flags":[true,false,null],"id":1.200e2}`))
+	if !ok || obj["\U0001f680"] != `\ud800` || obj["id"] != json.Number("1.200e2") ||
+		!matchValue(obj["flags"], []any{true, false, nil}) {
+		t.Error("valid Unicode pair, literal escape, scalar values or precise number lost")
+	}
+	// The root object and its immediate child both count as values.
+	for _, count := range []int{99_998, 99_999} {
+		body := `{"x":[` + strings.Repeat("0,", count-1) + "0]}"
+		if _, ok := decodePolicyBody([]byte(body)); ok != (count == 99_998) {
+			t.Errorf("wrong result for %d values", count+2)
+		}
+	}
+	for _, depth := range []int{127, 128} {
+		body := `{"x":` + strings.Repeat("[", depth) + "0" + strings.Repeat("]", depth) + "}"
+		if _, ok := decodePolicyBody([]byte(body)); ok != (depth == 127) {
+			t.Errorf("wrong result for depth %d", depth+1)
+		}
+	}
+}
+
+func FuzzPolicyStringRoundTrip(f *testing.F) {
+	f.Add("id", "\U0001f680\ufffd")
+	f.Add("\x00", `\ud800`)
+	f.Fuzz(func(t *testing.T, key, value string) {
+		if !utf8.ValidString(key) || !utf8.ValidString(value) {
+			return
+		}
+		body, err := json.Marshal(map[string]string{key: value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := bytes.Clone(body)
+		obj, ok := decodePolicyBody(body)
+		if !ok || len(obj) != 1 || obj[key] != value || !bytes.Equal(wire, body) {
+			t.Fatal("valid name, value or original wire bytes changed")
+		}
+	})
+}
+
+func BenchmarkDecodePolicyBody(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"small", `{"id":9007199254740993,"op":"write","allow":true}`},
+		{"numbers", `{"items":[` + strings.Repeat("1.000123,", 1023) + `0]}`},
+		{"objects", `{"items":[` + strings.Repeat(`{"role":"read","id":42},`, 1023) + `{"role":"write"}]}`},
+		{"largeString", `{"content":"` + strings.Repeat("a", 128<<10) + `"}`},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			body := []byte(tc.body)
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, ok := decodePolicyBody(body); !ok {
+					b.Fatal("invalid fixture")
+				}
+			}
+		})
 	}
 }
 
