@@ -2,6 +2,7 @@ package findreplace
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -166,7 +167,7 @@ func TestFindReplaceAddAuthPreservesMaxBodySize(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := p.AddAuth(context.Background(), r, cfg); err != authplugins.ErrBodyTooLarge {
+	if err := p.AddAuth(context.Background(), r, cfg); !errors.Is(err, authplugins.ErrBodyTooLarge) {
 		t.Fatalf("expected ErrBodyTooLarge, got %v", err)
 	}
 }
@@ -303,7 +304,7 @@ func TestFindReplaceRejectsEmptyNeedleAndOversizedInput(t *testing.T) {
 	}
 	cfg.FindSecret = "dangerousLiteral:xx"
 	cfg.ReplaceSecret = "dangerousLiteral:y"
-	if err := p.AddAuth(t.Context(), r, cfg); err != authplugins.ErrBodyTooLarge {
+	if err := p.AddAuth(t.Context(), r, cfg); !errors.Is(err, authplugins.ErrBodyTooLarge) {
 		t.Fatalf("oversized input: %v", err)
 	}
 	body, err := io.ReadAll(r.Body)

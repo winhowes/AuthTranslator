@@ -880,6 +880,9 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	preProxyRecorded := false
 	defer func() {
 		if !preProxyRecorded {
+			// A policy rejection or failed plugin can end a request before the
+			// normal handoff clears a verified credential.
+			authplugins.ClearVerifiedToken(r)
 			metrics.RecordPreProxyDuration(integrationName, time.Since(start))
 		}
 		metrics.RecordEndToEndDuration(integrationName, time.Since(start))
@@ -922,31 +925,11 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	integrationName = integ.Name
 	metrics.IncRequest(integ.Name)
 
-	clientIP, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		clientIP = r.RemoteAddr
-	}
-	rateKey := clientIP
-	callerID := "*"
-	for _, cfg := range integ.IncomingAuth {
-		p := authplugins.GetIncoming(cfg.Type)
-		id, ok := authplugins.AuthenticateRequest(p, r, cfg.parsed)
-		if !ok {
-			logger.Warn("authentication failed", "integration", integ.Name, "remote", r.RemoteAddr)
-			metrics.IncAuthFailure(integ.Name)
-			metrics.IncInternalResponse(integ.Name, http.StatusUnauthorized, internalReasonIncomingAuthFailure)
-			w.Header().Set(upstreamErrorHeader, "false")
-			w.Header().Set(errorReasonHeader, "authentication failed")
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			http.Error(w, fmt.Sprintf("Unauthorized: authentication failed for integration %s", integ.Name), http.StatusUnauthorized)
-			return
-		}
-		if id != "" {
-			callerID, rateKey = id, id
-		}
-		if stripper, ok := p.(authplugins.AuthStripper); ok {
-			stripper.StripAuth(r, cfg.parsed)
-		}
+	callerID, ok := integ.authenticateCaller(r)
+	if !ok {
+		logger.Warn("authentication failed", "integration", integ.Name, "remote", r.RemoteAddr)
+		authError(w, integ.Name, http.StatusUnauthorized, "authentication failed", internalReasonIncomingAuthFailure)
+		return
 	}
 
 	// URLs can contain credentials, including before a path replacement.
@@ -954,7 +937,15 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 
 	r = r.WithContext(metrics.WithCaller(r.Context(), callerID))
 	var limiterKey string
+	rateKey := callerID
 	if integ.inLimiter.limit > 0 {
+		if rateKey == "*" {
+			var err error
+			rateKey, _, err = net.SplitHostPort(r.RemoteAddr)
+			if err != nil {
+				rateKey = r.RemoteAddr
+			}
+		}
 		limiterKey = integrationRateLimitKey(integ.Name, rateKey)
 	}
 
@@ -1064,21 +1055,12 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	r.Header.Del(destinationHeader)
 	r.Header.Del(integrationHeader)
 
-	for _, cfg := range integ.OutgoingAuth {
-		p := authplugins.GetOutgoing(cfg.Type)
-		if p == nil || p.AddAuth(r.Context(), r, cfg.parsed) != nil {
-			// Provider and plugin errors can contain private reference data.
-			logger.Warn("outgoing auth failed", "integration", integ.Name, "plugin", cfg.Type)
-			metrics.IncAuthFailure(integ.Name)
-			metrics.IncInternalResponse(integ.Name, http.StatusUnauthorized, internalReasonOutgoingAuthFailure)
-			w.Header().Set(upstreamErrorHeader, "false")
-			w.Header().Set(errorReasonHeader, "authentication failed")
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			http.Error(w, fmt.Sprintf("Unauthorized: authentication failed for integration %s", integ.Name), http.StatusUnauthorized)
-			return
-		}
+	if plugin, err := integ.addCredentials(r); err != nil {
+		status, reason := outgoingFailure(err)
+		logger.Warn("outgoing auth failed", "integration", integ.Name, "plugin", plugin, "status", status)
+		authError(w, integ.Name, status, reason, internalReasonOutgoingAuthFailure)
+		return
 	}
-
 	if len(integ.IncomingAuth) != 0 {
 		authplugins.ClearVerifiedToken(r)
 	}

@@ -4,7 +4,7 @@ AuthTranslator’s behaviour is extended by **plugins** – small Go packages th
 
 * **Incoming plugins** run in order. Each must authenticate the request. The proxy returns 401 on failure. The last plugin that identifies a caller supplies the ID for rate limits and policy checks. A plugin can strip its credential before the next plugin runs.
 * **Policy checks** run after authentication and rate limiting. A denylist match or failed allowlist check returns 403.
-* **Outgoing plugins** run in order after these checks. They modify the upstream request. An authentication failure returns 401 without sending it.
+* **Outgoing plugins** run in order after these checks. They modify the upstream request. A missing delegation identity returns 403. Failure to prepare an upstream credential returns 502. Neither sends the request to the destination.
 
 Use the documented lowercase option names in `params`. The built-in auth plugins also accept a single mixed-case spelling. Defining both `prefix` and `Prefix` in the same options object is ambiguous and fails validation. An explicitly empty prefix stays empty. Names inside JWT `claims` and OAuth `extra_params` remain case-sensitive.
 

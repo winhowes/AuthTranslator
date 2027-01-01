@@ -76,7 +76,7 @@ outgoing_auth:
       scopes: [orders.read]
 ```
 
-With `subject_token_from_caller: true`, the proxy exchanges only the last bearer token verified by `oauth2`, `jwt` or `google_oidc`. Its verified caller ID must exactly match the caller used for policy and rate limits. A missing or different ID fails with 401 before the token reaches the exchange endpoint. For introspection the ID is the configured `caller_claim`. For JWT and Google ID tokens it is `sub`.
+With `subject_token_from_caller: true`, the proxy exchanges only the last bearer token verified by `oauth2`, `jwt` or `google_oidc`. Its verified caller ID must exactly match the caller used for policy and rate limits. A missing or different ID returns 403 before the proxy contacts the exchange endpoint. For introspection the ID is the configured `caller_claim`. For JWT and Google ID tokens it is `sub`.
 
 When combining workload authentication and user tokens, put the workload check first and the bearer verifier last to apply the user's policy. Use consistent caller IDs across identity providers. Only enable delegation to a provider trusted to receive the incoming credential. Set `subject_token_type` to the issuer's required URN for other inputs such as ID tokens. It defaults to the access-token URN. Caller-specific exchanges never share or cache access tokens.
 

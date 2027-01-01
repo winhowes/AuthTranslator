@@ -36,7 +36,7 @@ func (h *HMACSignature) AddAuth(ctx context.Context, r *http.Request, params int
 	}
 	body, err := authplugins.GetBody(r)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", authplugins.ErrInvalidRequest, err)
 	}
 	secret, err := secrets.LoadRandomSecret(ctx, cfg.Secrets)
 	if err != nil {

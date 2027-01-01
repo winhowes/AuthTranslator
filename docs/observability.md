@@ -31,7 +31,15 @@ Proxy error responses include an `X-AT-Upstream-Error` header. A valid 101 WebSo
 the error came from the upstream service. `false` indicates AuthTranslator
 generated the response. When the proxy generates a 4xx or 5xx reply it also
 sets `X-AT-Error-Reason` with a short explanation such as "integration not found",
-"authentication failed", "caller rate limited", "integration rate limited", or "no proxy configured".
+"authentication failed" or "outgoing authentication failed".
+
+| Local status | What to check |
+| --- | --- |
+| 401 | Verify the incoming credential and any introspection service. |
+| 403 | Check deny and allow rules. Delegation also requires a matching verified caller. |
+| 413 or 415 | Check the size or content encoding of a body an outgoing plugin needs to process. |
+| 429 | Check the caller and integration limits and the `Retry-After` header. |
+| 502 | Check the outgoing secret, signing key or token provider, then upstream connectivity. |
 
 The proxy owns both headers. It discards conflicting upstream values in early hints, final headers and trailers. Other trailers, including gRPC status, pass through. Transport failures produce a local 502 with `upstream request failed`, and failed WebSocket response checks produce `invalid websocket response`. Logs and responses omit raw transport errors, which can contain credential-bearing URLs.
 
