@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
@@ -34,18 +35,23 @@ func (u *URLPathAuthOut) ParseParams(m map[string]interface{}) (interface{}, err
 
 func (u *URLPathAuthOut) AddAuth(ctx context.Context, r *http.Request, p interface{}) error {
 	cfg, ok := p.(*outParams)
-	if !ok || len(cfg.Secrets) == 0 {
+	if !ok || cfg == nil || len(cfg.Secrets) == 0 {
 		return fmt.Errorf("invalid config")
 	}
 	sec, err := secrets.LoadRandomSecret(ctx, cfg.Secrets)
 	if err != nil {
 		return err
 	}
-	if !strings.HasSuffix(r.URL.Path, "/") {
-		r.URL.Path += "/" + sec
-	} else {
-		r.URL.Path += sec
+	if !authplugins.ValidPathSegment(sec) {
+		return fmt.Errorf("invalid URL credential segment")
 	}
+	raw := r.URL.EscapedPath()
+	if !strings.HasSuffix(raw, "/") {
+		r.URL.Path += "/"
+		raw += "/"
+	}
+	r.URL.Path += sec
+	r.URL.RawPath = raw + url.PathEscape(sec)
 	r.RequestURI = r.URL.RequestURI()
 	return nil
 }

@@ -47,6 +47,7 @@ outgoing_auth:
     params:
       find_secret: dangerousLiteral:__PLACEHOLDER__
       replace_secret: file:secrets.env:GITHUB_TOKEN
+      headers: [Authorization]
 ```
 
 The `dangerousLiteral:` option can be useful when you need to match or replace sentinel strings during testing, or when migrating legacy configurations.
