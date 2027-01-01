@@ -421,6 +421,7 @@ func TestMainAddUpdateDeleteFlow(t *testing.T) {
 	}
 
 	run([]string{"slack", "-help"})
+	run([]string{"rotate", "-help"})
 	if _, err := os.Stat(cfg); !os.IsNotExist(err) {
 		t.Fatal("help wrote configuration")
 	}
@@ -431,6 +432,10 @@ func TestMainAddUpdateDeleteFlow(t *testing.T) {
 	}
 
 	run([]string{"update", "slack", "-name", "s", "-token", "env:T2", "-signing-secret", "env:SS2"})
+	out = run([]string{"rotate", "-name", "S", "-from", "env:T2", "-to", "file:/run/next"})
+	if !strings.Contains(out, "Updated 1 secret reference on s") || strings.Contains(out, "env:") || strings.Contains(out, "file:") {
+		t.Errorf("unexpected rotation output %q", out)
+	}
 	run([]string{"delete", "s"})
 	out = run([]string{"list"})
 	if strings.TrimSpace(out) != "" {
@@ -662,6 +667,12 @@ func TestCLIRejectsAmbiguousEdits(t *testing.T) {
 		{[]string{"update", "ghe", "-name", "foo", "-domain", "https://PRIVATE@tenant.example.org/", "-token", "env:KEY", "-webhook-secret", "env:HOOK"}, good},
 		{[]string{"update", "jira", "-name", "foo", "-cloud-id", "PRIVATE/bad", "-token", "env:KEY"}, good},
 		{[]string{"delete", "foo", "-file", "other.yaml"}, good},
+		{[]string{"rotate", "-name", "foo", "-from", "env:KEY", "-to", "PRIVATE"}, good},
+		{[]string{"rotate", "-name", "foo", "-from", "env:PRIVATE", "-to", "env:NEXT"}, good},
+		{[]string{"rotate", "-name", "missing", "-from", "env:PRIVATE", "-to", "env:NEXT"}, good},
+		{[]string{"rotate", "-from", "env:PRIVATE", "-to", "env:NEXT"}, good},
+		{[]string{"rotate", "-name", "foo", "-from", "env:PRIVATE", "-to", "env:NEXT"}, "integrations: [null]"},
+		{[]string{"rotate", "-name", "foo", "-from", "env:PRIVATE", "-to", "env:PRIVATE"}, good},
 		{[]string{"list", "-file", "other.yaml"}, good},
 		{[]string{"delete", "missing"}, good},
 		{[]string{"delete", "Key"}, "integrations: [{name: key}]"},
@@ -751,5 +762,111 @@ func TestCallerTokenRotation(t *testing.T) {
 		if got := list[0].IncomingAuth[0]; got.Type != "token" || !reflect.DeepEqual(got.Params, tc.want) {
 			t.Fatalf("wrong caller after rotation %#v", got)
 		}
+	}
+}
+
+func TestRotateAuthReferences(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	previous := *file
+	*file = path
+	t.Cleanup(func() { *file = previous })
+	const original = `integrations:
+  - name: other
+    destination: https://other.example.org
+    incoming_auth: &callers
+      - type: token
+        params: {caller_id: "env:OLD", Header: X-Client, Secrets: [env:OLD, env:OVERLAP]}
+    outgoing_auth: []
+  - name: svc
+    destination: wss://tenant.example.org/connect
+    in_rate_limit: 77
+    tls_ca: env:OLD
+    incoming_auth: *callers
+    outgoing_auth:
+      - type: jwt
+        params:
+          secrets: [env:CURRENT, env:OLD]
+          issuer: env:OLD
+          claims: {secrets: [env:OLD], subtenant: 18446744073709551615}
+      - type: oauth2
+        params:
+          header: X-Order
+          token_url: https://id.example.org/token
+          grant_type: token_exchange
+          client_id: api
+          Client_Secret: env:OLD
+          actor_token: env:OLD
+          subject_token: env:OLD
+          scopes: [read, export]
+          extra_params: {client_label: env:OLD}
+      - type: oauth2
+        params:
+          header: X-Audit
+          token_url: https://id.example.org/token
+          client_id: audit
+          client_auth: private_key_jwt
+          client_assertion:
+            algorithm: RS256
+            SeCreTs: [env:OLD]
+            claims: {secrets: [env:OLD]}
+          grant_type: jwt_bearer
+          assertion:
+            issuer: test
+            subject: reader
+            secrets: [env:OLD]
+      - type: oauth2
+        params:
+          token_url: https://id.example.org/token
+          header: X-Account
+          grant_type: refresh_token
+          refresh_token: env:OLD
+      - type: find_replace
+        params: {body: true, find_secret: env:MARKER, replace_secret: env:OLD}
+      - type: mtls
+        params: {cert: env:CERT, key: env:OLD}
+`
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := readConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const replacement = "file:/run/secrets/new"
+	route := expected[1]
+	route.IncomingAuth[0].Params["Secrets"].([]any)[0] = replacement
+	auth := route.OutgoingAuth
+	auth[0].Params["secrets"].([]any)[1] = replacement
+	for _, key := range []string{"Client_Secret", "actor_token", "subject_token"} {
+		auth[1].Params[key] = replacement
+	}
+	auth[2].Params["client_assertion"].(map[string]any)["SeCreTs"].([]any)[0] = replacement
+	auth[2].Params["assertion"].(map[string]any)["secrets"].([]any)[0] = replacement
+	auth[3].Params["refresh_token"] = replacement
+	auth[4].Params["replace_secret"] = replacement
+	auth[5].Params["key"] = replacement
+	args := []string{"-name", "SVC", "-from", "env:OLD", "-to", replacement}
+	if err := os.Chmod(path, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotate(args); err == nil {
+		t.Fatal("ignored write failure")
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := captureOutput(func() { err = rotate(args) })
+	if err != nil || !strings.Contains(out, "Updated 10 secret references on svc") {
+		t.Fatalf("rotate: %v %q", err, out)
+	}
+	got, err := readConfig()
+	if err != nil || !reflect.DeepEqual(got, expected) {
+		t.Fatalf("unexpected change %v\n%#v", err, got)
+	}
+	if got[0].IncomingAuth[0].Params["Secrets"].([]any)[0] != "env:OLD" {
+		t.Fatal("changed the source of a shared alias")
+	}
+	if err := rotate(args); err == nil {
+		t.Fatal("matched unrelated fields")
 	}
 }

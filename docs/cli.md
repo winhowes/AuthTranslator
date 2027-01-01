@@ -58,14 +58,26 @@ For signed webhooks, use `-signing-secret` on Slack or `-webhook-secret` on GitH
 
 ### Rotate credentials
 
+When just the stored value changes, use [reload or expiry](secret-backends.md#caching-and-rotation). To change a reference on an existing route, use `rotate`.
+
+```sh
+go run ./cmd/integrations rotate -name orders \
+  -from env:CLIENT_SECRET -to env:CLIENT_SECRET_V2
+go run ./app -check
+```
+
+`rotate` replaces every exact match in auth secret lists, OAuth credentials and assertions, outbound mTLS and `find_replace` on that route. Other settings, including claims, scopes and `tls_ca`, stay in place. A missing route or reference leaves the file untouched. Provision the new value before [reloading](runtime.md#hot-reload).
+
+### Update a preset
+
 ```sh
 go run ./cmd/integrations update slack \
   -caller-token env:CALLER_TOKEN_V2 -token env:SLACK_TOKEN_V2
 ```
 
-`update` creates a missing route or replaces its destination and outgoing settings. Repeat any custom options you want to keep. A new `-caller-token` replaces the caller secret list and keeps the caller ID, header and prefix. Specifying a header resets its prefix unless you also supply `-caller-prefix`. Edit [YAML](config-yaml.md) for overlapping rotation keys or custom chains.
+`update` creates a missing route or replaces its destination and outgoing options. Repeat custom options to keep them. It preserves rate limits, timeouts and pool settings, clears `tls_ca` on destination changes and rejects a different plugin chain.
 
-Existing rate limits, timeouts and pool settings survive updates. A destination change clears `tls_ca`. An outbound-only update keeps existing inbound checks. The helper refuses to replace a different chain of plugin types.
+Existing caller checks stay in place unless supplied. A new `-caller-token` replaces the caller secret list and keeps its ID, header and prefix. A new header resets the prefix unless `-caller-prefix` is supplied. See [overlapping keys](config-yaml.md#multiple-secrets).
 
 Use `go run ./cmd/integrations delete slack` to remove a route. Remove its policy entries too.
 

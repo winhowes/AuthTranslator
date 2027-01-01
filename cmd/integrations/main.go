@@ -18,7 +18,7 @@ import (
 var file = flag.String("file", "config.yaml", "config file")
 
 func usage() {
-	fmt.Fprintf(flag.CommandLine.Output(), "Usage: integrations [options] <list|update|delete|plugin> [plugin options]\n\n")
+	fmt.Fprintf(flag.CommandLine.Output(), "Usage: integrations [options] <list|rotate|update|delete|plugin> [plugin options]\n\n")
 	fmt.Fprintf(flag.CommandLine.Output(), "Options:\n")
 	flag.PrintDefaults()
 	fmt.Fprintf(flag.CommandLine.Output(), "\nPresets: %s\n", strings.Join(plugins.List(), ", "))
@@ -50,6 +50,13 @@ func main() {
 		}
 		if !deleteIntegration(args[0]) {
 			fmt.Fprintln(os.Stderr, "integration not found")
+			os.Exit(1)
+		}
+		return
+	}
+	if cmd == "rotate" {
+		if err := rotate(args); err != nil && err != flag.ErrHelp {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
