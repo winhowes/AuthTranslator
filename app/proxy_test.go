@@ -2289,3 +2289,43 @@ func TestProxyRedisRetrySingleRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomQueryLimitsPreserveValidatedBytes(t *testing.T) {
+	// With a custom urlmaxqueryparams net/http always re-encodes the
+	// reverse proxy query, including valid, order-sensitive inputs.
+	t.Setenv("GODEBUG", "urlmaxqueryparams=6")
+	const raw = "tag=%2f&q=a%20b&tag=b&bare"
+	const prefix = "tenant=one&"
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.RawQuery != prefix+raw {
+			t.Errorf("query changed before forwarding: %q", r.URL.RawQuery)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	i := &Integration{Name: "query-limit", Destination: upstream.URL + "?tenant=one"}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{raw, http.StatusNoContent},
+		{"a&b&c&d&e&f&g&h", http.StatusBadRequest},
+		{"tenant=two", http.StatusBadRequest},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "http://query-limit/?"+tc.query, nil)
+		rec := httptest.NewRecorder()
+		proxyHandler(rec, r)
+		if rec.Code != tc.want {
+			t.Errorf("result %d, want %d for %q", rec.Code, tc.want, tc.query)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Errorf("got %d upstream requests", hits.Load())
+	}
+}

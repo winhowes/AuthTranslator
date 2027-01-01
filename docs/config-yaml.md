@@ -31,7 +31,9 @@ The integration name (`slack` above) is referenced by the allowlist. Incoming pl
 
 Wildcard destinations such as `https://*.example.com` require a fixed domain after the last wildcard. The suffix must contain a registrable domain. Use only domains where you control **every** matching host. For each request supply exactly one `X-AT-Destination` origin, for example `https://team.example.com`. Use the configured scheme and port, or omit the port to inherit it. The header cannot contain a path beyond `/`, user info, query parameters or a fragment. Use ASCII hostnames or Punycode.
 
-The configured destination determines the base path and any fixed query parameters. Caller parameters may add new keys. Supplying a key already present in the destination is rejected. Dot segments and backslashes are rejected in proxy targets. For paths containing an escaped slash, an allow rule must match both before and after splitting the decoded slash. A deny rule blocks either interpretation. The original escaping is preserved upstream.
+The configured destination determines the base path and any fixed query parameters. Caller parameters may add new keys, including repeated values. Supplying a key already present in the destination is rejected, including alternate encodings of that key. Dot segments and backslashes are rejected in proxy targets. For paths containing an escaped slash, an allow rule must match both before and after splitting the decoded slash. A deny rule blocks either interpretation. The original escaping is preserved upstream.
+
+The proxy preserves query order, bare keys, and percent escapes, including on signed requests. Use `%3B` for literal semicolons. Invalid escapes and unescaped semicolons fail validation. Go's default 10,000-field limit applies to the combined query, counting empty fields. If `GODEBUG=urlmaxqueryparams=...` is set at startup, the proxy uses the Go parser's configured limit instead.
 
 ## Upstream TLS
 

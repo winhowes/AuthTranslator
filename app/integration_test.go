@@ -1423,3 +1423,96 @@ func TestUpstreamCARequiresMatchingHostname(t *testing.T) {
 		t.Fatalf("expected a failed TLS handshake, got %d", rec.Code)
 	}
 }
+
+func TestRewriteKeepsInvalidPluginQuerySanitized(t *testing.T) {
+	in := httptest.NewRequest(http.MethodGet, "/?ok=1", nil)
+	out := in.Clone(in.Context())
+	in.URL.RawQuery += "&bad=%"
+	rewriteProxyRequest(&httputil.ProxyRequest{In: in, Out: out})
+	if out.URL.RawQuery != "ok=1" {
+		t.Fatal("restored an invalid query")
+	}
+}
+
+func queryTarget(t testing.TB, target string) *Integration {
+	t.Helper()
+	i := &Integration{Name: "q", Destination: "https://api.example.org?" + target}
+	if err := prepareIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(i.stop)
+	return i
+}
+
+func checkQueryValidation(t *testing.T, i *Integration, query string) {
+	t.Helper()
+	target := i.destinationURL.RawQuery
+	combined := query
+	if target != "" && query != "" {
+		combined = target + "&" + query
+	}
+	_, err := url.ParseQuery(combined)
+	incoming, _ := url.ParseQuery(query)
+	want := err == nil
+	for key := range i.destinationQuery {
+		if incoming.Has(key) {
+			want = false
+		}
+	}
+	c := requestCheck{r: &http.Request{URL: &url.URL{RawQuery: query}}}
+	for _, decoded := range []bool{false, true} {
+		if decoded {
+			_ = c.parseQuery()
+		}
+		if got := i.acceptsQuery(&c); got != want {
+			t.Errorf("target %.50q, query %.50q, parsed=%t, accepted=%t want %t", target, query, decoded, got, want)
+		}
+	}
+}
+
+func TestCombinedQueryLimits(t *testing.T) {
+	t.Setenv("GODEBUG", "")
+	checkQueryValidation(t, queryTarget(t, "&&"), strings.Repeat("x&", 9998)+"q")
+	t.Setenv("GODEBUG", "urlmaxqueryparams=6")
+	i := queryTarget(t, "a&b")
+	checkQueryValidation(t, i, "one&two&three&four&five")
+	checkQueryValidation(t, i, "one&two")
+	checkQueryValidation(t, queryTarget(t, ""), "one&two&three&four&five&six&seven")
+	t.Setenv("GODEBUG", "urlmaxqueryparams=0")
+	checkQueryValidation(t, queryTarget(t, ""), strings.Repeat("x&", 10001))
+	checkQueryValidation(t, queryTarget(t, "mode=read"), strings.Repeat("x&", 10001))
+}
+
+func FuzzQueryValidation(f *testing.F) {
+	for _, query := range []string{
+		"", "&&x=1", ";", "a=b;c", "a%20b=2", "a+b", "key", "%6bey=0", "=x", "&&",
+		"%=x", "x=%", "x=%F", "x=%FZ", "x=%zz", "x=%0a%FF", "a%3bb=foo&repeated=1&repeated=2",
+	} {
+		f.Add(query)
+	}
+	plain, fixed := queryTarget(f, ""), queryTarget(f, "a+b=1&key=2&=set")
+	f.Fuzz(func(t *testing.T, query string) {
+		checkQueryValidation(t, plain, query)
+		checkQueryValidation(t, fixed, query)
+	})
+}
+
+func BenchmarkQueryValidation(b *testing.B) {
+	for _, tc := range []struct{ name, fixed, query string }{
+		{"plain", "", "foo=two&tag=1&tag=2"},
+		{"escaped", "", "q=unit%20test&ts=2026-01-02T00%3A00%3A00&tag=one&tag=two"},
+		{"fixed", "tenant=one", "q=unit%20test&ts=2026-01-02T00%3A00%3A00&tag=one&tag=two"},
+		{"many_fixed", "tenant=one", strings.Repeat("tag=a%2Fb&", 256) + "last"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			i := queryTarget(b, tc.fixed)
+			r := &http.Request{URL: &url.URL{RawQuery: tc.query}}
+			b.ReportAllocs()
+			for b.Loop() {
+				if !i.acceptsQuery(&requestCheck{r: r}) {
+					b.Fatal("unexpected rejection")
+				}
+			}
+		})
+	}
+}
