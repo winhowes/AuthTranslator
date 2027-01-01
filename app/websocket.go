@@ -37,7 +37,7 @@ func newWebSocketProxy(proxy *httputil.ReverseProxy, tr *http.Transport) *httput
 	}
 	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	ws := *proxy
-	ws.Transport = transport
+	ws.Transport = upstreamTransport{transport}
 	return &ws
 }
 
@@ -164,6 +164,30 @@ func validExtensionValue(value string) bool {
 		if len(value) == 0 || !httpguts.IsTokenRune(rune(value[0])) {
 			return false
 		}
+	}
+	return true
+}
+
+// Complete the upstream handshake before preparing the client's 101. If a
+// Connection option removed a negotiated setting, the peers could interpret
+// the same frames differently. Fail before either connection is handed off.
+func prepareWebSocketResponse(resp *http.Response) bool {
+	if !validWebSocketResponse(resp) {
+		return false
+	}
+	h := resp.Header
+	protocol := h.Get("Sec-Websocket-Protocol")
+	extensions := h.Values("Sec-Websocket-Extensions")
+	stripResponseHopHeaders(h, h.Values("Connection"))
+	if h.Get("Sec-Websocket-Accept") == "" || h.Get("Sec-Websocket-Protocol") != protocol ||
+		len(h.Values("Sec-Websocket-Extensions")) != len(extensions) {
+		return false
+	}
+	h.Set("Connection", "Upgrade")
+	h.Set("Upgrade", "websocket")
+	if len(extensions) > 1 {
+		// RFC 6455 section 11.3.2 permits just one response field.
+		h.Set("Sec-Websocket-Extensions", strings.Join(extensions, ", "))
 	}
 	return true
 }

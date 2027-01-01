@@ -708,9 +708,9 @@ func TestIntegrationTransportSettings(t *testing.T) {
 		DeleteIntegration(i.Name)
 	})
 
-	tr, ok := i.proxy.Transport.(*http.Transport)
+	tr, ok := i.proxy.Transport.(upstreamTransport)
 	if !ok {
-		t.Fatalf("expected http.Transport, got %T", i.proxy.Transport)
+		t.Fatalf("expected upstreamTransport, got %T", i.proxy.Transport)
 	}
 	if tr.IdleConnTimeout != 2*time.Second || tr.TLSHandshakeTimeout != 1*time.Second || tr.ResponseHeaderTimeout != 3*time.Second {
 		t.Fatalf("transport timeouts not applied")
@@ -789,9 +789,9 @@ func TestIntegrationDisableKeepAlives(t *testing.T) {
 		i.outLimiter.Stop()
 	})
 
-	tr, ok := i.proxy.Transport.(*http.Transport)
+	tr, ok := i.proxy.Transport.(upstreamTransport)
 	if !ok {
-		t.Fatalf("expected http.Transport, got %T", i.proxy.Transport)
+		t.Fatalf("expected upstreamTransport, got %T", i.proxy.Transport)
 	}
 	if !tr.DisableKeepAlives {
 		t.Fatalf("DisableKeepAlives not applied")
@@ -852,11 +852,11 @@ func TestIntegrationPluginTransport(t *testing.T) {
 		DeleteIntegration(i.Name)
 	})
 
-	tr, ok := i.proxy.Transport.(*http.Transport)
+	tr, ok := i.proxy.Transport.(upstreamTransport)
 	if !ok {
-		t.Fatalf("expected http.Transport, got %T", i.proxy.Transport)
+		t.Fatalf("expected upstreamTransport, got %T", i.proxy.Transport)
 	}
-	if tr == baseTr {
+	if tr.Transport == baseTr {
 		t.Fatalf("transport not cloned")
 	}
 	if tr.IdleConnTimeout != time.Second || !tr.DisableKeepAlives {
@@ -1030,9 +1030,9 @@ func TestPrepareIntegrationTransportSettings(t *testing.T) {
 		t.Fatalf("prepareIntegration: %v", err)
 	}
 
-	tr, ok := i.proxy.Transport.(*http.Transport)
+	tr, ok := i.proxy.Transport.(upstreamTransport)
 	if !ok {
-		t.Fatalf("expected *http.Transport, got %T", i.proxy.Transport)
+		t.Fatalf("expected upstreamTransport, got %T", i.proxy.Transport)
 	}
 	if tr.IdleConnTimeout != 2*time.Second || tr.TLSHandshakeTimeout != 3*time.Second || tr.ResponseHeaderTimeout != 4*time.Second {
 		t.Fatalf("transport durations not applied: %+v", tr)
@@ -1057,7 +1057,7 @@ func TestPrepareIntegrationOutgoingTransport(t *testing.T) {
 	if err := prepareIntegration(i); err != nil {
 		t.Fatalf("prepareIntegration: %v", err)
 	}
-	tr, ok := i.proxy.Transport.(*http.Transport)
+	tr, ok := i.proxy.Transport.(upstreamTransport)
 	if !ok || !tr.DisableCompression {
 		t.Fatalf("expected proxy transport override to be cloned: %+v", i.proxy.Transport)
 	}
@@ -1085,7 +1085,7 @@ func TestPrepareIntegrationTransportTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, proxy := range []*httputil.ReverseProxy{route.proxy, route.webSocketProxy} {
-		cfg := proxy.Transport.(*http.Transport).TLSClientConfig
+		cfg := proxy.Transport.(upstreamTransport).TLSClientConfig
 		if cfg == nil || cfg.RootCAs == nil || cfg.InsecureSkipVerify {
 			t.Fatal("missing upstream trust roots")
 		}
@@ -1412,7 +1412,7 @@ func TestUpstreamCARequiresMatchingHostname(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { DeleteIntegration(i.Name) })
-	tr := i.proxy.Transport.(*http.Transport)
+	tr := i.proxy.Transport.(upstreamTransport)
 	tr.Proxy = nil
 	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())

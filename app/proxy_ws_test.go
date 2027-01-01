@@ -84,7 +84,11 @@ func TestProxyHandlerWebSocket(t *testing.T) {
 		accept := wsAccept(r.Header.Get("Sec-WebSocket-Key"))
 		fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\n")
 		fmt.Fprintf(buf, "Upgrade: websocket\r\n")
-		fmt.Fprintf(buf, "Connection: Upgrade\r\n")
+		fmt.Fprintf(buf, "Connection: Upgrade, X-Hop\r\nConnection: keep-alive, x-second-hop\r\n")
+		fmt.Fprintf(buf, "X-Hop: private\r\nX-Second-Hop: private\r\nKeep-Alive: timeout=7\r\n")
+		fmt.Fprintf(buf, "Proxy-Authenticate: private\r\nProxy-Authorization: private\r\nProxy-Connection: close\r\n")
+		fmt.Fprintf(buf, "Set-Cookie: session=example\r\nX-AT-Error-Reason: forged\r\n")
+		fmt.Fprintf(buf, "Sec-WebSocket-Extensions: example; level=1\r\n")
 		fmt.Fprintf(buf, "Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover\r\n")
 		fmt.Fprintf(buf, "Sec-WebSocket-Accept: %s\r\n\r\n", accept)
 		buf.Flush()
@@ -113,6 +117,7 @@ func TestProxyHandlerWebSocket(t *testing.T) {
 	fmt.Fprintf(conn, "Connection: keep-alive, Upgrade\r\n")
 	fmt.Fprintf(conn, "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n")
 	fmt.Fprintf(conn, "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n")
+	fmt.Fprintf(conn, "Sec-WebSocket-Extensions: example\r\n")
 	fmt.Fprintf(conn, "Sec-WebSocket-Version: 13\r\n\r\n")
 
 	br := bufio.NewReader(conn)
@@ -120,8 +125,19 @@ func TestProxyHandlerWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read response: %v", err)
 	}
-	if resp.Header.Get("Sec-WebSocket-Extensions") != "permessage-deflate; server_no_context_takeover" {
-		t.Fatal("upstream extension selection lost")
+	if values := resp.Header.Values("Sec-WebSocket-Extensions"); len(values) != 1 || values[0] != "example; level=1, permessage-deflate; server_no_context_takeover" {
+		t.Errorf("expected one ordered extension selection, got %v", values)
+	}
+	if lines := resp.Header.Values("Connection"); len(lines) != 1 || lines[0] != "Upgrade" || !strings.EqualFold(resp.Header.Get("Upgrade"), "websocket") {
+		t.Errorf("unexpected upgrade headers: %v", resp.Header)
+	}
+	for _, name := range []string{"X-Hop", "X-Second-Hop", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", errorReasonHeader} {
+		if resp.Header.Get(name) != "" {
+			t.Errorf("forwarded private response field %s", name)
+		}
+	}
+	if resp.Header.Get("Set-Cookie") != "session=example" {
+		t.Error("lost end-to-end handshake header")
 	}
 	if resp.Header.Get("X-AT-Upstream-Error") != "" {
 		t.Fatal("successful upgrade marked as an upstream error")
@@ -379,7 +395,7 @@ func TestWebSocketWildcardDestination(t *testing.T) {
 func TestWebSocketTransportWithCustomHTTP1Client(t *testing.T) {
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: (&net.Dialer{}).DialContext}
 	proxy := newWebSocketProxy(&httputil.ReverseProxy{}, transport)
-	got := proxy.Transport.(*http.Transport)
+	got := proxy.Transport.(upstreamTransport).Transport
 	if got == transport || !got.DisableKeepAlives || got.TLSClientConfig == nil || len(got.TLSClientConfig.NextProtos) != 1 || got.TLSClientConfig.NextProtos[0] != "http/1.1" || transport.TLSClientConfig != nil {
 		t.Fatal("WebSocket TLS configuration must remain independent")
 	}
@@ -581,6 +597,9 @@ func TestInvalidUpgradeClosedBeforeHandoff(t *testing.T) {
 		response string
 	}{
 		{"wrong challenge", "Sec-WebSocket-Accept: invalid"},
+		{"connection removes challenge", "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nConnection: Sec-WebSocket-Accept"},
+		{"connection removes extension", "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nConnection: Sec-WebSocket-Extensions\r\nSec-WebSocket-Extensions: example"},
+		{"connection removes protocol", "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nConnection: Sec-WebSocket-Protocol\r\nSec-WebSocket-Protocol: chat"},
 		{"unsolicited extension", "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Extensions: permessage-deflate"},
 		{"transfer encoding", "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nTransfer-Encoding: chunked"},
 		{"response framing", "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nContent-Length: 1"},
@@ -609,6 +628,8 @@ func TestInvalidUpgradeClosedBeforeHandoff(t *testing.T) {
 			}
 			t.Cleanup(func() { DeleteIntegration(i.Name) })
 			r := openingRequest()
+			r.Header.Set("Sec-WebSocket-Extensions", "example")
+			r.Header.Set("Sec-WebSocket-Protocol", "chat")
 			r.Host = i.Name
 			w := httptest.NewRecorder()
 			proxyHandler(w, r)

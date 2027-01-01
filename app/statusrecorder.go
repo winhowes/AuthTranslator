@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 )
 
 // statusRecorder captures the HTTP status code written by a handler.
@@ -57,9 +58,30 @@ func (r *statusRecorder) Push(target string, opts *http.PushOptions) error {
 	return http.ErrNotSupported
 }
 
+// ReverseProxy handles ordinary final headers. Apply equivalent hop-by-hop
+// cleanup to informational responses, upgrades and trailers. None of these
+// can carry Content-Length. Upgrades add their own fields after validation.
+func stripResponseHopHeaders(h http.Header, connection []string) {
+	if len(h) == 0 {
+		return
+	}
+	for _, line := range connection {
+		for name := range strings.SplitSeq(line, ",") {
+			h.Del(strings.Trim(name, " \t"))
+		}
+	}
+	for _, name := range []string{
+		"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+		"Te", "Trailer", "Transfer-Encoding", "Upgrade", "Content-Length",
+	} {
+		delete(h, name)
+	}
+}
+
 func (r *statusRecorder) WriteHeader(code int) {
 	// ReverseProxy writes interim headers directly, before ModifyResponse.
 	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		stripResponseHopHeaders(r.Header(), r.Header().Values("Connection"))
 		stripErrorMarkers(r.Header())
 	} else {
 		r.status = code
