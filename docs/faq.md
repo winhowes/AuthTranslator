@@ -35,6 +35,10 @@ Use [Redis](rate-limiting.md#connecting-to-redis) for shared rate limits. Caches
 
 An HTTPS destination can serve HTTP/2 gRPC calls and [HTTP/1.1 WebSocket upgrades](config-yaml.md#websockets). Keep upgrade support enabled at your ingress. Use `wss://` for a WebSocket-only destination.
 
+## Why do rejected WebSockets take seconds?
+
+Some clients wait for the connection to close after a failed handshake. AuthTranslator closes its hop, but a gateway may keep the client connection open. Try an updated client. On a dedicated WebSocket location in NGINX, you can set [`keepalive_timeout`](https://nginx.org/en/docs/http/ngx_http_core_module.html#keepalive_timeout) to `0`.
+
 ## Where can I monitor the proxy?
 
 Use `/_at_internal/healthz` for health and `/_at_internal/metrics` for [Prometheus metrics](observability.md). Configure metrics credentials or disable the endpoint with `-enable-metrics=false`.

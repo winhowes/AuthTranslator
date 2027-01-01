@@ -55,7 +55,9 @@ func stripConnectionHeaders(h http.Header) bool {
 	if len(connection) == 0 {
 		return true
 	}
-	upgrade := httpguts.HeaderValuesContainsToken(connection, "upgrade")
+	// Some gateways always nominate Upgrade, even for ordinary HTTP.
+	// Keep the option only when there is an actual field to forward.
+	upgrade := len(h.Values("Upgrade")) != 0 && httpguts.HeaderValuesContainsToken(connection, "upgrade")
 	for _, value := range connection {
 		for name := range strings.SplitSeq(value, ",") {
 			name = http.CanonicalHeaderKey(strings.TrimSpace(name))
@@ -90,7 +92,7 @@ func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
 		if scheme == "ws" || scheme == "wss" {
 			return false, http.StatusUpgradeRequired
 		}
-		if httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") || len(r.Header.Values("Sec-Websocket-Key")) > 0 {
+		if len(r.Header.Values("Sec-Websocket-Key")) > 0 {
 			return false, http.StatusBadRequest
 		}
 		return false, 0
