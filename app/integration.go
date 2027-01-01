@@ -400,10 +400,31 @@ func prepareIntegration(i *Integration) error {
 	return nil
 }
 
+// setLimiters is called at publication, after the entire replacement has
+// passed validation. In-flight and new requests share unchanged budgets.
+func (i *Integration) setLimiters(old *Integration) {
+	window := i.rateLimitDur
+	if window == 0 {
+		window = time.Minute
+	}
+	var in, out *RateLimiter
+	if old != nil {
+		in, out = old.inLimiter, old.outLimiter
+	}
+	i.inLimiter = in.reuseOrNew(i.InRateLimit, window, i.RateLimitStrategy)
+	i.outLimiter = out.reuseOrNew(i.OutRateLimit, window, i.RateLimitStrategy)
+}
+
 // stop releases idle resources without interrupting in-flight tunnels.
-func (i *Integration) stop() {
-	i.inLimiter.Stop()
-	i.outLimiter.Stop()
+func (i *Integration) stop() { i.stopReplaced(nil) }
+
+func (i *Integration) stopReplaced(next *Integration) {
+	if i.inLimiter != nil && (next == nil || i.inLimiter != next.inLimiter) {
+		i.inLimiter.Stop()
+	}
+	if i.outLimiter != nil && (next == nil || i.outLimiter != next.outLimiter) {
+		i.outLimiter.Stop()
+	}
 	for _, p := range []*httputil.ReverseProxy{i.proxy, i.webSocketProxy} {
 		if p != nil {
 			if tr, ok := p.Transport.(interface{ CloseIdleConnections() }); ok {
@@ -676,17 +697,12 @@ func AddIntegration(i *Integration) error {
 	if err := prepareIntegration(i); err != nil {
 		return err
 	}
-	window := i.rateLimitDur
-	if window == 0 {
-		window = time.Minute
-	}
 	integrations.Lock()
 	if _, exists := integrations.m[i.Name]; exists {
 		integrations.Unlock()
 		return fmt.Errorf("integration %s already exists", i.Name)
 	}
-	i.inLimiter = NewRateLimiter(i.InRateLimit, window, i.RateLimitStrategy)
-	i.outLimiter = NewRateLimiter(i.OutRateLimit, window, i.RateLimitStrategy)
+	i.setLimiters(nil)
 	integrations.m[i.Name] = i
 	integrations.Unlock()
 
@@ -742,18 +758,14 @@ func UpdateIntegration(i *Integration) error {
 	if err := prepareIntegration(i); err != nil {
 		return err
 	}
-	window := i.rateLimitDur
-	if window == 0 {
-		window = time.Minute
-	}
 	integrations.Lock()
-	if old, exists := integrations.m[i.Name]; exists {
-		old.stop()
-	}
-	i.inLimiter = NewRateLimiter(i.InRateLimit, window, i.RateLimitStrategy)
-	i.outLimiter = NewRateLimiter(i.OutRateLimit, window, i.RateLimitStrategy)
+	old := integrations.m[i.Name]
+	i.setLimiters(old)
 	integrations.m[i.Name] = i
 	integrations.Unlock()
+	if old != nil {
+		old.stopReplaced(i)
+	}
 	return nil
 }
 

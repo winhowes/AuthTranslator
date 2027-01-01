@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -347,17 +349,21 @@ func reload() error {
 			stopNewIntegrations()
 			return fmt.Errorf("failed to load integration %s: %w", integ.Name, err)
 		}
-		window := integ.rateLimitDur
-		if window == 0 {
-			window = time.Minute
-		}
-		integ.inLimiter = NewRateLimiter(integ.InRateLimit, window, integ.RateLimitStrategy)
-		integ.outLimiter = NewRateLimiter(integ.OutRateLimit, window, integ.RateLimitStrategy)
 		newMap[integ.Name] = integ
 	}
 
 	integrations.Lock()
 	oldIntegrations := integrations.m
+	for name, integ := range newMap {
+		integ.setLimiters(oldIntegrations[name])
+	}
+	// Save pairs while holding the registry lock. Additional updates can
+	// mutate the published map while old connections are being closed.
+	type replacement struct{ previous, next *Integration }
+	retired := make([]replacement, 0, len(oldIntegrations))
+	for name, old := range oldIntegrations {
+		retired = append(retired, replacement{old, newMap[name]})
+	}
 	integrations.m = newMap
 
 	allowlists.Lock()
@@ -373,8 +379,8 @@ func reload() error {
 	secrets.ClearCache()
 	integrations.Unlock()
 
-	for _, i := range oldIntegrations {
-		i.stop()
+	for _, pair := range retired {
+		pair.previous.stopReplaced(pair.next)
 	}
 
 	metrics.LastReloadTime.Set(time.Now().Format(time.RFC3339))
@@ -394,6 +400,7 @@ type RateLimiter struct {
 	done        chan struct{}
 	resetTime   time.Time
 	useRedis    bool
+	redisPrefix string
 	conns       chan net.Conn
 }
 
@@ -405,6 +412,19 @@ type tokenBucket struct {
 type leakyBucket struct {
 	level float64
 	last  time.Time
+}
+
+// A policy or credential change must not grant another burst. Reuse the
+// running limiter only for the same backend, algorithm, capacity and window.
+func (rl *RateLimiter) reuseOrNew(limit int, window time.Duration, strategy string) *RateLimiter {
+	if rl != nil && rl.limit == limit && rl.window == window && rl.strategy == strategy && rl.useRedis == (*redisAddr != "") {
+		select {
+		case <-rl.done:
+		default:
+			return rl
+		}
+	}
+	return NewRateLimiter(limit, window, strategy)
 }
 
 // NewRateLimiter creates a RateLimiter that limits how many
@@ -435,10 +455,13 @@ func NewRateLimiter(limit int, duration time.Duration, strategy string) *RateLim
 
 	if rl.useRedis {
 		rl.conns = make(chan net.Conn, 4)
+		rl.redisPrefix = "authtranslator:v1:" + strategy + ":" + strconv.Itoa(limit) + ":" + strconv.FormatInt(int64(duration), 10) + ":"
 	}
 
 	if limit > 0 && duration > 0 && (rl.requests != nil || rl.buckets != nil || rl.leaky != nil) {
-		rl.resetTicker = time.NewTicker(duration)
+		// Allow and RetryAfter use elapsed time. Only idle cleanup needs a
+		// ticker, so very short windows need not spin a timer per request.
+		rl.resetTicker = time.NewTicker(max(duration, 10*time.Millisecond))
 		go func() {
 			for {
 				select {
@@ -457,7 +480,9 @@ func NewRateLimiter(limit int, duration time.Duration, strategy string) *RateLim
 // must not erase requests already counted by Allow in the new window.
 func (rl *RateLimiter) advanceWindow(now time.Time) {
 	if elapsed := now.Sub(rl.resetTime); rl.window > 0 && elapsed >= rl.window {
-		rl.requests = make(map[string]int)
+		if len(rl.requests) != 0 {
+			rl.requests = make(map[string]int)
+		}
 		rl.resetTime = rl.resetTime.Add(elapsed.Truncate(rl.window))
 	}
 }
@@ -517,12 +542,21 @@ func (rl *RateLimiter) Stop() {
 	}
 }
 
+// Separate incompatible Redis state formats and keep raw caller IDs and
+// Redis Cluster hash tags out of keys. The digest is a stable identifier.
+func (rl *RateLimiter) redisKey(key string) string {
+	digest := sha256.Sum256([]byte(key))
+	var encoded [2 * sha256.Size]byte
+	hex.Encode(encoded[:], digest[:])
+	return rl.redisPrefix + string(encoded[:])
+}
+
 func (rl *RateLimiter) Allow(key string) bool {
 	if rl.limit <= 0 {
 		return true
 	}
 	if rl.useRedis {
-		ok, err := rl.allowRedis(key)
+		ok, err := rl.allowRedis(rl.redisKey(key))
 		if err == nil {
 			return ok
 		}
@@ -590,7 +624,7 @@ func (rl *RateLimiter) RetryAfter(key string) time.Duration {
 		return 0
 	}
 	if rl.useRedis {
-		if d, err := rl.retryAfterRedis(key); err == nil {
+		if d, err := rl.retryAfterRedis(rl.redisKey(key)); err == nil {
 			return d
 		}
 	}
@@ -1245,7 +1279,10 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	logger.Info("incoming request", "method", r.Method, "integration", integ.Name, "path", r.URL.Path, "caller_id", callerID)
 
 	r = r.WithContext(metrics.WithCaller(r.Context(), callerID))
-	limiterKey := integrationRateLimitKey(integ.Name, rateKey)
+	var limiterKey string
+	if integ.inLimiter.limit > 0 {
+		limiterKey = integrationRateLimitKey(integ.Name, rateKey)
+	}
 
 	if !integ.inLimiter.Allow(limiterKey) {
 		logger.Warn("caller exceeded rate limit", "caller", rateKey, "host", host)

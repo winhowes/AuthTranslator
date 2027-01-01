@@ -17,6 +17,9 @@ import (
 	"time"
 )
 
+// Independent wire fixture for a one-second window with limit one and key "k".
+const fixedWindowKey = "authtranslator:v1:fixed_window:1:1000000000:8254c329a92850f6d539dd376f4816ee2764517da5e0235514af433164480d7a"
+
 func checkFixedWindowCommand(t *testing.T, br *bufio.Reader, key, ttl string) {
 	t.Helper()
 	cmd, args := parseRedisCommand(t, br)
@@ -48,7 +51,7 @@ func TestRateLimiterRedisAuth(t *testing.T) {
 			return
 		}
 		c.Write([]byte("+OK\r\n"))
-		checkFixedWindowCommand(t, br, "k", "1000")
+		checkFixedWindowCommand(t, br, fixedWindowKey, "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
 	oldAddr := *redisAddr
@@ -90,7 +93,7 @@ func TestRateLimiterRedisAuthUsername(t *testing.T) {
 			return
 		}
 		c.Write([]byte("+OK\r\n"))
-		checkFixedWindowCommand(t, br, "k", "1000")
+		checkFixedWindowCommand(t, br, fixedWindowKey, "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
 	oldAddr := *redisAddr
@@ -201,7 +204,7 @@ func TestRateLimiterRedisTLSWithCA(t *testing.T) {
 		}
 		defer c.Close()
 		br := bufio.NewReader(c)
-		checkFixedWindowCommand(t, br, "k", "1000")
+		checkFixedWindowCommand(t, br, fixedWindowKey, "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
 
@@ -298,7 +301,7 @@ func TestRateLimiterRedisTLSVerify(t *testing.T) {
 			return
 		}
 		c.Write([]byte("+OK\r\n"))
-		checkFixedWindowCommand(t, br, "k", "1000")
+		checkFixedWindowCommand(t, br, fixedWindowKey, "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
 	caFile := filepath.Join(t.TempDir(), "ca.pem")
