@@ -1,107 +1,40 @@
-# Frequently Asked Questions
+# Troubleshooting
 
-A collection of questions that pop up in issues, Slack, and code‑reviews. If yours isn’t answered here, open an issue or discussion!
+## Which component rejected my request?
 
----
+Check `X-AT-Upstream-Error`. A value of `true` means the destination returned the response. For `false`, read `X-AT-Error-Reason` and check the proxy logs for the integration and plugin. See the [status guide](observability.md).
 
-### 1 What *is* AuthTranslator in one sentence?
+| Symptom | First check |
+| --- | --- |
+| 404, integration not found | Match the integration name with `Host` or [`X-AT-Int`](runtime.md#integration-routing). |
+| 401, authentication failed | Check the caller header, prefix and credential. All incoming checks must succeed. |
+| 403, no allowlist match | Check the caller ID, method and path before adding the upstream base path. A named grant overrides the wildcard. |
+| 403, caller cannot be delegated | Check that the [JWT subject](auth-plugins.md#outbound-jwt) or [OAuth exchange](oauth2.md) has a verified caller. A named static token can supply a subject but cannot be exchanged. |
+| 429 | Check both [budgets](rate-limiting.md). A caller with quota left can still hit the shared integration limit. |
+| 502, outgoing authentication failed | Check the proxy’s upstream credential, signing key or OAuth provider. Retrying the caller login will not resolve this error. |
 
-A lightweight reverse‑proxy that swaps the caller’s short‑lived credential for the long‑lived credential required by an upstream API—so application code never needs to store 3rd‑party secrets.
+Run [`-check`](runtime.md#check-configuration-before-starting) after editing files. It can flag missing authentication, conflicting headers and missing caller inputs without opening a listener.
 
----
+## Where do caller credentials go?
 
-### 2 Does AuthTranslator ever store the caller’s credential?
+Incoming plugins can remove the credentials they check. Unchecked headers can reach the destination, including `Authorization` on a passthrough route. An explicit OAuth exchange sends a verified token to the exchange endpoint. Service secrets and reusable access tokens can be cached in memory.
 
-No. Incoming plugins validate or inspect the token, derive a **caller ID**, then discard the credential before the request leaves the proxy.
+Built-in access logs omit header values. To inspect a translation, use a local test upstream with synthetic credentials. [`make demo`](getting-started.md) exercises a working route.
 
----
+## Why did a new secret or policy have no effect?
 
-### 3 What’s the difference between `config.yaml`, `allowlist.yaml`, and `denylist.yaml`?
+- Send `SIGHUP` or use [`-watch`](runtime.md#hot-reload) for local configuration and policy files. Check `X-Last-Reload` on `/_at_internal/healthz`. A failed reload keeps the previous configuration.
+- For [request-time secrets](secret-backends.md), reload or set `-secret-refresh`. The watcher does not monitor the contents of referenced secret files. Restart for process environment changes and listener, Redis or metrics credentials.
+- Existing [WebSockets](config-yaml.md#websockets) keep their original authorization. Reconnect to run the checks again.
 
-`config.yaml` defines **integrations** (destination URL, outgoing auth plug‑in, rate‑limit window). `allowlist.yaml` maps **caller IDs** to the specific paths/methods—or higher‑level *capabilities*—they may access. `denylist.yaml` specifies request patterns that should always be rejected (even if the allowlist would otherwise permit them).
+## Can multiple replicas share limits and credentials?
 
----
+Use [Redis](rate-limiting.md#connecting-to-redis) for shared rate limits. Caches remain local to each process. For [rotating OAuth refresh tokens](oauth2.md#caching-rotation-and-failures), use a separate grant per replica or a shared token service and plan for restarts.
 
-### 4 How do I hot‑reload config changes?
+## Can I use gRPC and WebSockets on the same route?
 
-Either:
+An HTTPS destination can serve HTTP/2 gRPC calls and [HTTP/1.1 WebSocket upgrades](config-yaml.md#websockets). Keep upgrade support enabled at your ingress. Use `wss://` for a WebSocket-only destination.
 
-```bash
-kill -s SIGHUP <pid>
-```
+## Where can I monitor the proxy?
 
-—or—start the proxy with `-watch` so it automatically reloads when the config, allowlist, or denylist files change.
-
----
-
-### 5 Can I run more than one replica behind a load balancer?
-
-Yes. Point the replicas at the same [Redis database](rate-limiting.md) using `-redis-addr` or `-redis-addr-ref` to share rate limits. Credential caches are local to each process. For [rotating OAuth refresh tokens](oauth2.md#caching-rotation-and-failures), use a separate grant per replica or a shared token service and plan for restarts.
-
----
-
-### 6 How do I disable rate‑limiting entirely?
-
-Set `in_rate_limit: 0` and `out_rate_limit: 0` (or omit the fields entirely). Rate limits are disabled by default.
-
----
-
-### 7 Which secret back‑ends are built‑in?
-
-* `env:` (environment variable)
-* `file:` (volume‑mounted file)
-* `gcp:` (Cloud KMS)
-* `aws:` (legacy local encrypted values using `AWS_KMS_KEY`)
-* `azure:` (Azure Key Vault)
-* `vault:` (HashiCorp Vault)
-
-You can add more with \~50 LoC—see [Secret Back‑Ends](secret-backends.md).
-
----
-
-### 8 What happens if a secret fetch fails on startup?
-
-The proxy logs the error and exits with a non‑zero status so orchestration (systemd, Kubernetes) can restart or alert.
-
----
-
-### 9 How do I rotate a secret?
-
-Update the value in your vault/provider **and** trigger a hot reload (SIGHUP or `-watch`). The proxy re‑resolves all secret URIs on reload.
-
----
-
-### 10 Does AuthTranslator support gRPC or WebSockets?
-
-Yes. Use HTTP/2 for gRPC. For WebSockets, use an HTTP/1.1 upgrade on an HTTP(S) integration or configure a dedicated [WebSocket destination](config-yaml.md#websockets). HTTP/2 and HTTP/3 extended CONNECT are unsupported.
-
----
-
-### 11 Why am I seeing 429s even though I set `requests` high?
-
-Remember limits are **per caller ID** *and* **per integration**. If your load‑test tool randomises caller IDs, each ID uses the limit configured in `config.yaml`. Consolidate IDs or raise the limit as needed.
-
----
-
-### 12 Where are the health and metrics endpoints?
-
-* Liveness: `/_at_internal/healthz`
-* Prometheus metrics: `/_at_internal/metrics`
-
-The health endpoint is always enabled. Metrics are exposed by default but you can
-disable them with `-enable-metrics=false`. For HTTP Basic authentication, use
-`-metrics-user` with one of `-metrics-pass-ref` or `-metrics-pass`.
-The proxy refuses to start with incomplete credentials. For a deeper dive into the available
-metrics and log format see [Observability](observability.md).
-
----
-
-### 13 Is there a UI or dashboard?
-
-Not built‑in. Most users expose Prometheus metrics to Grafana.
-
----
-
-### 14 How do I log request/response headers for debugging?
-
-The [built-in logs](observability.md) omit request and response header values at every log level. To check credential translation, use a local test upstream with synthetic credentials.
+Use `/_at_internal/healthz` for health and `/_at_internal/metrics` for [Prometheus metrics](observability.md). Configure metrics credentials or disable the endpoint with `-enable-metrics=false`.

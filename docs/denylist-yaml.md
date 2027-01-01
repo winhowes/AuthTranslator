@@ -1,76 +1,30 @@
-# `denylist.yaml` – Request Blockers
+# Block requests
 
-The **denylist** answers another narrow question:
-
-> *Given this caller ID and integration, must the request be rejected—even if the allowlist would pass it?*
-
-It lives beside `config.yaml` and `allowlist.yaml`, is hot‑reloaded, and is entirely optional. In day‑to‑day operation you should
-prefer shaping access through the [allowlist](allowlist-yaml.md); the denylist is best reserved for defensive blocks (for
-example, temporarily disabling tool calls in the OpenAI Responses API or blocking a channel in Slack that should never be posted to). When using both files, the request must pass both checks.
-
----
-
-## 1  File layout
-
-Each entry targets a single integration and enumerates the callers or wildcard blocks that apply to it.
+Use `denylist.yaml` for exceptions that must override [allowlist grants](allowlist-yaml.md). A match returns 403 with `X-AT-Error-Reason: denylist matched`. If nothing matches, the allowlist still applies.
 
 ```yaml
-- integration: <integration-name>
+- integration: reports
   callers:
-    - id: <caller-id-or-"*">
+    - id: "*"
       rules:
-        - path: /api/resource
+        - path: /jobs
           methods:
             POST:
-              headers:
-                X-Env: [prod]
-              query:
-                region: [us-east-1]
+              query: {mode: [admin]}
+    - id: worker
+      rules:
+        - path: /archive/**
+          methods: {DELETE: {}}
 ```
 
-* `integration` – required. Must match the integration name defined in `config.yaml` (case-insensitive internally).
-* `callers` – required list. Each caller item may omit `id`, which is treated as the wildcard `"*"` entry.
-* `rules` – required list per caller. Every rule needs a `path` and at least one HTTP verb under `methods`.
+This blocks an admin job submission for **every caller**, including `worker`. It also blocks `worker` from deleting archives.
 
-Duplicate caller IDs and identical rules fail validation. To express alternatives for one path and method, use separate rules with different constraints under the same caller.
+## How blocks match
 
----
+- The proxy checks the named caller and the wildcard (`"*"` or omitted ID). Either can block the request. Use each integration and caller once.
+- Use the same [path, method and field constraints](allowlist-yaml.md#match-a-request) as an allow rule. For encoded slashes, either path interpretation can trigger a block.
+- Every configured field must match. Additional values cannot undo a block. Both `?mode=admin` and `?mode=read&mode=admin` match the example.
+- Checks run in order by path and method, headers, query, then body. A request is blocked if the proxy reaches a query or body check it cannot evaluate. This includes malformed input, unsupported encodings and oversized bodies.
+- For forms, use strings or lists of strings. A JSON-only predicate such as a nested object matches a form field by presence. Other constraints must still match.
 
-## 2  Caller matching
-
-Caller IDs follow the same rules as the allowlist:
-
-* **Exact ID** – a literal string such as `service-A` or `user-123`.
-* **Wildcard** – supply `"*"` or leave `id` blank to create a fallback block that applies when no exact match exists.
-
-During evaluation the proxy first checks rules for the authenticated caller. If none match, it then checks the wildcard rules (if
-present).
-
----
-
-## 3  Matching semantics
-
-Use the [same request constraints as the allowlist](allowlist-yaml.md). The proxy matches the whole path and method first, then checks headers, query parameters and body fields in that order.
-
-* Every configured field and value must be present. Extra values never cancel a block. For example, a rule for `scope: [write]` blocks both `?scope=write` and `?scope=read&scope=write`.
-* If the proxy reaches a query or body constraint and cannot evaluate it, the request is blocked. This includes malformed queries or forms, ambiguous content types, unsupported encodings, corrupt gzip data, unreadable or oversized bodies, and invalid JSON.
-* For URL-encoded forms, configure string values. When a field uses a JSON-only predicate such as a nested object, the corresponding form field counts as a match if present. Other constraints in the rule must still match.
-
----
-
-## 4  Working alongside the allowlist
-
-The proxy checks deny rules first. A block returns **403 Forbidden** and `X-AT-Error-Reason: denylist matched`. If no deny rule blocks the request, any configured allowlist must still grant access.
-
----
-
-## 5  Reloading & tooling
-
-The `-denylist` flag points to the local file (default `denylist.yaml`), and `-denylist-url` allows loading from a remote source.
-Run the proxy with `-watch` or send `SIGHUP` to reload configuration, allowlist, and denylist files without downtime.
-
-For schema validation, run:
-
-```bash
-yq eval -o=json denylist.yaml | jsonschema -i - schemas/denylist.schema.json
-```
+Use `rules: []` for no blocks on a caller and a top-level `[]` to clear the denylist. See [validation and reloads](configuration-overview.md#validation-and-reloads) for file handling.

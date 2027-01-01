@@ -56,7 +56,7 @@
     },
     "authPlugin": {
       "type": "object",
-      "required": ["type", "params"],
+      "required": ["type"],
       "properties": {
         "type": { "type": "string" },
         "params": { "type": "object" }
