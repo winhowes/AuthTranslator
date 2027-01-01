@@ -555,6 +555,34 @@ func openingRequest() *http.Request {
 	return r
 }
 
+func TestHTTPWithUpgradeConnectionOption(t *testing.T) {
+	// A gateway can always set Connection: upgrade but forward Upgrade
+	// only when the client supplied it. The first case is ordinary HTTP.
+	for _, tc := range []struct {
+		scheme string
+		key    bool
+		status int
+	}{
+		{"https", false, 0},
+		{"http", true, 400},
+		{"ws", false, 426},
+		{"wss", false, 426},
+	} {
+		r := httptest.NewRequest("GET", "/events", nil)
+		r.Header.Set("Connection", "keep-alive, Upgrade, X-Private")
+		r.Header.Set("X-Private", "gateway")
+		if tc.key {
+			r.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+		}
+		if !stripConnectionHeaders(r.Header) || r.Header.Get("Connection") != "" || r.Header.Get("X-Private") != "" {
+			t.Errorf("gateway headers survived cleanup: %v", r.Header)
+		}
+		if upgrade, code := webSocketHandshake(r, tc.scheme); upgrade || code != tc.status {
+			t.Errorf("%s key=%t: upgrade=%t code=%d, want HTTP with status %d", tc.scheme, tc.key, upgrade, code, tc.status)
+		}
+	}
+}
+
 func TestUpgradeRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -57,7 +57,9 @@ Outgoing `token`, `basic`, `jwt`, `hmac_signature` and `url_path` start at a ran
 
 ## WebSockets
 
-Use HTTP or HTTPS for a mix of ordinary requests and upgrades. Use WS or WSS to require a WebSocket handshake. Configure [listener TLS](runtime.md#tls-listeners) separately from upstream TLS.
+Use HTTP or HTTPS for mixed traffic. Use WS or WSS to require a WebSocket handshake. Configure [listener TLS](runtime.md#tls-listeners) separately from upstream TLS.
+
+Behind [NGINX](https://nginx.org/en/docs/http/websocket.html) or another gateway, forward both `Upgrade` and `Connection` for WebSockets. Mixed routes ignore a lone `Connection: upgrade` on ordinary HTTP requests.
 
 ```yaml
 integrations:
