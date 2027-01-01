@@ -143,7 +143,7 @@ make docker     # build container
 ```
 
 * Requires **Go 1.26.12+**.
-* Run `golangci‑lint run` to match CI.
+* `make vet` checks the default build and example plugins. `make lint` runs [golangci-lint v2](https://golangci-lint.run/docs/welcome/install/local/) when installed.
 
 ---
 
