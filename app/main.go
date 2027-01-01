@@ -1047,21 +1047,21 @@ func (d *watchDebouncer) stop() {
 	d.timer.Stop()
 }
 
-func watchFiles(ctx context.Context, files []string, out chan<- struct{}) {
+// Register every directory synchronously, before reading the initial policy
+// or publishing readiness. Changes during the first load queue a second load.
+func watchFiles(ctx context.Context, files []string, out chan<- struct{}) (<-chan struct{}, error) {
 	w, err := newWatcher()
 	if err != nil {
-		logger.Error("failed to create watcher", "error", err)
-		return
+		return nil, fmt.Errorf("create file watcher: %w", err)
 	}
-	defer w.Close()
 
 	watchedDirs := make(map[string]struct{})
 	watchedFiles := make(map[string]struct{})
 	for _, f := range files {
 		abs, err := watchAbsPath(f)
 		if err != nil {
-			logger.Error("watch path failed", "file", f, "error", err)
-			continue
+			w.Close()
+			return nil, fmt.Errorf("resolve watch path: %w", err)
 		}
 		abs = filepath.Clean(abs)
 		dir := filepath.Dir(abs)
@@ -1077,13 +1077,23 @@ func watchFiles(ctx context.Context, files []string, out chan<- struct{}) {
 
 	for dir := range watchedDirs {
 		if err := w.Add(dir); err != nil {
-			logger.Error("watch add failed", "dir", dir, "error", err)
+			w.Close()
+			return nil, fmt.Errorf("watch configuration directory %q: %w", dir, err)
 		}
 	}
 
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer w.Close()
+		watchEvents(ctx, w, watchedFiles, out)
+	}()
+	return done, nil
+}
+
+func watchEvents(ctx context.Context, w fileWatcher, watchedFiles map[string]struct{}, out chan<- struct{}) {
 	debouncer := newWatchDebouncer(watchDebounceDelay)
 	defer debouncer.stop()
-	var timerC <-chan time.Time
 	notify := func() {
 		select {
 		case out <- struct{}{}:
@@ -1095,8 +1105,7 @@ func watchFiles(ctx context.Context, files []string, out chan<- struct{}) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timerC:
-			timerC = nil
+		case <-debouncer.timerC:
 			debouncer.fired()
 			notify()
 		case ev, ok := <-w.Events():
@@ -1104,13 +1113,17 @@ func watchFiles(ctx context.Context, files []string, out chan<- struct{}) {
 				return
 			}
 			if watchEventMatches(ev, watchedFiles) && ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove|fsnotify.Chmod) != 0 {
-				timerC = debouncer.trigger()
+				debouncer.trigger()
 			}
 		case err, ok := <-w.Errors():
 			if !ok {
 				return
 			}
 			logger.Error("watch error", "error", err)
+			// An overflow can hide a policy or configuration change.
+			if errors.Is(err, fsnotify.ErrEventOverflow) {
+				debouncer.trigger()
+			}
 		}
 	}
 }
@@ -1584,6 +1597,31 @@ func main() {
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	signal.Notify(reloadSig, syscall.SIGHUP)
 
+	watchSig := make(chan struct{}, 1)
+	var cancelWatch context.CancelFunc
+	var watchDone <-chan struct{}
+	if *watch {
+		files := make([]string, 0, 3)
+		if *configURL == "" && !isRemote(*configFile) {
+			files = append(files, *configFile)
+		}
+		if *allowlistURL == "" && *allowlistFile != "" && !isRemote(*allowlistFile) {
+			files = append(files, *allowlistFile)
+		}
+		if *denylistURL == "" && *denylistFile != "" && !isRemote(*denylistFile) {
+			files = append(files, *denylistFile)
+		}
+		if len(files) > 0 {
+			var watchCtx context.Context
+			watchCtx, cancelWatch = context.WithCancel(context.Background())
+			watchDone, err = watchFiles(watchCtx, files, watchSig)
+			if err != nil {
+				cancelWatch()
+				log.Fatalf("configuration watch setup failed: %v", err)
+			}
+		}
+	}
+
 	if err := reload(); err != nil {
 		log.Fatal(err)
 	}
@@ -1610,42 +1648,19 @@ func main() {
 		}()
 	}
 
-	watchSig := make(chan struct{}, 1)
-	var cancelWatch context.CancelFunc
-	if *watch {
-		files := make([]string, 0, 3)
-		if *configURL == "" && !isRemote(*configFile) {
-			files = append(files, *configFile)
-		}
-		if *allowlistURL == "" && *allowlistFile != "" && !isRemote(*allowlistFile) {
-			files = append(files, *allowlistFile)
-		}
-		if *denylistURL == "" && *denylistFile != "" && !isRemote(*denylistFile) {
-			files = append(files, *denylistFile)
-		}
-		if len(files) > 0 {
-			var watchCtx context.Context
-			watchCtx, cancelWatch = context.WithCancel(context.Background())
-			go watchFiles(watchCtx, files, watchSig)
-		}
-	}
-
 	for {
 		select {
 		case <-reloadSig:
-			if err := reload(); err != nil {
-				logger.Error("reload failed; keeping existing configuration", "error", err)
-			} else {
-				logger.Info("reloaded configuration")
-			}
 		case <-watchSig:
-			if err := reload(); err != nil {
-				logger.Error("reload failed; keeping existing configuration", "error", err)
-			} else {
-				logger.Info("reloaded configuration")
-			}
+		case <-watchDone:
+			log.Fatal("configuration watcher stopped unexpectedly")
 		case <-stop:
 			goto shutdown
+		}
+		if err := reload(); err != nil {
+			logger.Error("reload failed; keeping existing configuration", "error", err)
+		} else {
+			logger.Info("reloaded configuration")
 		}
 	}
 
@@ -1653,6 +1668,7 @@ shutdown:
 
 	if cancelWatch != nil {
 		cancelWatch()
+		<-watchDone
 	}
 
 	logger.Info("shutting down")

@@ -12,6 +12,15 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
+func startTestWatch(t *testing.T, ctx context.Context, files []string, ch chan<- struct{}) <-chan struct{} {
+	t.Helper()
+	done, err := watchFiles(ctx, files, ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return done
+}
+
 func TestWatchFiles(t *testing.T) {
 	tmp, err := os.CreateTemp(t.TempDir(), "watch*.yaml")
 	if err != nil {
@@ -23,11 +32,8 @@ func TestWatchFiles(t *testing.T) {
 
 	ch := make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go watchFiles(ctx, []string{name}, ch)
-
-	// give watcher time to start
-	time.Sleep(50 * time.Millisecond)
+	done := startTestWatch(t, ctx, []string{name}, ch)
+	defer func() { cancel(); <-done }()
 
 	if err := os.WriteFile(name, []byte("1"), 0o644); err != nil {
 		t.Fatal(err)
@@ -52,11 +58,8 @@ func TestWatchFilesRename(t *testing.T) {
 
 	ch := make(chan struct{}, 2)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go watchFiles(ctx, []string{name}, ch)
-
-	// allow watcher to start
-	time.Sleep(50 * time.Millisecond)
+	done := startTestWatch(t, ctx, []string{name}, ch)
+	defer func() { cancel(); <-done }()
 
 	// rename the file to trigger an event and remove the watch
 	newName := name + ".old"
@@ -100,11 +103,8 @@ func TestWatchFilesKubernetesSymlinkSwap(t *testing.T) {
 
 	ch := make(chan struct{}, 2)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go watchFiles(ctx, []string{name}, ch)
-
-	// give watcher time to start
-	time.Sleep(50 * time.Millisecond)
+	done := startTestWatch(t, ctx, []string{name}, ch)
+	defer func() { cancel(); <-done }()
 
 	writeProjectedConfig(t, dir, 2, "two", false)
 
@@ -149,13 +149,7 @@ func writeProjectedConfig(t *testing.T, dir string, rev int, contents string, cr
 func TestWatchFilesCancel(t *testing.T) {
 	ch := make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		watchFiles(ctx, []string{"/path/does/not/exist"}, ch)
-		close(done)
-	}()
-	// let goroutine start
-	time.Sleep(50 * time.Millisecond)
+	done := startTestWatch(t, ctx, []string{filepath.Join(t.TempDir(), "config")}, ch)
 	cancel()
 	select {
 	case <-done:
@@ -196,13 +190,17 @@ func TestWatchFilesError(t *testing.T) {
 	newWatcher = func() (fileWatcher, error) { return mw, nil }
 	defer func() { newWatcher = old }()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { watchFiles(ctx, nil, make(chan struct{})); close(done) }()
+	ch := make(chan struct{}, 1)
+	done := startTestWatch(t, t.Context(), nil, ch)
 	mw.errors <- fmt.Errorf("boom")
+	mw.errors <- fsnotify.ErrEventOverflow
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatal("lost file events should request a reload")
+	}
 	close(mw.errors)
 	<-done
-	cancel()
 }
 
 func TestWatchFilesPathError(t *testing.T) {
@@ -214,19 +212,16 @@ func TestWatchFilesPathError(t *testing.T) {
 	watchAbsPath = func(string) (string, error) { return "", fmt.Errorf("abs failed") }
 	defer func() { watchAbsPath = oldAbsPath }()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		watchFiles(ctx, []string{"config.yaml"}, make(chan struct{}))
-		close(done)
-	}()
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-
+	if done, err := watchFiles(t.Context(), []string{"config.yaml"}, make(chan struct{})); err == nil || done != nil {
+		t.Fatal("path resolution failed without a setup error")
+	}
 	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("watchFiles did not exit after path error")
+	case _, open := <-mw.events:
+		if open {
+			t.Fatal("expected watcher close")
+		}
+	default:
+		t.Fatal("failed watcher left open")
 	}
 }
 
@@ -236,11 +231,7 @@ func TestWatchFilesReturnsWhenEventsClosed(t *testing.T) {
 	newWatcher = func() (fileWatcher, error) { return mw, nil }
 	defer func() { newWatcher = old }()
 
-	done := make(chan struct{})
-	go func() {
-		watchFiles(context.Background(), []string{filepath.Join(t.TempDir(), "config.yaml")}, make(chan struct{}))
-		close(done)
-	}()
+	done := startTestWatch(t, t.Context(), []string{filepath.Join(t.TempDir(), "config.yaml")}, make(chan struct{}))
 	close(mw.events)
 
 	select {
@@ -256,11 +247,7 @@ func TestWatchFilesReturnsWhenErrorsClosed(t *testing.T) {
 	newWatcher = func() (fileWatcher, error) { return mw, nil }
 	defer func() { newWatcher = old }()
 
-	done := make(chan struct{})
-	go func() {
-		watchFiles(context.Background(), []string{filepath.Join(t.TempDir(), "config.yaml")}, make(chan struct{}))
-		close(done)
-	}()
+	done := startTestWatch(t, t.Context(), []string{filepath.Join(t.TempDir(), "config.yaml")}, make(chan struct{}))
 	close(mw.errors)
 
 	select {
@@ -281,8 +268,7 @@ func TestWatchFilesIgnoresIrrelevantEvents(t *testing.T) {
 	ch := make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan struct{})
-	go func() { watchFiles(ctx, []string{name}, ch); close(done) }()
+	done := startTestWatch(t, ctx, []string{name}, ch)
 
 	mw.events <- fsnotify.Event{Name: filepath.Join(t.TempDir(), "other.yaml"), Op: fsnotify.Write}
 	mw.events <- fsnotify.Event{Name: filepath.Join(dir, "unrelated.log"), Op: fsnotify.Write}
@@ -307,8 +293,7 @@ func TestWatchFilesDropsNotificationWhenOutputFull(t *testing.T) {
 	ch := make(chan struct{}, 1)
 	ch <- struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { watchFiles(ctx, []string{name}, ch); close(done) }()
+	done := startTestWatch(t, ctx, []string{name}, ch)
 
 	mw.events <- fsnotify.Event{Name: name, Op: fsnotify.Write}
 	time.Sleep(2*watchDebounceDelay + 50*time.Millisecond)
@@ -331,8 +316,7 @@ func TestWatchFilesDebouncesBurst(t *testing.T) {
 	ch := make(chan struct{}, 2)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan struct{})
-	go func() { watchFiles(ctx, []string{name}, ch); close(done) }()
+	done := startTestWatch(t, ctx, []string{name}, ch)
 	mw.events <- fsnotify.Event{Name: name, Op: fsnotify.Write}
 	mw.events <- fsnotify.Event{Name: name, Op: fsnotify.Write}
 
@@ -358,16 +342,16 @@ func TestWatchFilesAddError(t *testing.T) {
 	newWatcher = func() (fileWatcher, error) { return mw, nil }
 	defer func() { newWatcher = old }()
 
-	ch := make(chan struct{}, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { watchFiles(ctx, []string{"f"}, ch); close(done) }()
-	time.Sleep(50 * time.Millisecond)
-	cancel()
+	if done, err := watchFiles(t.Context(), []string{"f"}, make(chan struct{})); err == nil || done != nil {
+		t.Fatal("failed directory watch treated as ready")
+	}
 	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("watchFiles did not exit after add error")
+	case _, open := <-mw.events:
+		if open {
+			t.Fatal("expected watcher close")
+		}
+	default:
+		t.Fatal("failed watcher left open")
 	}
 }
 
@@ -376,12 +360,8 @@ func TestWatchFilesNewWatcherError(t *testing.T) {
 	newWatcher = func() (fileWatcher, error) { return nil, fmt.Errorf("fail") }
 	defer func() { newWatcher = old }()
 
-	done := make(chan struct{})
-	go func() { watchFiles(context.Background(), nil, make(chan struct{})); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("watchFiles did not exit on watcher error")
+	if done, err := watchFiles(t.Context(), nil, make(chan struct{})); err == nil || done != nil {
+		t.Fatal("failed creation treated as ready")
 	}
 }
 
