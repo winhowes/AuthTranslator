@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -57,8 +58,8 @@ func TestFilePluginLoadKeyMissing(t *testing.T) {
 	}
 
 	p := filePlugin{}
-	if _, err := p.Load(context.Background(), path+":BAZ"); err == nil {
-		t.Fatal("expected error when key missing")
+	if _, err := p.Load(context.Background(), path+":BAZ"); err == nil || strings.Contains(err.Error(), "BAZ") || strings.Contains(err.Error(), path) {
+		t.Fatal("expected a missing-key error without the reference")
 	}
 }
 
@@ -80,21 +81,54 @@ func TestFilePluginLoadKeySkipsNonMatching(t *testing.T) {
 	}
 }
 
-func TestFilePluginLoadKeyScannerError(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "secrets.env")
-	// Create a single extremely long line so bufio.Scanner hits ErrTooLong.
-	longLine := make([]byte, 70_000)
-	for i := range longLine {
-		longLine[i] = 'A'
+func TestFilePluginLongEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.env")
+	value := strings.Repeat("A", 128<<10) + "=="
+	contents := "# " + value + "\r\n\nIGNORED\nLARGE=" + value + "\r\n\t KEY = first=part # literal \r\nKEY=second\nEMPTY=   \nLAST=end"
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, append(longLine, '\n'), 0600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
 	p := filePlugin{}
-	if _, err := p.Load(context.Background(), path+":FOO"); err == nil {
-		t.Fatal("expected scanner error for oversized line")
+	for name, want := range map[string]string{
+		"LARGE": value, "KEY": "first=part # literal", "EMPTY": "", "LAST": "end",
+	} {
+		got, err := p.Load(t.Context(), path+":"+name)
+		if err != nil || got != want {
+			t.Errorf("entry %s: got %d bytes, want %d, error %v", name, len(got), len(want), err)
+		}
+	}
+	if _, err := p.Load(t.Context(), path+":MISSING"); err == nil {
+		t.Fatal("missing entry accepted")
+	}
+}
+
+// Measure a cold load or refresh, including file I/O. Repeated requests
+// for the same reference normally use the shared secret cache.
+func BenchmarkFileSecret(b *testing.B) {
+	for _, tc := range []struct {
+		label    string
+		contents string
+		suffix   string
+	}{
+		{"plain", "  value\n", ""},
+		{"small", "USER=A\nKEY=value\n", ":KEY"},
+		{"many", strings.Repeat("OTHER=unrelated\n", 4096) + "KEY=value", ":KEY"},
+		{"long", "CERT=" + strings.Repeat("X", 60<<10) + "\nKEY=value", ":KEY"},
+	} {
+		b.Run(tc.label, func(b *testing.B) {
+			path := filepath.Join(b.TempDir(), "secrets.env")
+			if err := os.WriteFile(path, []byte(tc.contents), 0600); err != nil {
+				b.Fatal(err)
+			}
+			p := filePlugin{}
+			id := path + tc.suffix
+			b.ReportAllocs()
+			for b.Loop() {
+				if v, err := p.Load(b.Context(), id); err != nil || v != "value" {
+					b.Fatal("secret lookup failed", err)
+				}
+			}
+		})
 	}
 }
 

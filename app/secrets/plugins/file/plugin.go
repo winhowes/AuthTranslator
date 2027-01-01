@@ -1,10 +1,9 @@
 package plugins
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"fmt"
+	"errors"
 	"os"
 	"strings"
 
@@ -25,29 +24,22 @@ func (filePlugin) Load(ctx context.Context, id string) (string, error) {
 	}
 
 	if key == "" {
-		return strings.TrimSpace(string(b)), nil
+		return string(bytes.TrimSpace(b)), nil
 	}
 
-	scanner := bufio.NewScanner(bytes.NewReader(b))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+	// The file is already in memory. Walk its lines without a second
+	// buffer or a scanner limit. Copy only the selected value into the cache.
+	for line := range bytes.Lines(b) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
+		name, value, ok := bytes.Cut(line, []byte("="))
+		if ok && string(bytes.TrimSpace(name)) == key {
+			return string(bytes.TrimSpace(value)), nil
 		}
-		k := strings.TrimSpace(parts[0])
-		if k != key {
-			continue
-		}
-		return strings.TrimSpace(parts[1]), nil
 	}
-	if err := scanner.Err(); err != nil {
-		return "", err
-	}
-	return "", fmt.Errorf("secret %q not found in %s", key, path)
+	return "", errors.New("secret key not found in file")
 }
 
 func splitPathAndKey(id string) (path, key string) {

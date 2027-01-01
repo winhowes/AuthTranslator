@@ -17,7 +17,7 @@ The proxy reads the value from its own environment. With the [default token sett
 | --- | --- |
 | `env:REPORTS_API_TOKEN` | Set the named variable in the proxy process. |
 | `file:/run/secrets/signing.pem` | Mount a readable file. The proxy trims surrounding whitespace and preserves internal newlines. |
-| `file:/run/secrets/app.env:API_KEY` | Read the first matching `KEY=value` entry. Only the first `=` splits the line. Keys and values are trimmed. Blank lines and `#` comments are skipped. |
+| `file:/run/secrets/app.env:API_KEY` | Use the first matching `KEY=value` line. Keys and values are trimmed. Blank lines and `#` comments are skipped. Long values and embedded `=` signs are supported. |
 | `k8s:default/reports#token` | Grant the mounted service account access to the named Secret. Uses its token and CA with `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT`. |
 | `vault:secret/data/reports` | Set `VAULT_ADDR` and `VAULT_TOKEN`. Use HTTPS or loopback HTTP. Supply the path after `/v1/`. Store a string under `value` in KV v1 or v2. |
 | `azure:https://acme.vault.azure.net/secrets/reports` | Set `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. Optionally append `/<version>`. The proxy sets the [API version](https://github.com/Azure/azure-sdk-for-go/blob/main/sdk/security/keyvault/azsecrets/client.go#L178-L216). |
