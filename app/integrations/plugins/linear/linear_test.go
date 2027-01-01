@@ -18,9 +18,9 @@ func TestLinearCapabilities(t *testing.T) {
 		path   string
 		method string
 	}{
-		{"create_task", "/issues", "POST"},
-		{"update_status", "/issues/*", "PATCH"},
-		{"add_comment", "/issues/*/comments", "POST"},
+		{"create_task", "/graphql", "POST"},
+		{"update_status", "/graphql", "POST"},
+		{"add_comment", "/graphql", "POST"},
 	}
 
 	for _, tt := range tests {
@@ -28,7 +28,11 @@ func TestLinearCapabilities(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s not registered", tt.name)
 		}
-		rules, err := spec.Generate(nil)
+		if _, err := spec.Generate(nil); err == nil {
+			t.Fatal("accepted a capability without a document")
+		}
+		doc := "mutation " + tt.name + " { approved }"
+		rules, err := spec.Generate(map[string]any{"query": doc})
 		if err != nil {
 			t.Fatalf("generate failed: %v", err)
 		}
@@ -39,8 +43,8 @@ func TestLinearCapabilities(t *testing.T) {
 		if r.Path != tt.path {
 			t.Errorf("%s path mismatch: %s", tt.name, r.Path)
 		}
-		if _, ok := r.Methods[tt.method]; !ok {
-			t.Errorf("%s missing method %s", tt.name, tt.method)
+		if rc := r.Methods[tt.method]; !rc.GraphQL || rc.Body["query"] != doc || rc.Body["operationName"] != tt.name {
+			t.Errorf("%s missing GraphQL constraint for method %s", tt.name, tt.method)
 		}
 	}
 }

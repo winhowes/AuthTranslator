@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// Linear returns an Integration configured for the Linear API.
+// Linear authenticates to Linear with an OAuth access token.
 func Linear(name, tokenRef string) Integration {
 	return Integration{
 		Name:         name,
@@ -28,12 +28,18 @@ func init() { Register("linear", linearBuilder) }
 func linearBuilder(args []string) (Integration, error) {
 	fs := flag.NewFlagSet("linear", flag.ContinueOnError)
 	name := fs.String("name", "linear", "integration name")
-	token := fs.String("token", "", "secret reference for API token")
+	token := fs.String("token", "", "secret reference for OAuth access token")
+	apiKey := fs.String("api-key", "", "secret reference for personal API key")
 	if err := ParseFlags(fs, args); err != nil {
 		return Integration{}, err
 	}
-	if *token == "" {
-		return Integration{}, fmt.Errorf("-token is required")
+	if (*token == "") == (*apiKey == "") {
+		return Integration{}, fmt.Errorf("provide exactly one of -token or -api-key")
+	}
+	if *apiKey != "" {
+		i := Linear(*name, *apiKey)
+		delete(i.OutgoingAuth[0].Params, "prefix")
+		return i, nil
 	}
 	return Linear(*name, *token), nil
 }

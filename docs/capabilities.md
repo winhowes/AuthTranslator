@@ -27,12 +27,12 @@ Run `go run ./cmd/allowlist list` to list capabilities from your build. For quic
 | jira | add_comment | – |
 | jira | create_task | – |
 | jira | update_status | – |
-| linear | add_comment | – |
-| linear | create_task | – |
-| linear | update_status | – |
-| monday | add_comment | operationName |
-| monday | create_item | operationName |
-| monday | update_status | operationName |
+| linear | add_comment | query, operationName |
+| linear | create_task | query, operationName |
+| linear | update_status | query, operationName |
+| monday | add_comment | query, operationName |
+| monday | create_item | query, operationName |
+| monday | update_status | query, operationName |
 | okta | create_user | – |
 | okta | deactivate_user | – |
 | okta | update_user | – |
@@ -63,7 +63,36 @@ Run `go run ./cmd/allowlist list` to list capabilities from your build. For quic
 | zendesk | query_status | – |
 | zendesk | update_ticket | – |
 
-For Monday capabilities, `operationName` is optional and defaults to the capability name. Requests must include the matching GraphQL `operationName` field so the single `/v2` endpoint can still be constrained by action.
-
 For SendGrid `send_email`, `from` maps to `from.email` and `replyTo`, when provided, maps to `reply_to.email`. Omit `replyTo` or pass `null` to leave `reply_to` unconstrained.
 Capabilities not listed above may be added by custom plugins. Use the CLI to discover them in your build.
+
+## GraphQL capabilities
+
+[Monday](https://developer.monday.com/api-reference/docs/getting-started) uses `POST /v2` and [Linear](https://linear.app/developers/graphql) uses `POST /graphql`. Add `params.query` to each capability before upgrading. An [operation name](https://http-spec.graphql.org/draft/#sec-Request-Parameters) selects an operation within a document. A caller can reuse the same name in a different document, so the proxy checks both fields.
+
+For example, this [Monday item mutation](https://developer.monday.com/api-reference/reference/items) fixes the board and lets the caller supply the item name. Replace the sample board ID before use.
+
+```yaml
+- integration: monday
+  callers:
+    - id: tracker
+      capabilities:
+        - name: create_item
+          params:
+            operationName: AddTask
+            query: 'mutation AddTask($name: String!) { create_item(board_id: 1234567890, item_name: $name) { id } }'
+```
+
+Send `Content-Type: application/json` and a single JSON object with the exact document string, including whitespace.
+
+```json
+{
+  "operationName": "AddTask",
+  "query": "mutation AddTask($name: String!) { create_item(board_id: 1234567890, item_name: $name) { id } }",
+  "variables": {"name": "Review access policy"}
+}
+```
+
+- The request must include `operationName`. In the policy, it defaults to the capability name.
+- Only `query`, `operationName` and optional `variables` (an object or `null`) are accepted. URL parameters, batches, form bodies and extensions are rejected.
+- Review the approved document against the provider schema. The proxy compares strings and leaves GraphQL execution to the provider. Use fixed values for restricted resources. Callers control all variables, and any other matching allow rule can grant access independently.

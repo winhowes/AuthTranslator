@@ -25,3 +25,28 @@ func TestCapabilityGenerate(t *testing.T) {
 		}
 	}
 }
+
+func TestGraphQLParameters(t *testing.T) {
+	spec := GraphQLCapability("/graphql", "create_task")
+	const document = "mutation Create_2 { approved }\n"
+	rules, err := spec.Generate(map[string]any{"operationName": "Create_2", "query": document})
+	if err != nil || len(rules) != 1 || rules[0].Path != "/graphql" {
+		t.Fatalf("expected one rule on /graphql, got %v (%v)", rules, err)
+	}
+	rc := rules[0].Methods["POST"]
+	if !rc.GraphQL || rc.Body["operationName"] != "Create_2" || rc.Body["query"] != document {
+		t.Fatal("generated constraint lost the exact approved operation")
+	}
+	for _, params := range []map[string]any{
+		{"query": " "},
+		{"query": 42},
+		{"query": "mutation Test { update }", "operationName": 12},
+		{"query": "mutation Test { update }", "operationName": ""},
+		{"query": "mutation Test { update }", "operationName": "4words"},
+		{"query": "mutation Test { update }", "operationName": "two words"},
+	} {
+		if _, err := spec.Generate(params); err == nil {
+			t.Errorf("accepted invalid GraphQL parameters: %v", params)
+		}
+	}
+}

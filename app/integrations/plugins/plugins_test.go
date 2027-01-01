@@ -56,14 +56,14 @@ func TestPluginCapabilities(t *testing.T) {
 			{"update_issue", "/api/v4/projects/r/issues/*", "PUT", map[string]interface{}{"project": "r"}},
 		},
 		"linear": {
-			{"create_task", "/issues", "POST", nil},
-			{"update_status", "/issues/*", "PATCH", nil},
-			{"add_comment", "/issues/*/comments", "POST", nil},
+			{"create_task", "/graphql", "POST", map[string]any{"query": "mutation create_task { approved }"}},
+			{"update_status", "/graphql", "POST", map[string]any{"query": "mutation update_status { approved }"}},
+			{"add_comment", "/graphql", "POST", map[string]any{"query": "mutation add_comment { approved }"}},
 		},
 		"monday": {
-			{"create_item", "/v2", "POST", nil},
-			{"update_status", "/v2", "POST", nil},
-			{"add_comment", "/v2", "POST", nil},
+			{"create_item", "/v2", "POST", map[string]any{"query": "mutation create_item { approved }"}},
+			{"update_status", "/v2", "POST", map[string]any{"query": "mutation update_status { approved }"}},
+			{"add_comment", "/v2", "POST", map[string]any{"query": "mutation add_comment { approved }"}},
 		},
 		"okta": {
 			{"create_user", "/api/v1/users", "POST", nil},

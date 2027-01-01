@@ -26,9 +26,11 @@ import (
 	jose "github.com/golang-jwt/jwt/v5"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	_ "github.com/winhowes/AuthTranslator/app/auth/plugins/token"
+	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
 	"github.com/winhowes/AuthTranslator/app/metrics"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
+	builders "github.com/winhowes/AuthTranslator/cmd/integrations/plugins"
 )
 
 type captureParams struct {
@@ -2177,6 +2179,108 @@ func TestRequestLogPrivacy(t *testing.T) {
 				if !strings.Contains(output.String(), event) {
 					t.Errorf("missing event %q", event)
 				}
+			}
+		})
+	}
+}
+
+// Exercise the CLI preset, policy generator and actual proxy rewrite together.
+func TestPresetCapabilityRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		name, capability, method, path string
+		target, header, credential     string
+		args                           []string
+		params                         map[string]any
+		body                           string
+	}{
+		{
+			name: "gitlab", capability: "create_issue", method: "POST", path: "/api/v4/projects/32/issues",
+			target: "https://gitlab.com/api/v4/projects/32/issues", header: "Private-Token", credential: "fixture",
+			params: map[string]any{"project": "32"},
+		},
+		{
+			name: "trufflehog", capability: "list_scans", method: "GET", path: "/api/v1/scans",
+			target: "https://trufflehog.cloud/api/v1/scans", header: "Authorization", credential: "Bearer fixture",
+		},
+		{
+			name: "okta", capability: "create_user", method: "POST", path: "/api/v1/users",
+			target: "https://tenant.example.org/api/v1/users", header: "Authorization", credential: "SSWS fixture",
+			args: []string{"-domain", "tenant.example.org"},
+		},
+		{
+			name: "monday", capability: "create_item", method: "POST", path: "/v2",
+			target: "https://api.monday.com/v2", header: "Authorization", credential: "fixture",
+			params: map[string]any{"query": "mutation create_item { approved }"},
+			body:   `{"operationName":"create_item","query":"mutation create_item { approved }","variables":{"id":5}}`,
+		},
+		{
+			name: "linear", capability: "create_task", method: "POST", path: "/graphql",
+			target: "https://api.linear.app/graphql", header: "Authorization", credential: "Bearer fixture",
+			params: map[string]any{"query": "mutation CreateTask { approved }", "operationName": "CreateTask"},
+			body:   `{"operationName":"CreateTask","query":"mutation CreateTask { approved }"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			preset, err := builders.Get(tc.name)(append([]string{"-token", "dangerousLiteral:fixture"}, tc.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(preset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var i Integration
+			if err := json.Unmarshal(raw, &i); err != nil {
+				t.Fatal(err)
+			}
+			if err := AddIntegration(&i); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { DeleteIntegration(i.Name) })
+			callers := []CallerConfig{{ID: "*", Capabilities: []integrationplugins.CapabilityConfig{{Name: tc.capability, Params: tc.params}}}}
+			if err := SetAllowlist(i.Name, callers); err != nil {
+				t.Fatal(err)
+			}
+			var calls int
+			i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.String() != tc.target || r.Method != tc.method || r.Header.Get(tc.header) != tc.credential {
+					t.Errorf("unexpected upstream request for %s: %s %s", tc.name, r.Method, r.URL)
+				}
+				return &http.Response{Request: r, StatusCode: 200, Body: http.NoBody, Header: make(http.Header)}, nil
+			})
+			send := func(path, contentType, body string, want int) {
+				t.Helper()
+				req := httptest.NewRequest(tc.method, "http://"+i.Name+path, strings.NewReader(body))
+				req.Header.Set("Content-Type", contentType)
+				w := httptest.NewRecorder()
+				proxyHandler(w, req)
+				if w.Code != want {
+					t.Errorf("got %d for %s %s, want %d", w.Code, path, body, want)
+				}
+			}
+			send(tc.path, "application/json; charset=utf-8", tc.body, 200)
+			if tc.body != "" {
+				send(tc.path, "application/json", strings.Replace(tc.body, "approved", "different", 1), 403)
+				send(tc.path+"?q=extra", "application/json", tc.body, 403)
+				send(tc.path, "application/json", `{"extensions":{},`+tc.body[1:], 403)
+				send(tc.path, "application/json", `{"OperationName":"other",`+tc.body[1:], 403)
+				send(tc.path, "application/graphql+json", tc.body, 403)
+				send(tc.path, "application/json", strings.Replace(tc.body, `"operationName":"`, `"operationName":"other_`, 1), 403)
+				send(tc.path, "application/json", `{"operationName":"`+tc.capability+`"}`, 403)
+				send(tc.path, "application/json", `{"variables":[],`+tc.body[1:], 403)
+				var doc map[string]any
+				if err := json.Unmarshal([]byte(tc.body), &doc); err != nil {
+					t.Fatal(err)
+				}
+				params := url.Values{"query": {doc["query"].(string)}, "operationName": {doc["operationName"].(string)}}
+				send(tc.path, "application/x-www-form-urlencoded", params.Encode(), 403)
+			}
+			if calls != 1 {
+				t.Errorf("upstream got %d requests, want one", calls)
+			}
+			if err := validateAllowlistEntry(i.Name, callers); err != nil {
+				t.Error(err)
 			}
 		})
 	}

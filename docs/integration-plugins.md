@@ -19,11 +19,11 @@ Think of it as a *cookie‑cutter* that stamps out a ready‑to‑run block in y
 | `datadog` | `https://api.datadoghq.com` | `token` |
 | `ghe` | `https://<domain>/api/v3` | `token` |
 | `github` | `https://api.github.com` | `token` |
-| `gitlab` | `https://gitlab.com/api/v4` | `token` |
+| `gitlab` | `https://gitlab.com` | `token` |
 | `jira` | `https://api.atlassian.com` (configurable) | `token` |
 | `linear` | `https://api.linear.app` | `token` |
-| `monday` | `https://api.monday.com/v2` | `token` |
-| `okta` | `https://<domain>/api/v1` | `token` |
+| `monday` | `https://api.monday.com` | `token` |
+| `okta` | `https://<domain>` | `token` |
 | `openai` | `https://api.openai.com` | `token` |
 | `pagerduty` | `https://api.pagerduty.com` | `token` |
 | `sendgrid` | `https://api.sendgrid.com` | `token` |
@@ -31,7 +31,7 @@ Think of it as a *cookie‑cutter* that stamps out a ready‑to‑run block in y
 | `slack` | `https://slack.com/` | `token` |
 | `gdrive` | `https://www.googleapis.com/drive/v3` | `gcp_token` |
 | `stripe` | `https://api.stripe.com` | `token` |
-| `trufflehog` | `https://trufflehog.cloud/api` | `token` |
+| `trufflehog` | `https://trufflehog.cloud` | `token` |
 | `twilio` | `https://api.twilio.com` | `basic` |
 | `workday` | `https://<domain>/api` (configurable) | `token` |
 | `zendesk` | `https://<subdomain>.zendesk.com` (configurable) | `token` |
@@ -39,6 +39,13 @@ Think of it as a *cookie‑cutter* that stamps out a ready‑to‑run block in y
 
 See [**Built-in Capabilities**](capabilities.md) for the convenience permissions
 each integration exposes.
+
+### Updating existing presets
+
+GitLab, Monday, Okta and TruffleHog now use the origin as the destination. Their capabilities already include the API path. To migrate an existing preset, remove the matching suffix (`/api/v4`, `/v2`, `/api/v1` or `/api`) from the destination and use the full API path in requests and policies. For example, send `/api/v1/users` to the [Okta](https://developer.okta.com/docs/api) integration. Leave custom reverse-proxy prefixes in place. Review the [CLI update behavior](cli.md) before refreshing an existing integration.
+
+Monday and Linear require an [approved GraphQL document](capabilities.md#graphql-capabilities). For [Linear authentication](https://linear.app/developers/graphql), use `linear -token env:LINEAR_ACCESS_TOKEN` for an OAuth bearer token or `linear -api-key env:LINEAR_API_KEY` for a personal key. These flags take secret references.
+
 ## Creating an integration via the CLI
 
 ```bash

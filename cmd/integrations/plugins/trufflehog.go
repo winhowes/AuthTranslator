@@ -9,7 +9,7 @@ import (
 func TruffleHog(name, tokenRef string) Integration {
 	return Integration{
 		Name:         name,
-		Destination:  "https://trufflehog.cloud/api",
+		Destination:  "https://trufflehog.cloud",
 		InRateLimit:  100,
 		OutRateLimit: 100,
 		OutgoingAuth: []AuthPluginConfig{{

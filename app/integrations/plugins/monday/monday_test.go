@@ -29,7 +29,11 @@ func TestMondayCapabilities(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s not registered", tt.name)
 		}
-		rules, err := spec.Generate(nil)
+		if _, err := spec.Generate(map[string]any{"operationName": tt.name}); err == nil {
+			t.Fatal("accepted operationName without approved document")
+		}
+		doc := "mutation " + tt.name + " { approved }"
+		rules, err := spec.Generate(map[string]any{"query": doc})
 		if err != nil {
 			t.Fatalf("generate failed: %v", err)
 		}
@@ -44,19 +48,11 @@ func TestMondayCapabilities(t *testing.T) {
 		if !ok {
 			t.Errorf("%s missing method %s", tt.name, tt.method)
 		}
-		if rc.Body["operationName"] != tt.operationName {
+		if !rc.GraphQL || rc.Body["query"] != doc || rc.Body["operationName"] != tt.operationName {
 			t.Errorf("%s operationName mismatch: %v", tt.name, rc.Body["operationName"])
 		}
 
-		rules, err = spec.Generate(map[string]interface{}{})
-		if err != nil {
-			t.Fatalf("generate empty params failed: %v", err)
-		}
-		if got := rules[0].Methods[tt.method].Body["operationName"]; got != tt.operationName {
-			t.Errorf("%s empty operationName fallback mismatch: %v", tt.name, got)
-		}
-
-		rules, err = spec.Generate(map[string]interface{}{"operationName": "customOp"})
+		rules, err = spec.Generate(map[string]any{"query": "mutation customOp { approved }", "operationName": "customOp"})
 		if err != nil {
 			t.Fatalf("generate custom operation failed: %v", err)
 		}

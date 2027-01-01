@@ -205,8 +205,8 @@ func TestValidateAllowlistEntriesAllowsComposableCapabilities(t *testing.T) {
 		Callers: []CallerConfig{{
 			ID: "c",
 			Capabilities: []integrationplugins.CapabilityConfig{
-				{Name: "create_item"},
-				{Name: "update_status"},
+				{Name: "create_item", Params: map[string]any{"query": "mutation create_item { create }"}},
+				{Name: "update_status", Params: map[string]any{"query": "mutation update_status { update }"}},
 			},
 		}},
 	}}
