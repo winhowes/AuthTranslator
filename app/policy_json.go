@@ -61,7 +61,7 @@ func (d *policyDecoder) value(depth int) (any, bool) {
 		_, err := d.ReadToken()
 		return obj, err == nil
 	case '[':
-		var list []any
+		list := []any{}
 		for d.PeekKind() != ']' {
 			value, ok := d.value(depth + 1)
 			if !ok {
