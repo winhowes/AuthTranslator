@@ -104,7 +104,8 @@ var clientCA = flag.String("client-ca", "", "PEM client CA bundle for incoming m
 var tlsKey = flag.String("tls-key", "", "path to TLS key")
 var logLevel = flag.String("log-level", "INFO", "log level: DEBUG, INFO, WARN, ERROR")
 var logFormat = flag.String("log-format", "text", "log output format: text or json")
-var redisAddr = flag.String("redis-addr", "", "redis address for rate limits (host:port or redis:// URL)")
+var redisAddr = flag.String("redis-addr", "", "Redis address for rate limits (host:port, redis:// or rediss:// URL)")
+var redisAddrRef = flag.String("redis-addr-ref", "", "secret reference for the Redis address, including any credentials")
 var redisTimeout = flag.Duration("redis-timeout", 5*time.Second, "timeout for Redis connection setup and commands")
 var redisCA = flag.String("redis-ca", "", "path to CA certificate for Redis TLS")
 var maxBodySizeFlag = flag.Int64("max_body_size", authplugins.MaxBodySize, "maximum bytes buffered from request bodies (0 to disable)")
@@ -399,7 +400,7 @@ type RateLimiter struct {
 	resetTicker *time.Ticker
 	done        chan struct{}
 	resetTime   time.Time
-	useRedis    bool
+	redis       *redisSettings
 	redisPrefix string
 	conns       chan net.Conn
 }
@@ -417,7 +418,7 @@ type leakyBucket struct {
 // A policy or credential change must not grant another burst. Reuse the
 // running limiter only for the same backend, algorithm, capacity and window.
 func (rl *RateLimiter) reuseOrNew(limit int, window time.Duration, strategy string) *RateLimiter {
-	if rl != nil && rl.limit == limit && rl.window == window && rl.strategy == strategy && rl.useRedis == (*redisAddr != "") {
+	if rl != nil && rl.limit == limit && rl.window == window && rl.strategy == strategy && rl.redis == redisServer {
 		select {
 		case <-rl.done:
 		default:
@@ -434,6 +435,10 @@ func (rl *RateLimiter) reuseOrNew(limit int, window time.Duration, strategy stri
 // and how often counters reset. If a redis address is configured,
 // counts are stored in Redis so limits are shared across instances.
 func NewRateLimiter(limit int, duration time.Duration, strategy string) *RateLimiter {
+	return newRateLimiter(limit, duration, strategy, redisServer)
+}
+
+func newRateLimiter(limit int, duration time.Duration, strategy string, backend *redisSettings) *RateLimiter {
 	if strategy == "" {
 		strategy = "fixed_window"
 	}
@@ -443,7 +448,7 @@ func NewRateLimiter(limit int, duration time.Duration, strategy string) *RateLim
 		strategy:  strategy,
 		done:      make(chan struct{}),
 		resetTime: time.Now(),
-		useRedis:  *redisAddr != "",
+		redis:     backend,
 	}
 	if strategy == "fixed_window" {
 		rl.requests = make(map[string]int)
@@ -453,7 +458,7 @@ func NewRateLimiter(limit int, duration time.Duration, strategy string) *RateLim
 		rl.leaky = make(map[string]*leakyBucket)
 	}
 
-	if rl.useRedis {
+	if rl.redis != nil {
 		rl.conns = make(chan net.Conn, 4)
 		rl.redisPrefix = "authtranslator:v1:" + strategy + ":" + strconv.Itoa(limit) + ":" + strconv.FormatInt(int64(duration), 10) + ":"
 	}
@@ -555,12 +560,12 @@ func (rl *RateLimiter) Allow(key string) bool {
 	if rl.limit <= 0 {
 		return true
 	}
-	if rl.useRedis {
+	if rl.redis != nil {
 		ok, err := rl.allowRedis(rl.redisKey(key))
 		if err == nil {
 			return ok
 		}
-		logger.Error("redis limiter failed, falling back to memory", "error", err)
+		logger.Error("redis limiter failed, falling back to memory")
 	}
 
 	rl.mu.Lock()
@@ -623,7 +628,7 @@ func (rl *RateLimiter) RetryAfter(key string) time.Duration {
 	if rl.limit <= 0 {
 		return 0
 	}
-	if rl.useRedis {
+	if rl.redis != nil {
 		if d, err := rl.retryAfterRedis(rl.redisKey(key)); err == nil {
 			return d
 		}
@@ -665,10 +670,8 @@ func (rl *RateLimiter) bucketWait(needed float64, elapsed time.Duration) time.Du
 // Apply a fresh deadline on every checkout, including pooled connections.
 // The same deadline bounds AUTH and all commands in this operation.
 func (rl *RateLimiter) redisConn() (net.Conn, error) {
-	var deadline time.Time
-	if *redisTimeout > 0 {
-		deadline = time.Now().Add(*redisTimeout)
-	}
+	cfg := rl.redis
+	deadline := time.Now().Add(cfg.timeout)
 	var conn net.Conn
 	if rl.conns != nil {
 		select {
@@ -676,58 +679,14 @@ func (rl *RateLimiter) redisConn() (net.Conn, error) {
 		default:
 		}
 	}
-	var err error
-	var username, password, database string
-	if conn == nil {
-		addr := *redisAddr
-		useTLS := false
-		if strings.Contains(addr, "://") {
-			u, err := url.Parse(addr)
-			if err != nil {
-				return nil, errors.New("invalid Redis address")
-			}
-			if u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
-				return nil, errors.New("invalid Redis address")
-			}
-			addr = u.Host
-			if u.Path != "" && u.Path != "/" {
-				n, err := strconv.ParseUint(strings.TrimPrefix(u.Path, "/"), 10, 31)
-				if err != nil {
-					return nil, errors.New("invalid Redis database")
-				}
-				if n != 0 {
-					database = strconv.FormatUint(n, 10)
-				}
-			}
-			switch u.Scheme {
-			case "rediss":
-				useTLS = true
-			case "", "redis":
-			default:
-				return nil, fmt.Errorf("unsupported redis scheme %q", u.Scheme)
-			}
-			if u.User != nil {
-				username = u.User.Username()
-				password, _ = u.User.Password()
-			}
-		}
-		d := net.Dialer{Timeout: *redisTimeout}
-		if useTLS {
-			tlsConf := &tls.Config{}
-			if *redisCA != "" {
-				caData, err := os.ReadFile(*redisCA)
-				if err != nil {
-					return nil, err
-				}
-				pool := x509.NewCertPool()
-				if !pool.AppendCertsFromPEM(caData) {
-					return nil, fmt.Errorf("failed to load CA file")
-				}
-				tlsConf.RootCAs = pool
-			}
-			conn, err = tls.DialWithDialer(&d, "tcp", addr, tlsConf)
+	fresh := conn == nil
+	if fresh {
+		d := net.Dialer{Deadline: deadline}
+		var err error
+		if cfg.tls != nil {
+			conn, err = tls.DialWithDialer(&d, "tcp", cfg.addr, cfg.tls)
 		} else {
-			conn, err = d.Dial("tcp", addr)
+			conn, err = d.Dial("tcp", cfg.addr)
 		}
 		if err != nil {
 			return nil, err
@@ -737,20 +696,23 @@ func (rl *RateLimiter) redisConn() (net.Conn, error) {
 		conn.Close()
 		return nil, err
 	}
-	if username != "" || password != "" {
+	if !fresh {
+		return conn, nil
+	}
+	if cfg.password != "" {
 		args := []string{"AUTH"}
-		if username != "" {
-			args = append(args, username)
+		if cfg.username != "" {
+			args = append(args, cfg.username)
 		}
-		if err := redisCmd(conn, append(args, password)...); err != nil {
+		if err := redisCmd(conn, append(args, cfg.password)...); err != nil {
 			conn.Close()
 			return nil, err
 		}
 	}
 	// SELECT is connection state. Only initialize it on a new connection,
 	// after AUTH and before the connection can enter the pool.
-	if database != "" {
-		if err := redisCmd(conn, "SELECT", database); err != nil {
+	if cfg.database != "" {
+		if err := redisCmd(conn, "SELECT", cfg.database); err != nil {
 			conn.Close()
 			return nil, err
 		}
@@ -1019,7 +981,10 @@ func redisCmdString(conn net.Conn, args ...string) (string, error) {
 }
 
 func redisCmd(conn net.Conn, args ...string) error {
-	_, err := redisReply(conn, false, args...)
+	value, err := redisReply(conn, false, args...)
+	if err == nil && value != "OK" {
+		return errors.New("unexpected Redis acknowledgement")
+	}
 	return err
 }
 
@@ -1602,6 +1567,11 @@ func main() {
 		log.Fatal(err)
 	}
 	*metricsPass = password
+
+	redisServer, err = configureRedis(*redisAddr, *redisAddrRef, *redisCA, *redisTimeout)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	tlsConfig, err := listenerTLS(*tlsCert, *tlsKey, *clientCA)
 	if err != nil {

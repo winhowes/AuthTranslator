@@ -33,7 +33,7 @@ Send `SIGHUP` or run with `-watch` to reload the configuration, allowlist, and d
 
 ## Resource tuning
 
-* **Redis support** – specify `-redis-addr` to persist rate‑limit counters in Redis. Use `rediss://` for TLS. The proxy verifies the certificate against system roots by default. Set `-redis-ca` to trust a custom CA.
+* **Redis support** – share [rate limits](rate-limiting.md#connecting-to-redis) with `-redis-addr` or `-redis-addr-ref`. Use `rediss://` for TLS. Remote credentials require TLS. Restart after changing the Redis secret or CA bundle.
 * **Body size limit** – adjust buffered request bytes with `-max_body_size` (default 10 MB, `0` disables the limit).
 
 ---
@@ -56,9 +56,10 @@ AuthTranslator exposes several command‑line options:
 | `-x_at_int_host` | only respect `X-AT-Int` when this host is requested |
 | `-tls-cert` and `-tls-key` | TLS certificate and key to serve HTTPS |
 | `-client-ca` | PEM trust bundle for inbound `mtls` authentication. Requires the server certificate and key. |
-| `-redis-addr` | Redis address for rate limit counters. Accepts `host:port` or a `redis://`/`rediss://` URL with optional `user:pass@` credentials and a `/database` number. |
-| `-redis-ca` | Custom CA file for Redis TLS. An empty value uses system roots. |
-| `-redis-timeout` | timeout for Redis connection setup and commands (default `5s`) |
+| `-redis-addr` | Direct Redis address. Accepts `host:port` or a `redis://` or `rediss://` URL. Visible in process arguments. |
+| `-redis-addr-ref` | Startup secret reference for the full Redis address, e.g. `env:REDIS_URL`. Mutually exclusive with `-redis-addr`. |
+| `-redis-ca` | Custom CA file for `rediss://` connections. An empty value uses system roots. |
+| `-redis-timeout` | positive timeout for Redis connection setup and commands (default `5s`) |
 | `-max_body_size` | maximum bytes buffered from request bodies; use `0` to disable |
 | `-secret-refresh` | refresh interval for cached secrets; `0` disables expiry |
 | `-read-header-timeout` | Positive request header timeout across HTTP versions (default `10s`) |

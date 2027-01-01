@@ -42,8 +42,15 @@ Idle buckets are removed after a full window of inactivity during periodic clean
 | `memory` | No network I/O   | Not shared across pods, resets on restart | Local dev, single‑pod demo.     |
 | `redis`  | Shared across replicas | Requires a Redis connection      | Production / multiple replicas. |
 
-**Redis address** is configured via the `-redis-addr` flag. This accepts either
-`host:port` or a `redis://`/`rediss://` URL with optional `user:pass@` credentials and a database number such as `rediss://cache.example.com:6379/3`. The default database is 0. Nonzero databases require `SELECT` and a server that supports logical databases. The proxy selects the database once per connection after authentication. The `-redis-timeout` flag bounds dialing, authentication and commands, including on reused connections. The default is five seconds. If Redis fails, the proxy falls back to in-memory limits per instance.
+### Connecting to Redis
+
+Choose one address source. Use `-redis-addr cache:6379` for a host and port, or `-redis-addr-ref env:REDIS_URL` to read the full URL from a [secret reference](secret-backends.md). A mounted file works too, for example `-redis-addr-ref file:/run/secrets/redis-url`. Avoid putting credentials directly in command arguments.
+
+Set the URL to a value such as `rediss://proxy:password@cache.example.org:6379/3`. Percent-encode reserved characters in the username or password. Supply a numeric port. Omit the username for password-only authentication. [Redis authentication](https://redis.io/docs/latest/operate/oss_and_stack/management/security/) sends credentials in cleartext without TLS, so credentials require `rediss://` except on literal loopback addresses such as `127.0.0.1` and `[::1]`. Plain `redis://` without credentials is intended for trusted networks. Use `-redis-ca` with `rediss://` to supply a custom CA bundle.
+
+The server resolves the reference and checks the address, timeout and CA bundle at startup. Restart to change them. The default database is 0. Nonzero databases require `SELECT` and a server that supports logical databases. The proxy selects the database once per connection after authentication.
+
+Set `-redis-timeout` to a positive duration, default five seconds. One deadline bounds dialing, TLS, authentication, database selection and the command. A pooled connection gets a new deadline for each operation. Connections open on demand. A runtime Redis failure falls back to in-memory limits per instance and logs a generic error.
 
 **Redis keys and upgrades.** Use the key pattern `authtranslator:v1:*` for access control. Each key includes the strategy, capacity, window in nanoseconds and the SHA-256 digest of the logical key. Inbound limits use `<integration>:<callerID>` or the peer IP in place of the caller ID. Outbound limits use the integration name alone. Digests keep raw identifiers out of keys. Treat them as stable, potentially identifiable data. Use separate databases for independent installations.
 

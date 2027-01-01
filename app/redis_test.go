@@ -5,9 +5,20 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
+
+func testRedisLimiter(t *testing.T, limit int, window time.Duration, strategy, addr, ca string, timeout time.Duration) *RateLimiter {
+	t.Helper()
+	cfg, err := configureRedis(addr, "", ca, timeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newRateLimiter(limit, window, strategy, cfg)
+}
 
 func TestRedisCmdInt(t *testing.T) {
 	srv, cli := net.Pipe()
@@ -438,15 +449,10 @@ func TestRedisCmdShortWrite(t *testing.T) {
 }
 
 func TestRedisInvalidDatabase(t *testing.T) {
-	old := *redisAddr
-	defer func() { *redisAddr = old }()
 	for _, addr := range []string{"redis:///3", "redis://localhost:6379/-1", "redis://localhost:6379/1/2", "redis://localhost:6379/3?db=4"} {
-		*redisAddr = addr
-		rl := NewRateLimiter(1, time.Second, "")
-		if _, err := rl.redisConn(); err == nil || (err.Error() != "invalid Redis address" && err.Error() != "invalid Redis database") {
+		if _, err := configureRedis(addr, "", "", time.Second); err == nil || (err.Error() != "invalid Redis address" && err.Error() != "invalid Redis database") {
 			t.Errorf("bad database in %s: %v", addr, err)
 		}
-		rl.Stop()
 	}
 }
 
@@ -456,10 +462,7 @@ func TestRedisSelectFailureClosesConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	old := *redisAddr
-	*redisAddr = "redis://" + ln.Addr().String() + "/9"
-	defer func() { *redisAddr = old }()
-	rl := NewRateLimiter(1, time.Second, "")
+	rl := testRedisLimiter(t, 1, time.Second, "", "redis://"+ln.Addr().String()+"/9", "", time.Second)
 	defer rl.Stop()
 	done := make(chan struct{})
 	go func() {
@@ -484,4 +487,69 @@ func TestRedisSelectFailureClosesConnection(t *testing.T) {
 		t.Fatal("ignored SELECT failure")
 	}
 	<-done
+}
+
+func TestRedisConfigurationErrors(t *testing.T) {
+	t.Setenv("TEST_REDIS_EMPTY", "")
+	t.Setenv("TEST_REDIS_PRIVATE", "redis://:private@proxy.example:6379")
+	invalidCA := writeTempFile(t, "not a certificate")
+	defer os.Remove(invalidCA)
+	for _, tc := range []struct{ addr, ref, ca string }{
+		{"foo://localhost:6379", "", ""}, {"://bad", "", ""}, {"redis://", "", ""},
+		{"127.0.0.1:1", "env:TEST_REDIS_PRIVATE", ""}, {"", "private:ref", ""}, {"", "env:TEST_REDIS_EMPTY", ""},
+		{"", "env:TEST_REDIS_PRIVATE", ""}, {"", "", invalidCA}, {"host:6379", "", invalidCA},
+		{"rediss://127.0.0.1:1", "", invalidCA}, {"rediss://localhost:1", "", invalidCA + ".private"},
+		{"redis://private@127.0.0.1:6379", "", ""}, {"redis://private:@127.0.0.1:6379", "", ""},
+		{"redis://:private@example.org:6379", "", ""}, {"redis://:private@192.0.2.1:6379", "", ""},
+		{"rediss://:private%zz@cache:6379", "", ""}, {"redis://cache:6379/0#", "", ""}, {"redis://cache:6379/?", "", ""},
+		{"rediss://host:6379/%31", "", ""}, {"redis://host:6379//1", "", ""}, {"host:6379/1", "", ""},
+		{"private@host:6379", "", ""}, {"host", "", ""}, {":6379", "", ""}, {"host:0", "", ""}, {"host:65536", "", ""},
+		{"localhost:private", "", ""}, {"host:6379\n", "", ""}, {"redis://host:6379/?private", "", ""},
+	} {
+		cfg, err := configureRedis(tc.addr, tc.ref, tc.ca, time.Second)
+		if err == nil || cfg != nil || strings.Contains(err.Error(), "private") {
+			t.Errorf("expected redacted error for %+v, got %v", tc, err)
+		}
+	}
+	for _, d := range []time.Duration{0, -time.Second} {
+		if _, err := configureRedis("127.0.0.1:1", "", "", d); err == nil {
+			t.Error("accepted unbounded Redis dial")
+		}
+	}
+}
+
+func TestRedisConfiguration(t *testing.T) {
+	if cfg, err := configureRedis("", "", "", time.Second); err != nil || cfg != nil {
+		t.Fatal("unexpected Redis backend")
+	}
+	t.Setenv("TEST_REDIS_URL", "rediss://alice:test%23word@cache.example.org:6380/3")
+	cert, _ := generateTLSFiles(t)
+	cfg, err := configureRedis("", "env:TEST_REDIS_URL", cert, 5*time.Second)
+	if err != nil || cfg.addr != "cache.example.org:6380" || cfg.username != "alice" || cfg.password != "test#word" ||
+		cfg.database != "3" || cfg.timeout != 5*time.Second || cfg.tls == nil || cfg.tls.ServerName != "cache.example.org" ||
+		cfg.tls.RootCAs == nil || cfg.tls.InsecureSkipVerify {
+		t.Fatal("failed to resolve verified Redis TLS settings", err)
+	}
+	for _, addr := range []string{"redis://redis:6379/", "[::1]:6379", "redis://:pw@[::1]:6379/0", "127.0.0.1:6379"} {
+		if cfg, err := configureRedis(addr, "", "", time.Second); err != nil || cfg.tls != nil || cfg.database != "" {
+			t.Errorf("invalid plaintext configuration %s, %v", addr, err)
+		}
+	}
+}
+
+func TestRedisRejectsMissingOK(t *testing.T) {
+	for _, reply := range []string{"+QUEUED\r\n", ":1\r\n"} {
+		srv, cli := net.Pipe()
+		go func() {
+			defer srv.Close()
+			if readRedisRequest(bufio.NewReader(srv)) == nil {
+				fmt.Fprint(srv, reply)
+			}
+		}()
+		err := redisCmd(cli, "AUTH", "credential")
+		cli.Close()
+		if err == nil {
+			t.Errorf("accepted acknowledgement %q", reply)
+		}
+	}
 }
