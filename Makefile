@@ -10,7 +10,7 @@ fmt:
 
 vet:
 	go vet ./...
-
+	go vet -tags example $(EXAMPLES)
 
 lint:
 	@if command -v golangci-lint >/dev/null 2>&1; then \

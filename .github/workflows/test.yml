@@ -24,15 +24,10 @@ jobs:
           key: ${{ runner.os }}-gomod-${{ hashFiles('**/go.sum') }}
       - name: Download dependencies
         run: go mod download
-      - name: Vet code
-        run: go vet ./...
+      - name: Vet code and example plugins
+        run: make vet
       - name: Lint (optional)
-        run: |
-          if command -v golangci-lint >/dev/null 2>&1; then
-            golangci-lint run
-          else
-            echo "golangci-lint not installed, skipping"
-          fi
+        run: make lint
       - name: Check formatting
         run: test -z "$(gofmt -l .)"
       - name: Run tests and require full statement coverage

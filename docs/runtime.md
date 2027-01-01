@@ -118,5 +118,5 @@ make tidy
 make ci
 ```
 
-`make precommit` formats and vets the code and runs `golangci-lint` if installed.
+`make precommit` formats the code and vets the default build and all four example plugins. It also runs [golangci-lint v2](https://golangci-lint.run/docs/product/migration-guide/) when installed. The configuration enables `govet` with the `example` tag. Run `make vet` and `make lint` to repeat these checks without reformatting.
 `make ci` runs the precommit checks, tidies modules and executes the tests with coverage.
