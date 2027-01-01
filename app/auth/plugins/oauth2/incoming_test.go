@@ -166,7 +166,7 @@ func TestIntrospectionRequiresSingleUnambiguousResponse(t *testing.T) {
 		if p.Authenticate(t.Context(), r, cfg) {
 			t.Errorf("accepted response %q", v)
 		}
-		if _, ok := authplugins.VerifiedToken(r.Context()); ok {
+		if _, ok := authplugins.VerifiedToken(r.Context(), "user"); ok {
 			t.Error("verified token survived failure")
 		}
 	}

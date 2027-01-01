@@ -24,6 +24,7 @@ import (
 
 	jose "github.com/golang-jwt/jwt/v5"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/metrics"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
 )
@@ -981,6 +982,7 @@ func TestOAuth2TokenExchangeIsolation(t *testing.T) {
 	for _, token := range []string{"a", "b", "a"} {
 		r := &http.Request{Header: http.Header{}}
 		authplugins.SetVerifiedToken(r, cfg.(*oauth2Params), token, "same-id")
+		r = r.WithContext(metrics.WithCaller(r.Context(), "same-id"))
 		if err := p.AddAuth(r.Context(), r, cfg); err != nil || r.Header.Get("Authorization") != "Bearer for-"+token {
 			t.Fatal("caller isolation failed", err)
 		}
@@ -1353,6 +1355,7 @@ func TestOAuth2ExchangeChecksIssuedType(t *testing.T) {
 		body += "}"
 		r := &http.Request{Header: http.Header{}}
 		authplugins.SetVerifiedToken(r, cfg.(*oauth2Params), "inbound", "subject")
+		r = r.WithContext(metrics.WithCaller(r.Context(), "subject"))
 		err = p.AddAuth(r.Context(), r, cfg)
 		if (err == nil) != test.valid || !test.valid && r.Header.Get("Authorization") != "" {
 			t.Errorf("unexpected exchange for %+v: %v", test, err)

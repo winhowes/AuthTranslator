@@ -15,6 +15,7 @@ import (
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
+	"github.com/winhowes/AuthTranslator/app/metrics"
 )
 
 const (
@@ -277,9 +278,9 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 		var token string
 		if cfg.SubjectTokenFromCaller {
 			var ok bool
-			token, ok = authplugins.VerifiedToken(ctx)
+			token, ok = authplugins.VerifiedToken(ctx, metrics.Caller(ctx))
 			if !ok {
-				return issuedToken{}, errors.New("token exchange requires a verified caller token")
+				return issuedToken{}, errors.New("token exchange requires a verified token for the authorized caller")
 			}
 		} else {
 			var err error
