@@ -9,7 +9,9 @@ This chart deploys [AuthTranslator](https://github.com/winhowes/AuthTranslator) 
 | `image.repository` | Container image repository | `ghcr.io/winhowes/authtranslator` |
 | `image.tag` | Image tag | `latest` |
 | `image.pullPolicy` | Image pull policy | `IfNotPresent` |
-| `redisAddress` | Address passed to `-redis-addr` – either `host:port` or a `redis://`/`rediss://` URL | `""` |
+| `existingSecret` | Name of a dedicated Secret to mount read-only at `/run/authtranslator` | `""` |
+| `redisAddressKey` | Key in `existingSecret` containing the complete Redis URL for `-redis-addr-ref` | `""` |
+| `redisAddress` | Address without credentials for `-redis-addr`. Mutually exclusive with `redisAddressKey`. | `""` |
 | `redisCA` | CA file for verifying Redis TLS passed to `-redis-ca` | `""` |
 | `secretRefresh` | Value passed to `-secret-refresh` | `""` |
 | `watch` | Run with `-watch` so projected ConfigMap updates trigger reloads | `true` |
@@ -22,10 +24,17 @@ This chart deploys [AuthTranslator](https://github.com/winhowes/AuthTranslator) 
 
 The configuration, allowlist, and denylist values are written to a ConfigMap that is mounted into the container at `/conf/config.yaml`, `/conf/allowlist.yaml`, and `/conf/denylist.yaml`.
 
-## Installing
+## Example credentials
+
+The example authenticates `sample` with HTTP Basic. Supply an `existingSecret` with `in-credentials` containing `sample:<password>` and `out-token` containing a separate service token. Replace the placeholder upstream hostname and secure the incoming connection. The chart mounts all keys of the named Secret read-only. Avoid storing credentials in chart values.
+
+For authenticated Redis, store a `rediss://` URL in a key of that Secret and set `redisAddressKey` to the key name. Restart the proxy after changing the Redis URL or its trust bundle.
+
+## Local validation
 
 ```bash
-helm install my-release ./charts/authtranslator
+helm lint --strict charts/authtranslator
+helm template gateway charts/authtranslator --set existingSecret=proxy-secrets
 ```
 
-Override any of the values above using the `--set` flag or a custom values file.
+See the [Helm guide](../../docs/helm.md) for sample values, installation and rotation.

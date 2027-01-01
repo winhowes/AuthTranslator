@@ -1,17 +1,16 @@
 integrations:
   - name: example
-    destination: http://backend.example.com
+    destination: https://backend.example.com
     in_rate_limit: 100
     out_rate_limit: 1000
     rate_limit_window: 1m
     max_idle_conns: 100
     max_idle_conns_per_host: 20
     incoming_auth:
-      - type: token
+      - type: basic
         params:
-          secrets:
-            - env:IN_TOKEN
-          header: X-Auth
+          # Store sample:<password> to match the named allowlist entry.
+          secrets: [env:IN_CREDENTIALS]
     outgoing_auth:
       - type: token
         params:

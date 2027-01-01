@@ -25,6 +25,7 @@ import (
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	_ "github.com/winhowes/AuthTranslator/app/auth/plugins/token"
 	"github.com/winhowes/AuthTranslator/app/metrics"
+	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
 )
 
@@ -2050,5 +2051,54 @@ func TestTokenExchangeMatchesPolicyCaller(t *testing.T) {
 	}
 	if exchanges.Load() != 1 || hits.Load() != 1 {
 		t.Errorf("got %d exchanges and %d upstream requests, want one each", exchanges.Load(), hits.Load())
+	}
+}
+
+func TestPackagedPolicy(t *testing.T) {
+	preserveReloadPaths(t)
+	*configFile = "../conf/config.yaml"
+	*allowlistFile = "../conf/allowlist.yaml"
+	*denylistFile = "../conf/denylist.yaml"
+	t.Setenv("IN_CREDENTIALS", "sample:caller-password")
+	t.Setenv("OUT_TOKEN", "upstream-token")
+	t.Cleanup(secrets.ClearCache)
+	if err := reload(); err != nil {
+		t.Fatal(err)
+	}
+	defer DeleteIntegration("example")
+	i, ok := GetIntegration("example")
+	if !ok {
+		t.Fatal("missing packaged integration")
+	}
+	sent := 0
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		sent++
+		if r.URL.String() != "https://backend.example.com/search?q=example" ||
+			metrics.Caller(r.Context()) != "sample" || len(r.Header.Values("Authorization")) != 0 ||
+			r.Header.Get("X-Auth") != "upstream-token" || len(r.Header.Values("X-Auth")) != 1 {
+			t.Error("unexpected upstream route, caller or credential")
+		}
+		return &http.Response{Request: r, StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	for _, tc := range []struct {
+		user, query string
+		want        int
+	}{
+		{"wrong", "example", 401},
+		{"sample", "blocked", 403},
+		{"sample", "other", 403},
+		{"sample", "example", 204},
+	} {
+		r := httptest.NewRequest("GET", "http://example/search?q="+tc.query, nil)
+		r.SetBasicAuth(tc.user, "caller-password")
+		r.Header.Set("X-Auth", "untrusted")
+		w := httptest.NewRecorder()
+		serveRequest(w, r)
+		if w.Code != tc.want {
+			t.Errorf("GET as %s q=%s got %d, want %d", tc.user, tc.query, w.Code, tc.want)
+		}
+	}
+	if sent != 1 {
+		t.Fatalf("sent %d requests upstream, want one", sent)
 	}
 }

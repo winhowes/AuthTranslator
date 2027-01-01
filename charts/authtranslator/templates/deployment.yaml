@@ -1,27 +1,41 @@
+{{- if and .Values.redisAddress .Values.redisAddressKey }}
+{{- fail "choose either redisAddress or redisAddressKey" }}
+{{- end }}
+{{- if and .Values.redisAddress (contains "@" .Values.redisAddress) }}
+{{- fail "store Redis credentials in existingSecret and use redisAddressKey" }}
+{{- end }}
+{{- if .Values.redisAddressKey }}
+{{- if not .Values.existingSecret }}
+{{- fail "redisAddressKey requires existingSecret" }}
+{{- end }}
+{{- if or (not (regexMatch "^[a-zA-Z0-9._-]+$" .Values.redisAddressKey)) (hasPrefix ".." .Values.redisAddressKey) (eq .Values.redisAddressKey ".") }}
+{{- fail "redisAddressKey must name one key in the Secret" }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "authtranslator.fullname" . }}
+  name: {{ include "authtranslator.fullname" . | quote }}
   labels:
     {{- include "authtranslator.labels" . | nindent 4 }}
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: {{ include "authtranslator.name" . }}
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/name: {{ include "authtranslator.name" . | quote }}
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
   template:
     metadata:
       labels:
         {{- include "authtranslator.labels" . | nindent 8 }}
     spec:
       {{- if .Values.serviceAccountName }}
-      serviceAccountName: {{ .Values.serviceAccountName }}
+      serviceAccountName: {{ .Values.serviceAccountName | quote }}
       {{- end }}
       {{- if .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- range .Values.imagePullSecrets }}
-        - name: {{ . }}
+        - name: {{ . | quote }}
         {{- end }}
       {{- end }}
       containers:
@@ -43,6 +57,10 @@ spec:
             - "-redis-addr"
             - {{ .Values.redisAddress | quote }}
             {{- end }}
+            {{- if .Values.redisAddressKey }}
+            - "-redis-addr-ref"
+            - {{ printf "file:/run/authtranslator/%s" .Values.redisAddressKey | quote }}
+            {{- end }}
             {{- if .Values.redisCA }}
             - "-redis-ca"
             - {{ .Values.redisCA | quote }}
@@ -55,6 +73,11 @@ spec:
             - name: config
               mountPath: /conf
               readOnly: true
+            {{- with .Values.existingSecret }}
+            - name: credentials
+              mountPath: /run/authtranslator
+              readOnly: true
+            {{- end }}
           ports:
             - containerPort: 8080
               name: http
@@ -72,3 +95,8 @@ spec:
         - name: config
           configMap:
             name: {{ include "authtranslator.fullname" . }}-config
+        {{- with .Values.existingSecret }}
+        - name: credentials
+          secret:
+            secretName: {{ . | quote }}
+        {{- end }}
