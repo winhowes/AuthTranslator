@@ -46,14 +46,12 @@ func IncAuthFailure(integration string) { authFailureCounts.Add(integration, 1) 
 // IncInternalResponse increments the counter for proxy-generated responses with
 // a coarse reason label to keep cardinality bounded.
 func IncInternalResponse(integration string, status int, reason string) {
-	key := integration + metricKeySeparator + strconv.Itoa(status) + metricKeySeparator + reason
-	internalResponseCounts.Add(key, 1)
+	internalResponseCounts.addResponse(integration, status, reason)
 }
 
 // RecordStatus records the upstream status code for the integration.
 func RecordStatus(integration string, status int) {
-	key := integration + metricKeySeparator + strconv.Itoa(status)
-	upstreamStatusCounts.Add(key, 1)
+	upstreamStatusCounts.addResponse(integration, status)
 }
 
 // RecordUpstreamRoundtripDuration records the duration from proxy handoff until
@@ -95,6 +93,24 @@ func newMetricFamily(name, kind, help string) metricFamily {
 		name:     name,
 		metadata: fmt.Appendf(nil, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind),
 	}
+}
+
+// Format only the numeric status and optional reason in scratch space.
+// On hits, Get can use a temporary string. Map.Add owns the first key
+// and handles concurrent misses without a separate counter index.
+func (m *metricFamily) addResponse(integration string, status int, reasons ...string) {
+	var buf [64]byte
+	suffix := append(buf[:0], metricKeySeparator...)
+	suffix = strconv.AppendInt(suffix, int64(status), 10)
+	for _, reason := range reasons {
+		suffix = append(suffix, metricKeySeparator...)
+		suffix = append(suffix, reason...)
+	}
+	if count, ok := m.Get(integration + string(suffix)).(*expvar.Int); ok {
+		count.Add(1)
+		return
+	}
+	m.Add(integration+string(suffix), 1)
 }
 
 // expvar.Map.Do holds a read lock that blocks new keys. Release it before

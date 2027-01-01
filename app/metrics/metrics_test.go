@@ -438,3 +438,57 @@ func BenchmarkMetricsExport(b *testing.B) {
 		})
 	}
 }
+
+func TestConcurrentResponseCounters(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	long := strings.Repeat("tenant-", 40)
+	const workers = 16
+	const repeats = 80
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for range repeats {
+				RecordStatus("api", 200)
+				RecordStatus(long, 204)
+				IncInternalResponse("api", 403, "denied")
+				IncInternalResponse("api", 403, "")
+				IncInternalResponse(long, 503, "unavailable")
+			}
+		})
+	}
+	wg.Wait()
+	check := func(m *metricFamily, key string, want int) {
+		t.Helper()
+		if value := m.Get(key); value == nil || value.String() != fmt.Sprint(want) {
+			t.Fatalf("%q = %v, want %d", key, value, want)
+		}
+	}
+	check(&upstreamStatusCounts, "api|200", workers*repeats)
+	check(&upstreamStatusCounts, long+"|204", workers*repeats)
+	check(&internalResponseCounts, "api|403|denied", workers*repeats)
+	check(&internalResponseCounts, "api|403|", workers*repeats)
+	check(&internalResponseCounts, long+"|503|unavailable", workers*repeats)
+	Reset()
+	RecordStatus("api", 200)
+	check(&upstreamStatusCounts, "api|200", 1)
+}
+
+func BenchmarkResponseLabels(b *testing.B) {
+	for _, route := range []string{"reports", strings.Repeat("tenant", 10), strings.Repeat("tenant", 50)} {
+		b.Run(fmt.Sprintf("length=%d", len(route)), func(b *testing.B) {
+			b.Run("success", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					RecordStatus(route, 200)
+				}
+			})
+			b.Run("rejected", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					IncInternalResponse(route, 401, "incoming_auth_failure")
+				}
+			})
+		})
+	}
+}
