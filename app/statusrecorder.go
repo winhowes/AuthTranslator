@@ -58,7 +58,12 @@ func (r *statusRecorder) Push(target string, opts *http.PushOptions) error {
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
-	r.status = code
+	// ReverseProxy writes interim headers directly, before ModifyResponse.
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		stripErrorMarkers(r.Header())
+	} else {
+		r.status = code
+	}
 	r.ResponseWriter.WriteHeader(code)
 }
 

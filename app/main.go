@@ -1165,8 +1165,8 @@ const (
 
 func rejectTarget(w http.ResponseWriter, integration string) {
 	metrics.IncInternalResponse(integration, http.StatusBadRequest, internalReasonInvalidRoute)
-	w.Header().Set("X-AT-Upstream-Error", "false")
-	w.Header().Set("X-AT-Error-Reason", "invalid request target")
+	w.Header().Set(upstreamErrorHeader, "false")
+	w.Header().Set(errorReasonHeader, "invalid request target")
 	http.Error(w, "Bad Request: invalid request target", http.StatusBadRequest)
 }
 
@@ -1188,7 +1188,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 			host = name
 		}
 	}
-	route := r.Header.Values("X-AT-Int")
+	route := r.Header.Values(integrationHeader)
 	useRoute := !*disableXATInt && (*xAtIntHost == "" || strings.EqualFold(r.Host, *xAtIntHost)) && len(route) > 0
 	if useRoute && (len(route) != 1 || !nameRegexp.MatchString(route[0])) ||
 		r.Method == http.MethodConnect || r.URL.User != nil || r.URL.Opaque != "" || !validProxyPath(r.URL.Path) {
@@ -1205,8 +1205,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		logger.Warn("no integration configured", "host", host)
 		metrics.IncRequest("unknown")
 		metrics.IncInternalResponse("unknown", http.StatusNotFound, internalReasonIntegrationNotFound)
-		w.Header().Set("X-AT-Upstream-Error", "false")
-		w.Header().Set("X-AT-Error-Reason", "integration not found")
+		w.Header().Set(upstreamErrorHeader, "false")
+		w.Header().Set(errorReasonHeader, "integration not found")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		http.Error(w, fmt.Sprintf("integration for host %s not found", host), http.StatusNotFound)
 		return
@@ -1227,8 +1227,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 			logger.Warn("authentication failed", "host", host, "remote", r.RemoteAddr)
 			metrics.IncAuthFailure(integ.Name)
 			metrics.IncInternalResponse(integ.Name, http.StatusUnauthorized, internalReasonIncomingAuthFailure)
-			w.Header().Set("X-AT-Upstream-Error", "false")
-			w.Header().Set("X-AT-Error-Reason", "authentication failed")
+			w.Header().Set(upstreamErrorHeader, "false")
+			w.Header().Set(errorReasonHeader, "authentication failed")
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			http.Error(w, fmt.Sprintf("Unauthorized: authentication failed for integration %s", integ.Name), http.StatusUnauthorized)
 			return
@@ -1257,8 +1257,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 			secs := int(math.Ceil(d.Seconds()))
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 		}
-		w.Header().Set("X-AT-Upstream-Error", "false")
-		w.Header().Set("X-AT-Error-Reason", "caller rate limited")
+		w.Header().Set(upstreamErrorHeader, "false")
+		w.Header().Set(errorReasonHeader, "caller rate limited")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		http.Error(w, fmt.Sprintf("Too Many Requests: caller %s exceeded rate limit", rateKey), http.StatusTooManyRequests)
 		return
@@ -1271,8 +1271,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 			secs := int(math.Ceil(d.Seconds()))
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 		}
-		w.Header().Set("X-AT-Upstream-Error", "false")
-		w.Header().Set("X-AT-Error-Reason", "integration rate limited")
+		w.Header().Set(upstreamErrorHeader, "false")
+		w.Header().Set(errorReasonHeader, "integration rate limited")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		http.Error(w, fmt.Sprintf("Too Many Requests: host %s exceeded rate limit", host), http.StatusTooManyRequests)
 		return
@@ -1282,7 +1282,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		rejectTarget(w, integ.Name)
 		return
 	}
-	r.Header.Del("X-TLS-Client-CN")
+	r.Header.Del("X-Tls-Client-Cn")
 	// Inbound authentication may explicitly consume a trusted gateway header.
 	// Policies must not treat arbitrary client forwarding claims as verified.
 	stripForwardingHeaders(r.Header)
@@ -1290,8 +1290,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	if blocked, reason := check.denied(cfg.deny, callerID); blocked {
 		logger.Warn("request denied by denylist", "integration", integ.Name, "caller_id", callerID, "reason", reason)
 		metrics.IncInternalResponse(integ.Name, http.StatusForbidden, internalReasonDenylistMatch)
-		w.Header().Set("X-AT-Error-Reason", "denylist matched")
-		w.Header().Set("X-AT-Upstream-Error", "false")
+		w.Header().Set(errorReasonHeader, "denylist matched")
+		w.Header().Set(upstreamErrorHeader, "false")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		http.Error(w, "Forbidden: denylist matched", http.StatusForbidden)
 		return
@@ -1310,8 +1310,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 				metrics.IncInternalResponse(integ.Name, http.StatusForbidden, internalReasonConstraintFailure)
 				reason = "request constraints not met"
 			}
-			w.Header().Set("X-AT-Error-Reason", reason)
-			w.Header().Set("X-AT-Upstream-Error", "false")
+			w.Header().Set(errorReasonHeader, reason)
+			w.Header().Set(upstreamErrorHeader, "false")
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			http.Error(w, fmt.Sprintf("Forbidden: %s", reason), http.StatusForbidden)
 			return
@@ -1334,8 +1334,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		logger.Warn("invalid destination header", "integration", integ.Name, "error", err)
 		metrics.IncInternalResponse(integ.Name, http.StatusBadRequest, internalReasonInvalidDestination)
-		w.Header().Set("X-AT-Upstream-Error", "false")
-		w.Header().Set("X-AT-Error-Reason", "invalid destination")
+		w.Header().Set(upstreamErrorHeader, "false")
+		w.Header().Set(errorReasonHeader, "invalid destination")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		http.Error(w, "Bad Request: invalid destination", http.StatusBadRequest)
 		return
@@ -1343,19 +1343,19 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	isWebSocket, status := webSocketHandshake(r, resolvedDest.Scheme)
 	if status != 0 {
 		metrics.IncInternalResponse(integ.Name, status, internalReasonInvalidUpgrade)
-		w.Header().Set("X-AT-Upstream-Error", "false")
-		w.Header().Set("X-AT-Error-Reason", "invalid websocket upgrade")
+		w.Header().Set(upstreamErrorHeader, "false")
+		w.Header().Set(errorReasonHeader, "invalid websocket upgrade")
 		if status == http.StatusUpgradeRequired {
 			w.Header().Set("Connection", "Upgrade")
 			w.Header().Set("Upgrade", "websocket")
-			w.Header().Set("Sec-WebSocket-Version", "13")
+			w.Header().Set("Sec-Websocket-Version", "13")
 		}
 		http.Error(w, "WebSocket upgrade required", status)
 		return
 	}
 	applyResolvedDestination(r, resolvedDest)
-	r.Header.Del("X-AT-Destination")
-	r.Header.Del("X-AT-Int")
+	r.Header.Del(destinationHeader)
+	r.Header.Del(integrationHeader)
 
 	for _, cfg := range integ.OutgoingAuth {
 		p := authplugins.GetOutgoing(cfg.Type)
@@ -1364,8 +1364,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 			logger.Warn("outgoing auth failed", "integration", integ.Name, "plugin", cfg.Type)
 			metrics.IncAuthFailure(integ.Name)
 			metrics.IncInternalResponse(integ.Name, http.StatusUnauthorized, internalReasonOutgoingAuthFailure)
-			w.Header().Set("X-AT-Upstream-Error", "false")
-			w.Header().Set("X-AT-Error-Reason", "authentication failed")
+			w.Header().Set(upstreamErrorHeader, "false")
+			w.Header().Set(errorReasonHeader, "authentication failed")
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			http.Error(w, fmt.Sprintf("Unauthorized: authentication failed for integration %s", integ.Name), http.StatusUnauthorized)
 			return
@@ -1377,8 +1377,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if integ.proxy == nil {
 		metrics.IncInternalResponse(integ.Name, http.StatusBadGateway, internalReasonNoProxyConfigured)
-		w.Header().Set("X-AT-Upstream-Error", "false")
-		w.Header().Set("X-AT-Error-Reason", "no proxy configured")
+		w.Header().Set(upstreamErrorHeader, "false")
+		w.Header().Set(errorReasonHeader, "no proxy configured")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		http.Error(w, fmt.Sprintf("Bad Gateway: no proxy configured for integration %s", integ.Name), http.StatusBadGateway)
 		return

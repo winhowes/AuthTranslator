@@ -57,7 +57,7 @@ func stripConnectionHeaders(h http.Header) bool {
 			switch name {
 			case "Upgrade":
 				continue
-			case "Host", "Origin", "Content-Type", "Content-Encoding", "Content-Length", "Transfer-Encoding", "Trailer", "X-At-Int", "X-At-Destination":
+			case "Host", "Origin", "Content-Type", "Content-Encoding", "Content-Length", "Transfer-Encoding", "Trailer", integrationHeader, destinationHeader:
 				return false
 			}
 			if strings.HasPrefix(name, "Sec-Websocket-") {
@@ -79,7 +79,7 @@ func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
 		if scheme == "ws" || scheme == "wss" {
 			return false, http.StatusUpgradeRequired
 		}
-		if httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") || len(r.Header.Values("Sec-WebSocket-Key")) > 0 {
+		if httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") || len(r.Header.Values("Sec-Websocket-Key")) > 0 {
 			return false, http.StatusBadRequest
 		}
 		return false, 0
@@ -87,22 +87,22 @@ func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
 	if r.Method != http.MethodGet || r.ProtoMajor != 1 || r.ProtoMinor != 1 ||
 		!httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") ||
 		len(r.Header.Values("Upgrade")) != 1 || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
-		len(r.Header.Values("Sec-WebSocket-Key")) != 1 || len(r.Header.Values("Origin")) > 1 ||
+		len(r.Header.Values("Sec-Websocket-Key")) != 1 || len(r.Header.Values("Origin")) > 1 ||
 		strings.Contains(r.Header.Get("Origin"), ",") ||
 		r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 		return false, http.StatusBadRequest
 	}
-	key := r.Header.Get("Sec-WebSocket-Key")
+	key := r.Header.Get("Sec-Websocket-Key")
 	if len(key) != 24 {
 		return false, http.StatusBadRequest
 	}
 	if decoded, err := base64.StdEncoding.Strict().DecodeString(key); err != nil || len(decoded) != 16 {
 		return false, http.StatusBadRequest
 	}
-	if r.Header.Get("Sec-WebSocket-Version") != "13" || len(r.Header.Values("Sec-WebSocket-Version")) != 1 {
+	if r.Header.Get("Sec-Websocket-Version") != "13" || len(r.Header.Values("Sec-Websocket-Version")) != 1 {
 		return false, http.StatusUpgradeRequired
 	}
-	if _, ok := offeredProtocols(r.Header); !ok || !validExtensions(r.Header.Values("Sec-WebSocket-Extensions"), nil) {
+	if _, ok := offeredProtocols(r.Header); !ok || !validExtensions(r.Header.Values("Sec-Websocket-Extensions"), nil) {
 		return false, http.StatusBadRequest
 	}
 	return true, 0
@@ -111,7 +111,7 @@ func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
 // RFC 6455 section 4.1 allows multiple header fields, with unique,
 // case-sensitive HTTP tokens across the entire offer.
 func offeredProtocols(h http.Header) (map[string]bool, bool) {
-	values := h.Values("Sec-WebSocket-Protocol")
+	values := h.Values("Sec-Websocket-Protocol")
 	if len(values) == 0 {
 		return nil, true
 	}
@@ -176,33 +176,33 @@ func validWebSocketResponse(resp *http.Response) bool {
 	// message body, including a 101 followed by WebSocket frames.
 	if resp.ProtoMajor != 1 || resp.ProtoMinor != 1 || resp.ContentLength > 0 ||
 		req.Method != http.MethodGet || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") ||
-		len(req.Header.Values("Sec-WebSocket-Key")) != 1 ||
+		len(req.Header.Values("Sec-Websocket-Key")) != 1 ||
 		len(h.Values("Upgrade")) != 1 || !strings.EqualFold(h.Get("Upgrade"), "websocket") ||
 		!httpguts.HeaderValuesContainsToken(h.Values("Connection"), "upgrade") ||
 		len(h.Values("Content-Length")) != 0 || len(h.Values("Transfer-Encoding")) != 0 ||
-		len(resp.TransferEncoding) != 0 || len(h.Values("Sec-WebSocket-Accept")) != 1 {
+		len(resp.TransferEncoding) != 0 || len(h.Values("Sec-Websocket-Accept")) != 1 {
 		return false
 	}
 	// RFC 6455 section 4.2.2 mandates this challenge response.
-	challenge := req.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	challenge := req.Header.Get("Sec-Websocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 	digest := sha1.Sum([]byte(challenge))
-	if h.Get("Sec-WebSocket-Accept") != base64.StdEncoding.EncodeToString(digest[:]) {
+	if h.Get("Sec-Websocket-Accept") != base64.StdEncoding.EncodeToString(digest[:]) {
 		return false
 	}
-	if selected := h.Values("Sec-WebSocket-Protocol"); len(selected) > 0 {
+	if selected := h.Values("Sec-Websocket-Protocol"); len(selected) > 0 {
 		offers, ok := offeredProtocols(req.Header)
 		if !ok || len(selected) != 1 || !offers[selected[0]] {
 			return false
 		}
 	}
-	selected := h.Values("Sec-WebSocket-Extensions")
+	selected := h.Values("Sec-Websocket-Extensions")
 	if len(selected) == 0 {
 		return true
 	}
 	// Clients may offer alternatives for one extension. A server selects
 	// at most one, with parameters governed by the particular extension.
 	offered := make(map[string]bool)
-	if !validExtensions(req.Header.Values("Sec-WebSocket-Extensions"), func(name string) bool {
+	if !validExtensions(req.Header.Values("Sec-Websocket-Extensions"), func(name string) bool {
 		offered[name] = true
 		return true
 	}) {
