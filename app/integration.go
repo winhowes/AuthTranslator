@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -38,6 +39,34 @@ var responseBuffers = &proxyBufferPool{sync.Pool{New: func() any { return new([p
 
 func (p *proxyBufferPool) Get() []byte  { return p.Pool.Get().(*[proxyBufferSize]byte)[:] }
 func (p *proxyBufferPool) Put(b []byte) { p.Pool.Put((*[proxyBufferSize]byte)(b)) }
+
+// Use net/http's canonical spelling so the per-request lookups, writes
+// and removals don't allocate copies of these names.
+const (
+	integrationHeader   = "X-At-Int"
+	destinationHeader   = "X-At-Destination"
+	upstreamErrorHeader = "X-At-Upstream-Error"
+	errorReasonHeader   = "X-At-Error-Reason"
+)
+
+// AuthTranslator owns these fields, including on informational responses.
+func stripErrorMarkers(h http.Header) {
+	h.Del(errorReasonHeader)
+	h.Del(upstreamErrorHeader)
+}
+
+// ReverseProxy closes the body before forwarding trailers. At that point
+// the transport has populated both announced and late trailer fields.
+type upstreamTrailerBody struct {
+	io.ReadCloser
+	response *http.Response
+}
+
+func (b *upstreamTrailerBody) Close() error {
+	err := b.ReadCloser.Close()
+	stripErrorMarkers(b.response.Trailer)
+	return err
+}
 
 // paramRules is the interface every auth-plugin already satisfies.
 type paramRules interface {
@@ -225,8 +254,8 @@ func prepareIntegration(i *Integration) error {
 		}
 		logger.Warn(reason, "integration", i.Name)
 		metrics.IncInternalResponse(i.Name, http.StatusBadGateway, metric)
-		w.Header().Set("X-AT-Upstream-Error", "false")
-		w.Header().Set("X-AT-Error-Reason", reason)
+		w.Header().Set(upstreamErrorHeader, "false")
+		w.Header().Set(errorReasonHeader, reason)
 		http.Error(w, "Bad Gateway: "+reason, http.StatusBadGateway)
 	}
 	i.proxy.ModifyResponse = func(resp *http.Response) error {
@@ -237,8 +266,7 @@ func prepareIntegration(i *Integration) error {
 		if resp.StatusCode == http.StatusSwitchingProtocols && !validWebSocketResponse(resp) {
 			return errWebSocketResponse
 		}
-		resp.Header.Del("X-AT-Error-Reason")
-		resp.Header.Del("X-AT-Upstream-Error")
+		stripErrorMarkers(resp.Header)
 		if resp.StatusCode == http.StatusUnauthorized {
 			for _, cfg := range i.OutgoingAuth {
 				if p, ok := authplugins.GetOutgoing(cfg.Type).(authplugins.CredentialInvalidator); ok {
@@ -248,8 +276,15 @@ func prepareIntegration(i *Integration) error {
 		}
 		caller := metrics.Caller(resp.Request.Context())
 		metrics.OnResponse(i.Name, caller, resp.Request, resp)
+		// Remove declarations before headers are sent and values after EOF.
+		// Keep the bidirectional body of a 101 intact. Fixed-length HTTP/1
+		// responses cannot carry trailers and need no wrapper.
+		if resp.StatusCode != http.StatusSwitchingProtocols && (resp.Trailer != nil || len(resp.TransferEncoding) > 0 || resp.ProtoMajor >= 2) {
+			stripErrorMarkers(resp.Trailer)
+			resp.Body = &upstreamTrailerBody{ReadCloser: resp.Body, response: resp}
+		}
 		if resp.StatusCode != http.StatusSwitchingProtocols && (resp.StatusCode < http.StatusOK || resp.StatusCode >= 300) {
-			resp.Header.Set("X-AT-Upstream-Error", "true")
+			resp.Header.Set(upstreamErrorHeader, "true")
 		}
 		metrics.RecordResponseProcessingDuration(i.Name, time.Since(start))
 		return nil
@@ -439,7 +474,7 @@ func (i *Integration) resolveRequestDestination(r *http.Request) (*url.URL, erro
 		return i.destinationURL, nil
 	}
 
-	headers := r.Header.Values("X-AT-Destination")
+	headers := r.Header.Values(destinationHeader)
 	if len(headers) != 1 || headers[0] == "" {
 		return nil, errors.New("expected one X-AT-Destination header")
 	}
@@ -512,7 +547,7 @@ func (i *Integration) acceptsQuery(check *requestCheck) bool {
 
 func stripForwardingHeaders(h http.Header) {
 	h.Del("Forwarded")
-	h.Del("X-Real-IP")
+	h.Del("X-Real-Ip")
 	for key := range h {
 		if strings.HasPrefix(key, "X-Forwarded-") {
 			delete(h, key)

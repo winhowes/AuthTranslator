@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"os"
 	"strconv"
@@ -1891,5 +1893,99 @@ func TestJWTConfiguredIntegerClaims(t *testing.T) {
 	proxyHandler(rr, httptest.NewRequest("GET", "http://accounting/", nil))
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("unexpected status %d", rr.Code)
+	}
+}
+
+func TestErrorMarkersOnInterimResponsesAndTrailers(t *testing.T) {
+	const origin = "X-AT-Upstream-Error"
+	const reason = "X-AT-Error-Reason"
+	for _, proto := range []int{1, 2} {
+		t.Run(fmt.Sprintf("HTTP%d", proto), func(t *testing.T) {
+			start := func(handler http.HandlerFunc) *httptest.Server {
+				srv := httptest.NewUnstartedServer(handler)
+				srv.EnableHTTP2 = proto == 2
+				srv.StartTLS()
+				t.Cleanup(srv.Close)
+				return srv
+			}
+			backend := start(func(w http.ResponseWriter, r *http.Request) {
+				if r.ProtoMajor != proto {
+					t.Errorf("unexpected upstream version %s", r.Proto)
+				}
+				h := w.Header()
+				h.Set(origin, "false")
+				h.Set(reason, "untrusted-hint")
+				h.Set("Link", "</style.css>; rel=preload")
+				w.WriteHeader(http.StatusEarlyHints)
+				clear(h)
+				if r.URL.Path != "/late" {
+					h.Add("Trailer", "Grpc-Status, X-AT-Upstream-Error")
+				}
+				if r.URL.Path == "/error" {
+					w.WriteHeader(http.StatusForbidden)
+				} else {
+					w.WriteHeader(http.StatusOK)
+				}
+				io.WriteString(w, "data")
+				if r.URL.Path == "/late" {
+					w.(http.Flusher).Flush()
+					h.Set(http.TrailerPrefix+"Grpc-Status", "0")
+					h.Set(http.TrailerPrefix+origin, "false")
+				} else {
+					h.Set("Grpc-Status", "0")
+					h.Set(origin, "false")
+				}
+				h.Set(http.TrailerPrefix+reason, "untrusted-trailer")
+				h.Set(http.TrailerPrefix+"X-Late", "end")
+			})
+			i := &Integration{Name: "error-markers", Destination: backend.URL}
+			if err := AddIntegration(i); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { DeleteIntegration(i.Name) })
+			i.proxy.Transport = backend.Client().Transport
+			front := start(serveRequest)
+			for _, tc := range []struct {
+				path   string
+				status int
+				marker string
+			}{{"/ok", 200, ""}, {"/error", 403, "true"}, {"/late", 200, ""}} {
+				hints := make(chan http.Header, 1)
+				trace := &httptrace.ClientTrace{Got1xxResponse: func(code int, h textproto.MIMEHeader) error {
+					if code == http.StatusEarlyHints {
+						hints <- http.Header(h).Clone()
+					}
+					return nil
+				}}
+				r, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), "GET", front.URL+tc.path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.Header.Set("X-AT-Int", i.Name)
+				resp, err := front.Client().Do(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil || string(data) != "data" || resp.StatusCode != tc.status || resp.ProtoMajor != proto {
+					t.Fatalf("unexpected response: %s %d %q %v", resp.Proto, resp.StatusCode, data, err)
+				}
+				select {
+				case early := <-hints:
+					if early.Get("Link") == "" || early.Get(origin) != "" || early.Get(reason) != "" {
+						t.Errorf("wrong early hints %v", early)
+					}
+				default:
+					t.Error("missing early hints")
+				}
+				if resp.Header.Get(origin) != tc.marker || resp.Header.Get(reason) != "" {
+					t.Errorf("wrong response metadata %v", resp.Header)
+				}
+				if len(resp.Trailer) != 2 || resp.Trailer.Get("Grpc-Status") != "0" || resp.Trailer.Get("X-Late") != "end" {
+					t.Errorf("wrong trailer metadata %v", resp.Trailer)
+				}
+			}
+		})
 	}
 }

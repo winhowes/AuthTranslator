@@ -33,7 +33,7 @@ generated the response. When the proxy generates a 4xx or 5xx reply it also
 sets `X-AT-Error-Reason` with a short explanation such as "integration not found",
 "authentication failed", "caller rate limited", "integration rate limited", or "no proxy configured".
 
-The proxy owns these headers. It discards conflicting upstream values. Transport failures produce a local 502 with `upstream request failed`, and failed WebSocket response checks produce `invalid websocket response`. Logs and responses omit raw transport errors, which can contain credential-bearing URLs.
+The proxy owns both headers. It discards conflicting upstream values in early hints, final headers and trailers. Other trailers, including gRPC status, pass through. Transport failures produce a local 502 with `upstream request failed`, and failed WebSocket response checks produce `invalid websocket response`. Logs and responses omit raw transport errors, which can contain credential-bearing URLs.
 
 ---
 
