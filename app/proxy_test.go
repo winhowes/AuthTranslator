@@ -2409,3 +2409,64 @@ func TestSignedGzipBodyProxy(t *testing.T) {
 		t.Errorf("got %d upstream requests", hits.Load())
 	}
 }
+
+func TestNamedServiceTokenToSignedJWT(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	const key = "0123456789abcdef0123456789abcdef"
+	t.Setenv("NAMED_SIGNING_KEY", key)
+	t.Setenv("NAMED_OLD", "previous")
+	t.Setenv("NAMED_CURRENT", "active")
+	i := &Integration{
+		Name: "service-account", Destination: "https://api.example",
+		IncomingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{
+			"secrets": []string{"env:NAMED_OLD", "env:NAMED_CURRENT"}, "caller_id": "report-worker",
+		}}},
+		OutgoingAuth: []AuthPluginConfig{{Type: "jwt", Params: map[string]any{
+			"secrets": []string{"env:NAMED_SIGNING_KEY"}, "algorithm": "HS256", "subject_from_caller": true, "audience": "reports",
+		}}},
+	}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	if err := SetAllowlist(i.Name, []CallerConfig{{ID: "report-worker", Rules: []CallRule{
+		{Path: "/reports", Methods: map[string]RequestConstraint{"GET": {}}},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	var hits int
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits++
+		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || len(r.Header.Values("Authorization")) != 1 || metrics.Caller(r.Context()) != "report-worker" {
+			t.Fatal("invalid translated request")
+		}
+		claims := jose.MapClaims{}
+		if _, err := jose.ParseWithClaims(raw, claims, func(*jose.Token) (any, error) { return []byte(key), nil }, jose.WithValidMethods([]string{"HS256"}), jose.WithAudience("reports"), jose.WithSubject("report-worker"), jose.WithExpirationRequired()); err != nil {
+			t.Fatal(err)
+		}
+		return &http.Response{Request: r, StatusCode: 204, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	for _, tc := range []struct {
+		token, path string
+		want        int
+	}{
+		{"previous", "/reports", 204},
+		{"active", "/reports", 204},
+		{"wrong", "/reports", 401},
+		{"active", "/other", 403},
+	} {
+		r := httptest.NewRequest("GET", "http://service-account"+tc.path, nil)
+		r.Header.Set("Authorization", "bEARER   "+tc.token)
+		r.Header.Set("X-Caller-ID", "user-input")
+		w := httptest.NewRecorder()
+		proxyHandler(w, r)
+		if w.Code != tc.want {
+			t.Errorf("got status %d, want %d", w.Code, tc.want)
+		}
+	}
+	if hits != 2 {
+		t.Errorf("sent %d requests to the upstream", hits)
+	}
+}

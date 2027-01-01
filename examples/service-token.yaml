@@ -1,0 +1,20 @@
+# Clients send Authorization: Bearer <REPORTS_CALLER_TOKEN>.
+# Give the signing key only to the proxy. Configure the upstream with
+# its public key, issuer, audience and signing algorithm.
+integrations:
+  - name: reports
+    destination: https://reports.example.com
+    incoming_auth:
+      - type: token
+        params:
+          secrets: [env:REPORTS_CALLER_TOKEN]
+          caller_id: report-worker
+    outgoing_auth:
+      - type: jwt
+        params:
+          algorithm: RS256
+          secrets: [file:/run/secrets/reports-private.pem]
+          issuer: authtranslator
+          audience: reports-api
+          subject_from_caller: true
+          ttl: 2m

@@ -106,6 +106,10 @@ func TestBearerCredentialsAndVerifiedIdentity(t *testing.T) {
 	if _, ok := Credential(r, header, prefix); ok {
 		t.Fatal("accepted duplicate credentials")
 	}
+	r.Header.Set("X-Token", "Key   xy z")
+	if v, ok := ParseHeaderCredential(r.Header.Values("X-Token"), "Key "); !ok || v != "  xy z" {
+		t.Fatal("changed custom credential whitespace")
+	}
 	r.Header.Set("X-Token", "Key xyz")
 	if v, ok := Credential(r, "X-Token", "Key "); !ok || v != "xyz" {
 		t.Fatal(v)
@@ -283,5 +287,42 @@ func TestValidNumericDates(t *testing.T) {
 				t.Errorf("accepted %s=%v", name, value)
 			}
 		}
+	}
+}
+
+type fixedCaller string
+
+func (f fixedCaller) FixedCallerID() string { return string(f) }
+
+func TestFixedCallerAfterVerification(t *testing.T) {
+	r := &http.Request{}
+	for _, tc := range []struct {
+		cfg       fixedCaller
+		available bool
+		want      string
+		ok        bool
+	}{
+		{"worker", true, "worker", true},
+		{"", false, "", true},
+		{"*", true, "", false},
+	} {
+		p := testIncoming{}
+		if CanIdentify(p, tc.cfg) != tc.available {
+			t.Errorf("wrong caller metadata for %q", tc.cfg)
+		}
+		if got, ok := AuthenticateRequest(p, r, tc.cfg); got != tc.want || ok != tc.ok {
+			t.Errorf("unexpected identity %q, %v", got, ok)
+		}
+	}
+	p := optionalCaller{verified: true, id: "verified", identified: true}
+	if !CanIdentify(p, fixedCaller("")) {
+		t.Fatal("missed request-derived identity")
+	}
+	if got, ok := AuthenticateRequest(p, r, fixedCaller("configured")); !ok || got != "verified" {
+		t.Fatal("overrode the verified caller")
+	}
+	p.verified = false
+	if id, ok := AuthenticateRequest(p, r, fixedCaller("configured")); ok || id != "" {
+		t.Fatal("assigned a caller to a failed authentication")
 	}
 }

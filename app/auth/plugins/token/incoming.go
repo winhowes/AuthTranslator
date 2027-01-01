@@ -3,51 +3,40 @@ package token
 import (
 	"context"
 	"crypto/subtle"
-	"fmt"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/secrets"
-	"golang.org/x/net/http/httpguts"
 )
 
 // TokenAuth checks that the caller supplied one of the configured tokens.
-type inParams struct {
-	Secrets []string `json:"secrets"`
-	Header  string   `json:"header"`
-	Prefix  string   `json:"prefix"`
-}
-
 type TokenAuth struct{}
 
-func (t *TokenAuth) Name() string { return "token" }
-func (t *TokenAuth) RequiredParams() []string {
-	return []string{"secrets", "header"}
-}
-func (t *TokenAuth) OptionalParams() []string { return []string{"prefix"} }
+func (t *TokenAuth) Name() string             { return "token" }
+func (t *TokenAuth) RequiredParams() []string { return []string{"secrets"} }
+func (t *TokenAuth) OptionalParams() []string { return []string{"header", "prefix", "caller_id"} }
 
-func (t *TokenAuth) ParseParams(m map[string]interface{}) (interface{}, error) {
-	p, err := authplugins.ParseParams[inParams](m)
+func (t *TokenAuth) ParseParams(m map[string]any) (any, error) {
+	p, err := parseParams(m)
 	if err != nil {
 		return nil, err
 	}
-	if len(p.Secrets) == 0 || !httpguts.ValidHeaderFieldName(p.Header) || !httpguts.ValidHeaderFieldValue(p.Prefix) {
-		return nil, fmt.Errorf("missing secrets or invalid header or prefix")
+	if authplugins.HasParam(m, "caller_id") && !authplugins.ValidCallerID(p.CallerID) {
+		return nil, errors.New("caller_id requires a nonempty, named identity")
 	}
 	return p, nil
 }
 
+func (p *params) FixedCallerID() string { return p.CallerID }
+
 func (t *TokenAuth) Authenticate(ctx context.Context, r *http.Request, p interface{}) bool {
-	cfg, ok := p.(*inParams)
+	cfg, ok := p.(*params)
 	if !ok || cfg == nil {
 		return false
 	}
-	values := r.Header.Values(cfg.Header)
-	if len(values) != 1 {
-		return false
-	}
-	tokenValue, ok := strings.CutPrefix(values[0], cfg.Prefix)
+	tokenValue, ok := authplugins.ParseHeaderCredential(r.Header[cfg.Header], cfg.Prefix)
 	if !ok || strings.TrimSpace(tokenValue) == "" {
 		return false
 	}
@@ -65,7 +54,7 @@ func (t *TokenAuth) Authenticate(ctx context.Context, r *http.Request, p interfa
 
 // StripAuth removes the token header from the request.
 func (t *TokenAuth) StripAuth(r *http.Request, p interface{}) {
-	cfg, ok := p.(*inParams)
+	cfg, ok := p.(*params)
 	if !ok || cfg == nil {
 		return
 	}

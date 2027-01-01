@@ -19,7 +19,7 @@ Unknown top‑level keys cause a validation error. A listed integration must inc
 
 ## 1  Caller ID keys
 
-* **Exact ID** `user-123`, `service-A`, `spiffe://tenant/worker`
+* **Exact ID** `user-123`, `service-A`, `spiffe://tenant/worker`. A [static service token](auth-plugins.md#inbound-token) can supply the same `caller_id` across key rotations.
 * **Wildcard** `"*"` – used when there is no entry for the caller, including requests without an ID. If a named entry exists, only that entry can grant access.
 
 If the caller has no matching rule, the proxy returns **403 Forbidden**. `X-AT-Error-Reason` reports `no allowlist match` or `request constraints not met`. Rule paths and expected values stay out of the response.

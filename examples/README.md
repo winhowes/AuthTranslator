@@ -14,6 +14,8 @@ This folder holds **runnable snippets** you can copy‑paste while reading the d
 
 ## JWT signing and WebSockets
 
+[`service-token.yaml`](service-token.yaml) accepts a bearer token for a named service and issues a short-lived JWT with that service as the subject. Assign the `report-worker` caller its own [allowlist entry](../docs/allowlist-yaml.md).
+
 [`signed-websocket.yaml`](signed-websocket.yaml) verifies an inbound RS256 token and signs a new Ed25519 assertion for a WSS upstream. Replace the endpoints, mount the two PEM keys and use a WebSocket client that can send a bearer header. See [JWT configuration](../docs/auth-plugins.md#outbound-jwt) for migration from static JWTs.
 
 ## Local check

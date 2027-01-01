@@ -3,8 +3,12 @@ package token
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
+	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
 )
 
@@ -16,7 +20,7 @@ func TestTokenOutgoingPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fields := cfg.(*outParams).OutgoingFields(); len(fields.Headers) != 1 || fields.Headers[0] != "Authorization" {
+	if fields := cfg.(*params).OutgoingFields(); len(fields.Headers) != 1 || fields.Headers[0] != "Authorization" {
 		t.Fatalf("wrong declared output: %+v", fields)
 	}
 	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
@@ -88,10 +92,10 @@ func TestTokenIncomingPrefixMismatch(t *testing.T) {
 func TestTokenPluginOptionalParams(t *testing.T) {
 	in := TokenAuth{}
 	out := TokenAuthOut{}
-	if got := in.OptionalParams(); len(got) != 1 || got[0] != "prefix" {
+	if got := in.OptionalParams(); !slices.Equal(got, []string{"header", "prefix", "caller_id"}) {
 		t.Fatalf("unexpected optional params: %v", got)
 	}
-	if got := out.OptionalParams(); len(got) != 1 || got[0] != "prefix" {
+	if got := out.OptionalParams(); !slices.Equal(got, []string{"header", "prefix"}) {
 		t.Fatalf("unexpected optional params: %v", got)
 	}
 }
@@ -207,10 +211,85 @@ func TestTokenAuthenticateNoHeader(t *testing.T) {
 	}
 }
 
-func TestTokenParseParamsMissingHeader(t *testing.T) {
-	p := TokenAuth{}
-	if _, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:T"}}); err == nil {
-		t.Fatal("expected error when header missing")
+func TestTokenHeaderDefaults(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	t.Setenv("TOKEN_DEFAULT", "opaque")
+	in, out := &TokenAuth{}, &TokenAuthOut{}
+	for _, tc := range []struct {
+		name                  string
+		options               map[string]any
+		header, request, want string
+	}{
+		{"implicit bearer", nil, "Authorization", "bEaReR   opaque", "Bearer opaque"},
+		{"bare authorization", map[string]any{"PREFIX": ""}, "Authorization", "opaque", "opaque"},
+		{"explicit raw header", map[string]any{"header": "Authorization"}, "Authorization", "opaque", "opaque"},
+		{"custom header", map[string]any{"header": "x-KEY"}, "X-Key", "opaque", "opaque"},
+		{"explicit bearer", map[string]any{"header": "Authorization", "prefix": "Bearer "}, "Authorization", "BEARER  opaque", "Bearer opaque"},
+		{"custom scheme", map[string]any{"prefix": "Key "}, "Authorization", "Key opaque", "Key opaque"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := map[string]any{"secrets": []string{"env:TOKEN_DEFAULT"}}
+			for k, v := range tc.options {
+				params[k] = v
+			}
+			parsed, err := in.ParseParams(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &http.Request{Header: http.Header{}}
+			r.Header.Set(tc.header, tc.request)
+			if id, ok := authplugins.AuthenticateRequest(in, r, parsed); !ok || id != "" {
+				t.Fatal("expected an authenticated shared token")
+			}
+			in.StripAuth(r, parsed)
+			if len(r.Header) != 0 {
+				t.Fatal("caller header not stripped")
+			}
+			parsed, err = out.ParseParams(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := out.AddAuth(t.Context(), r, parsed); err != nil || r.Header.Get(tc.header) != tc.want {
+				t.Errorf("incorrect output header: %v", err)
+			}
+		})
+	}
+}
+
+func TestNamedToken(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	t.Setenv("TOKEN_NAMED", "a value")
+	p := &TokenAuth{}
+	params := map[string]any{"secrets": []string{"env:TOKEN_NAMED"}, "caller_id": "worker", "header": "X-Key", "prefix": "Key "}
+	cfg, err := p.ParseParams(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		v    []string
+		want string
+	}{
+		{[]string{"Key a value"}, "worker"},
+		{[]string{"key a value"}, ""},
+		{[]string{"Key wrong"}, ""},
+		{[]string{"Key a value", "Key a value"}, ""},
+	} {
+		r := &http.Request{Header: http.Header{"X-Key": tc.v}}
+		id, ok := authplugins.AuthenticateRequest(p, r, cfg)
+		if id != tc.want || ok != (tc.want != "") {
+			t.Errorf("unexpected caller %q, %t", id, ok)
+		}
+		if _, ok := authplugins.VerifiedToken(r.Context(), "worker"); ok {
+			t.Fatal("made a static credential available for exchange")
+		}
+	}
+	for _, id := range []any{"*", " public ", "a\nb", "", nil} {
+		params["caller_id"] = id
+		if _, err := p.ParseParams(params); err == nil {
+			t.Errorf("accepted caller_id=%q", id)
+		}
 	}
 }
 
@@ -229,18 +308,18 @@ func TestTokenOutgoingParseParamsError(t *testing.T) {
 	if _, err := p.ParseParams(map[string]interface{}{"header": "H"}); err == nil {
 		t.Fatal("expected error for missing secrets")
 	}
-	if _, err := p.ParseParams(map[string]interface{}{"secrets": []string{"env:X"}}); err == nil {
-		t.Fatal("expected error for missing header")
+	if _, err := p.ParseParams(map[string]any{"secrets": []string{"env:X"}, "caller_id": "admin"}); err == nil {
+		t.Fatal("caller_id does not apply to outgoing tokens")
 	}
 }
 
 func TestTokenAuthRequiredParams(t *testing.T) {
 	in := TokenAuth{}
 	out := TokenAuthOut{}
-	if got := in.RequiredParams(); len(got) != 2 || got[0] != "secrets" || got[1] != "header" {
+	if got := in.RequiredParams(); len(got) != 1 || got[0] != "secrets" {
 		t.Fatalf("unexpected required params %v", got)
 	}
-	if got := out.RequiredParams(); len(got) != 2 || got[0] != "secrets" || got[1] != "header" {
+	if got := out.RequiredParams(); len(got) != 1 || got[0] != "secrets" {
 		t.Fatalf("unexpected required params %v", got)
 	}
 }
@@ -248,7 +327,7 @@ func TestTokenAuthRequiredParams(t *testing.T) {
 func TestTokenAddAuthNoSecrets(t *testing.T) {
 	r := &http.Request{Header: http.Header{}}
 	p := TokenAuthOut{}
-	cfg := &outParams{Header: "H"}
+	cfg := &params{Header: "H"}
 	if err := p.AddAuth(context.Background(), r, cfg); err == nil {
 		t.Fatal("expected error")
 	}
@@ -331,7 +410,7 @@ func TestTokenRejectsEmptyOrAmbiguousCredentials(t *testing.T) {
 			{"env:EMPTY_TOKEN", []string{prefix}},
 			{"env:VALID_TOKEN", []string{prefix + "valid", prefix + "other"}},
 		} {
-			cfg := &inParams{Header: "Authorization", Prefix: prefix, Secrets: []string{tc.ref}}
+			cfg := &params{Header: "Authorization", Prefix: prefix, Secrets: []string{tc.ref}}
 			r := &http.Request{Header: http.Header{"Authorization": tc.values}}
 			if in.Authenticate(t.Context(), r, cfg) {
 				t.Errorf("accepted %v", tc)
@@ -339,7 +418,7 @@ func TestTokenRejectsEmptyOrAmbiguousCredentials(t *testing.T) {
 		}
 	}
 	for _, ref := range []string{"env:EMPTY_TOKEN", "env:INVALID_TOKEN"} {
-		cfg := &outParams{Header: "Authorization", Prefix: "Bearer ", Secrets: []string{ref}}
+		cfg := &params{Header: "Authorization", Prefix: "Bearer ", Secrets: []string{ref}}
 		r := &http.Request{Header: http.Header{}}
 		if err := out.AddAuth(t.Context(), r, cfg); err == nil || len(r.Header) != 0 {
 			t.Errorf("accepted %s", ref)
@@ -347,6 +426,8 @@ func TestTokenRejectsEmptyOrAmbiguousCredentials(t *testing.T) {
 	}
 	for _, params := range []map[string]any{
 		{"header": "bad name", "secrets": []string{"env:VALID_TOKEN"}},
+		{"prefix": "bad\n", "secrets": []string{"env:VALID_TOKEN"}},
+		{"header": "", "secrets": []string{"env:VALID_TOKEN"}},
 		{"header": "Auth", "secrets": []string{"env:VALID_TOKEN"}, "prefix": "bad\n"},
 	} {
 		if _, err := in.ParseParams(params); err == nil {
@@ -355,5 +436,32 @@ func TestTokenRejectsEmptyOrAmbiguousCredentials(t *testing.T) {
 		if _, err := out.ParseParams(params); err == nil {
 			t.Error("invalid outgoing header allowed")
 		}
+	}
+}
+
+func BenchmarkTokenAuth(b *testing.B) {
+	secrets.ClearCache()
+	b.Cleanup(secrets.ClearCache)
+	key := strings.Repeat("k", 64)
+	b.Setenv("TOKEN_BENCH", key)
+	p := &TokenAuth{}
+	for _, tc := range []struct{ header, prefix string }{
+		{"Authorization", "Bearer "},
+		{"X-Api-Key", ""},
+	} {
+		b.Run(tc.header, func(b *testing.B) {
+			cfg, err := p.ParseParams(map[string]any{"secrets": []string{"env:TOKEN_BENCH"}, "header": tc.header, "prefix": tc.prefix})
+			if err != nil {
+				b.Fatal(err)
+			}
+			r := &http.Request{Header: http.Header{}}
+			r.Header.Set(tc.header, tc.prefix+key)
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, ok := authplugins.AuthenticateRequest(p, r, cfg); !ok {
+					b.Fatal("valid token rejected")
+				}
+			}
+		})
 	}
 }

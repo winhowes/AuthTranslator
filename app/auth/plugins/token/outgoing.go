@@ -12,37 +12,29 @@ import (
 )
 
 // TokenAuthOut adds a token header to outbound requests.
-type outParams struct {
-	Secrets []string `json:"secrets"`
-	Header  string   `json:"header"`
-	Prefix  string   `json:"prefix"`
-}
-
 type TokenAuthOut struct{}
 
-func (p *outParams) OutgoingFields() authplugins.OutgoingFields {
+func (p *params) OutgoingFields() authplugins.OutgoingFields {
 	return authplugins.OutgoingFields{Headers: []string{p.Header}}
 }
 
-func (t *TokenAuthOut) Name() string { return "token" }
-func (t *TokenAuthOut) RequiredParams() []string {
-	return []string{"secrets", "header"}
-}
-func (t *TokenAuthOut) OptionalParams() []string { return []string{"prefix"} }
+func (t *TokenAuthOut) Name() string             { return "token" }
+func (t *TokenAuthOut) RequiredParams() []string { return []string{"secrets"} }
+func (t *TokenAuthOut) OptionalParams() []string { return []string{"header", "prefix"} }
 
-func (t *TokenAuthOut) ParseParams(m map[string]interface{}) (interface{}, error) {
-	p, err := authplugins.ParseParams[outParams](m)
+func (t *TokenAuthOut) ParseParams(m map[string]any) (any, error) {
+	if authplugins.HasParam(m, "caller_id") {
+		return nil, fmt.Errorf("caller_id applies only to incoming tokens")
+	}
+	p, err := parseParams(m)
 	if err != nil {
 		return nil, err
-	}
-	if len(p.Secrets) == 0 || !httpguts.ValidHeaderFieldName(p.Header) || !httpguts.ValidHeaderFieldValue(p.Prefix) {
-		return nil, fmt.Errorf("missing secrets or invalid header or prefix")
 	}
 	return p, nil
 }
 
 func (t *TokenAuthOut) AddAuth(ctx context.Context, r *http.Request, p interface{}) error {
-	cfg, ok := p.(*outParams)
+	cfg, ok := p.(*params)
 	if !ok || cfg == nil || len(cfg.Secrets) == 0 {
 		return fmt.Errorf("invalid config")
 	}

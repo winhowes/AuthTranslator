@@ -32,7 +32,7 @@ The proxy removes client-supplied `X-TLS-Client-CN` before policy checks and for
 | Inbound   | `envoy_xfcc`       | Validates caller SPIFFE URI from Envoy `X-Forwarded-Client-Cert`. |
 | Inbound   | `slack_signature`  | Validates Slack request signatures. |
 | Inbound   | `twilio_signature`  | Validates Twilio webhook signatures. |
-| Inbound   | `token`            | Compares a shared token header. |
+| Inbound   | `token`            | Checks a token and optionally assigns a fixed caller ID. |
 | Inbound   | `url_path`         | Checks a token embedded in the request path. |
 | Inbound   | `passthrough`      | Accepts every request with no authentication. |
 | Outbound  | `basic`            | Adds HTTP Basic credentials to the upstream request. |
@@ -157,6 +157,22 @@ Both JWT directions default to `header: Authorization` and `prefix: "Bearer "`. 
 | EdDSA | PEM Ed25519 private key in PKCS#8 format. |
 
 The signer encodes fixed claims and the protected header once per configuration. It resolves the signing key through the secret cache on each request, reuses parsed keys and signs a fresh token with a new token ID and timestamps. A caller-specific subject is included only when configured. Set `-secret-refresh` or reload the configuration to pick up new key material. Keep old verification keys until previously issued tokens expire.
+
+### Inbound `token`
+
+For a service that already sends a bearer token, configure only its secret reference. Use `caller_id` to bind a stable identity to the service. The [service token example](../examples/service-token.yaml) verifies a caller and signs a new JWT for the upstream.
+
+```yaml
+incoming_auth:
+  - type: token
+    params:
+      secrets: [env:REPORTS_CALLER_TOKEN]
+      caller_id: report-worker
+```
+
+All entries in `secrets` authenticate the same service, which lets you overlap keys during rotation. The proxy sets the ID only after a successful comparison. The ID applies to policies, rate limits and `subject_from_caller`. Omitting `caller_id` leaves the token anonymous. Use an identity-bearing credential such as a [JWT](#inbound-jwt) to distinguish individual users. Static tokens are never supplied as OAuth exchange subjects by `subject_token_from_caller`.
+
+Both token directions use `Authorization` with `Bearer ` when `header` and `prefix` are omitted. With an explicit `header`, the default prefix is empty, including for `Authorization`. Set `prefix: ""` for a raw credential or provide the exact prefix needed by your API. Incoming [Basic and Bearer schemes](https://www.rfc-editor.org/rfc/rfc9110#section-11.1) ignore case and accept [one or more separating spaces](https://www.rfc-editor.org/rfc/rfc6750#section-2.1). Token bytes and custom prefixes remain case-sensitive.
 
 ### Outbound `token`
 
