@@ -1,6 +1,8 @@
 # Command-line helpers
 
-Run these from the repository root. To install both helpers, run `go install ./cmd/integrations ./cmd/allowlist`.
+Run these from the repository root or install the helpers with `go install ./cmd/integrations ./cmd/allowlist`.
+
+Using the [packaged tools](../conf/README.md)? Replace `go run ./cmd/` with `./` and `go run ./app` with `./authtranslator`.
 
 ## Connect a caller to Slack
 

@@ -21,7 +21,7 @@ The demo loads the [Slack example](examples/config.yaml), sends four requests th
 403  Unapproved username
 ```
 
-For Docker, curl or a real integration, see [Getting started](docs/getting-started.md).
+For Docker, curl or a real integration, see [Getting started](docs/getting-started.md). For Linux archives with the CLI tools, see the [binary quickstart](conf/README.md).
 
 ## Choose an integration
 
