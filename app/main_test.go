@@ -2454,6 +2454,28 @@ func TestMainCheckConfiguration(t *testing.T) {
 	if err != nil || !strings.Contains(out, "slack incoming=token outgoing=token") || strings.Contains(out, "warning") {
 		t.Fatalf("unexpected sample report: %s, %v", out, err)
 	}
+	out, err = run("private-config", "private-allow", "private-deny",
+		"-config-url", "file://"+config, "-allowlist-url", "file://"+allow, "-denylist-url", "file://"+deny,
+		"-enable-http3", "-disable_x_at_int", "-x_at_int_host", "private-host",
+		"-log-format", "private-format", "-log-level", "private-level")
+	if err != nil || strings.Contains(out, "private") {
+		t.Fatalf("expected advisory warnings without flag values: %v, %s", err, out)
+	}
+	for _, want := range []string{
+		"-config-url overrides -config", "-allowlist-url overrides -allowlist", "-denylist-url overrides -denylist",
+		"-watch has no local files", "SIGHUP", "-enable-http3 has no effect", "-disable_x_at_int overrides -x_at_int_host",
+		"Unknown -log-format. Using text", "Unknown -log-level. Using INFO",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+	cert, key := generateTLSFiles(t)
+	out, err = run("../examples/config.yaml", "file://"+writeTempFile(t, "[]"), "",
+		"-enable-http3", "-tls-cert", cert, "-tls-key", key, "-log-format", " JSON ", "-log-level", " warning ")
+	if err != nil || strings.Contains(out, "warning") {
+		t.Fatalf("unexpected settings warning: %v, %s", err, out)
+	}
 	out, err = run(config, "", "", "private-argument")
 	if err == nil || !strings.Contains(out, "-config") || strings.Contains(out, "private-argument") {
 		t.Fatalf("silent positional argument or sensitive diagnostic: %v, %q", err, out)

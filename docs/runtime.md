@@ -16,7 +16,10 @@ Configuration valid  integrations=1
 
 Each route lists authentication steps and policy caller counts. `off` means the policy has no entry for this route. `block-all` means the allowlist explicitly has no callers.
 
-Warnings leave the exit status at zero. Look for missing authentication, reused credential headers, or a policy, JWT or OAuth exchange that needs an identity or verified token the incoming chain cannot supply. Errors exit nonzero. Step indexes start at zero.
+Errors exit nonzero. Warnings leave the exit status at zero. Check for
+
+- Missing authentication, reused credential headers or missing caller details for a policy, JWT or OAuth exchange. Step indexes start at zero.
+- Ignored settings, such as a URL overriding an explicit file, `-watch` with only URL sources, HTTP/3 without TLS, conflicting routing flags or fallback log settings.
 
 The check reads configured sources and startup secrets, including TLS material, Redis address references and metrics credentials. It validates request-time secret references without fetching their values or contacting your API or OAuth endpoints. Test actual credentials and connectivity with a request after startup.
 

@@ -103,6 +103,38 @@ func applyRemoteFetchTimeout() {
 	httpClient.Timeout = *remoteFetchTimeout
 }
 
+type sourceFlags struct {
+	name, file, url string
+}
+
+func configuredSources() []sourceFlags {
+	return []sourceFlags{
+		{"config", *configFile, *configURL},
+		{"allowlist", *allowlistFile, *allowlistURL},
+		{"denylist", *denylistFile, *denylistURL},
+	}
+}
+
+func watchPaths() []string {
+	var files []string
+	for _, source := range configuredSources() {
+		if source.url == "" && source.file != "" && !isRemote(source.file) {
+			files = append(files, source.file)
+		}
+	}
+	return files
+}
+
+func explicitFlag(name string) bool {
+	explicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			explicit = true
+		}
+	})
+	return explicit
+}
+
 func configSource() string {
 	if *configURL != "" {
 		return *configURL
@@ -161,14 +193,8 @@ func loadPolicy[T any](name, file, remote string, loaded bool, load func(string)
 	}
 	entries, err := load(file)
 	if !loaded && os.IsNotExist(err) && file == flag.Lookup(name).DefValue {
-		explicit := false
-		flag.Visit(func(f *flag.Flag) {
-			if f.Name == name {
-				explicit = true
-			}
-		})
 		// A dangling symlink is configured but unreadable.
-		if _, statErr := os.Lstat(file); !explicit && os.IsNotExist(statErr) {
+		if _, statErr := os.Lstat(file); !explicitFlag(name) && os.IsNotExist(statErr) {
 			return nil, nil
 		}
 	}
@@ -191,11 +217,9 @@ func (c *preparedConfig) close() {
 }
 
 func prepareConfig(previous policyFiles) (*preparedConfig, error) {
-	for _, source := range []struct{ flag, value string }{
-		{"config", *configURL}, {"allowlist", *allowlistURL}, {"denylist", *denylistURL},
-	} {
-		if source.value != "" && !isRemote(source.value) {
-			return nil, fmt.Errorf("-%s-url requires a URL", source.flag)
+	for _, source := range configuredSources() {
+		if source.url != "" && !isRemote(source.url) {
+			return nil, fmt.Errorf("-%s-url requires a URL", source.name)
 		}
 	}
 	src := configSource()
