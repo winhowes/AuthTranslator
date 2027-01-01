@@ -1569,3 +1569,83 @@ func TestOAuth2AssertionOptionNames(t *testing.T) {
 		t.Fatal("lost option or case-sensitive provider values")
 	}
 }
+
+type slowClientSecret struct{}
+
+func (slowClientSecret) Prefix() string { return "slow-oauth-client" }
+func (slowClientSecret) Load(context.Context, string) (string, error) {
+	time.Sleep(2 * time.Second)
+	return "value", nil
+}
+
+func TestOAuthLifetimeExcludesLocalPreparation(t *testing.T) {
+	secrets.Register(slowClientSecret{})
+	for _, setup := range []string{"secret", "tls", "refresh"} {
+		t.Run(setup, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				resetCache()
+				t.Setenv("FAST_CLIENT", "value")
+				calls := 0
+				useTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+					if err := r.ParseForm(); err != nil {
+						t.Fatal(err)
+					}
+					assertForm(t, r, "client_secret", "value")
+					calls++
+					fmt.Fprint(w, `{"access_token":"fresh","expires_in":1}`)
+				})
+				plugin := OAuth2{}
+				params := map[string]any{"token_url": "https://provider.test/token", "client_id": "one", "client_secret": "slow-oauth-client:secret"}
+				if setup == "tls" {
+					params["client_secret"] = "env:FAST_CLIENT"
+				}
+				if setup == "refresh" {
+					params["refresh_token"] = "env:FAST_CLIENT"
+				}
+				raw, err := plugin.ParseParams(params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg := raw.(*oauth2Params)
+				if setup == "tls" {
+					cfg.tlsClient = sync.OnceValues(func() (*http.Client, error) {
+						time.Sleep(2 * time.Second)
+						return HTTPClient, nil
+					})
+				}
+				for _, delay := range []time.Duration{0, 500 * time.Millisecond} {
+					time.Sleep(delay)
+					r := &http.Request{Header: make(http.Header)}
+					if err := plugin.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("Authorization") != "Bearer fresh" {
+						t.Fatalf("fresh token not usable: %v", err)
+					}
+				}
+				if calls != 1 {
+					t.Fatalf("provider called %d times", calls)
+				}
+			})
+		})
+	}
+}
+
+func TestOAuthRefreshCanceledDuringPreparation(t *testing.T) {
+	resetCache()
+	t.Setenv("BEFORE_SUBMIT", "single-use")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	useTokenEndpoint(t, func(http.ResponseWriter, *http.Request) { t.Fatal("submitted after cancellation") })
+	plugin := OAuth2{}
+	raw, err := plugin.ParseParams(map[string]any{"token_url": "https://provider.test/token", "refresh_token": "env:BEFORE_SUBMIT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := raw.(*oauth2Params)
+	cfg.tlsClient = func() (*http.Client, error) {
+		cancel()
+		return HTTPClient, nil
+	}
+	r := &http.Request{Header: make(http.Header)}
+	if err := plugin.AddAuth(ctx, r, cfg); !errors.Is(err, context.Canceled) || len(r.Header) != 0 {
+		t.Fatalf("did not cancel before dispatch: %v", err)
+	}
+}

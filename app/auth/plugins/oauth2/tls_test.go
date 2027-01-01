@@ -47,6 +47,7 @@ func TestProviderTLSOptions(t *testing.T) {
 
 func TestBadProviderTLSDoesNotFallBack(t *testing.T) {
 	t.Setenv("BAD_PEM", "private-material")
+	t.Setenv("CLIENT_SECRET", "test-secret")
 	plugin := &OAuth2{}
 	for _, fields := range []map[string]any{
 		{"tls_ca": "env:BAD_PEM", "client_secret": "env:CLIENT_SECRET"},
@@ -63,7 +64,7 @@ func TestBadProviderTLSDoesNotFallBack(t *testing.T) {
 		if err := p.PrepareProvider(); err == nil || strings.Contains(err.Error(), "private-material") {
 			t.Fatalf("expected a safe error: %v", err)
 		}
-		if _, err := p.post(httptest.NewRequest("POST", "/", nil)); err == nil {
+		if err := plugin.AddAuth(t.Context(), &http.Request{Header: make(http.Header)}, p); err == nil {
 			t.Fatal("failed preparation used default trust")
 		}
 		p.CloseIdleConnections()
