@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -423,4 +425,94 @@ func TestEscapedSegmentPolicy(t *testing.T) {
 			t.Errorf("%s vs %s got allow %t deny %t", tc.target, tc.pattern, allowed, denied)
 		}
 	}
+}
+
+func BenchmarkBodyArrayMatch(b *testing.B) {
+	for _, tc := range []struct {
+		name        string
+		other, want string
+		rule        any
+	}{
+		{"strings", `"green"`, `"blue"`, "blue"},
+		{"objects", `{"data":{"role":"read"}}`, `{"data":{"role":"write"}}`, map[string]any{"data": map[string]any{"role": "write"}}},
+		{"ids", "9007199254740992", "9007199254740993", int64(9007199254740993)},
+		{"decimal", "1.0000000000000001", "1.000", 1},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			data, ok := decodePolicyBody([]byte(`{"items":[` + strings.Repeat(tc.other+",", 1023) + tc.want + `]}`))
+			if !ok {
+				b.Fatal("invalid fixture")
+			}
+			rule := map[string]any{"items": []any{tc.rule}}
+			b.ReportAllocs()
+			for b.Loop() {
+				if ok, reason := matchBodyMapReason(data, rule); !ok {
+					b.Fatal(reason)
+				}
+			}
+		})
+	}
+}
+
+func TestBodyMatchReportsOnlyFinalMismatch(t *testing.T) {
+	rule := map[string]any{"items": []any{
+		map[string]any{"payload": map[string]any{"role": "allowed"}},
+	}}
+	data := map[string]any{"items": []any{
+		map[string]any{"payload": map[string]any{"role": "other"}},
+		map[string]any{"payload": map[string]any{"extra": "ignored"}},
+	}}
+	if ok, reason := matchValueReason(data, rule, "request"); ok || reason != "body field request.items missing element" {
+		t.Fatalf("wrong array result %t %q", ok, reason)
+	}
+	data["items"] = append(data["items"].([]any), map[string]any{"payload": map[string]any{"role": "allowed", "extra": true}})
+	if ok, reason := matchValueReason(data, rule, "request"); !ok || reason != "" {
+		t.Fatalf("lost a later matching element %t %q", ok, reason)
+	}
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{`{"items":[9007199254740992,9.007199254740993e15]}`, true},
+		{`{"items":[9007199254740992,"9007199254740993"]}`, false},
+		{`{"items":[9007199254740993.0001]}`, false},
+	} {
+		body, ok := decodePolicyBody([]byte(tc.raw))
+		if !ok || matchBodyMap(body, map[string]any{"items": []any{int64(9007199254740993)}}) != tc.want {
+			t.Errorf("wrong ID result for %s", tc.raw)
+		}
+	}
+}
+
+func FuzzExactPolicyNumbers(f *testing.F) {
+	for _, pair := range [][2]string{
+		{"1.00000000000000001", "1"}, {"1.000", "1"},
+		{"-0.0", "0e+1024"}, {"-0", "0"}, {"0.00120", "12e-4"},
+		{"3.123e-3", "3123e-6"}, {"-15.00", "-1.5E+01"}, {"-1.2", "1.2"},
+		{"0.12e+1024", "12e+1022"}, {"1.2e-1024", "12e-1023"},
+		{"100", "1e2"}, {"9007199254740992", "9007199254740993"},
+		{"18446744073709551615", "18446744073709551615.0"},
+		{"9.007199254740993e15", "9007199254740993"},
+	} {
+		f.Add(pair[0], pair[1])
+	}
+	f.Fuzz(func(t *testing.T, a, b string) {
+		if len(a) > 256 || len(b) > 256 {
+			return
+		}
+		body, ok := decodePolicyBody([]byte(`{"a":` + a + `,"b":` + b + `}`))
+		if !ok {
+			return
+		}
+		x, xok := body["a"].(json.Number)
+		y, yok := body["b"].(json.Number)
+		if !xok || !yok {
+			return
+		}
+		left, lok := new(big.Rat).SetString(x.String())
+		right, rok := new(big.Rat).SetString(y.String())
+		if !lok || !rok || numericEqual(x, y) != (left.Cmp(right) == 0) {
+			t.Fatalf("decimal comparison disagrees with exact rationals for %s and %s", x, y)
+		}
+	})
 }
