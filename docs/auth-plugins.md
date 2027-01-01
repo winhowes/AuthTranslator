@@ -206,10 +206,9 @@ incoming_auth:
       header: X-Forwarded-Client-Cert # optional
 ```
 
-Reads Envoy's XFCC header and extracts a single caller `URI=` identity (SPIFFE).
-It fails closed when the header is missing, malformed, ambiguous, or not
-allowed by either `allowed_uris` or `allowed_uri_prefixes`.
-Supports both Envoy's legacy text XFCC and JSON XFCC header formats.
+Reads [Envoy's XFCC header](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_conn_man/headers#x-forwarded-client-cert) in either text or JSON. The proxy checks every URI subject alternative name across certificate entries and header lines. It skips only exact matches in `ignored_uris`. Exactly one URI must remain and match `allowed_uris` or `allowed_uri_prefixes`.
+
+Text entries can repeat `URI=` and JSON entries can supply an array of strings in `uri`. In JSON, a missing or empty URI array contributes no identity. A single object and a single string URI also work. Use one format across all header lines. Each line must be complete, with balanced quotes and well-formed Unicode.
 
 Use this only when your edge Envoy/Gateway is trusted to sanitize and set the
 XFCC header. Each entry in `allowed_uri_prefixes` must be a complete identity URI followed by a slash. For example, `spiffe://cluster.local/ns/team/` includes `spiffe://cluster.local/ns/team/sa/api` and excludes `spiffe://cluster.local/ns/team2/sa/api`. Use `allowed_uris` to match a single identity. Failed authentication logs include the configured header name and number of values. Certificate data and rejected identities are omitted.
