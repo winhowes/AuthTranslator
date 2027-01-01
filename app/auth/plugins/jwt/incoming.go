@@ -21,8 +21,8 @@ type inParams struct {
 	RequireExp *bool    `json:"require_exp"`
 	Leeway     string   `json:"leeway"`
 
-	parser *jose.Parser
-	keys   keyCache
+	verifier *authplugins.JWTVerifier
+	keys     keyCache
 }
 
 type JWTAuth struct{}
@@ -47,7 +47,7 @@ func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 	if methods[p.Algorithm] == nil {
 		return nil, errors.New("an explicit supported JWT algorithm is required")
 	}
-	options := []jose.ParserOption{jose.WithValidMethods([]string{p.Algorithm}), jose.WithStrictDecoding(), jose.WithIssuedAt()}
+	var options []jose.ParserOption
 	if p.Audience != "" {
 		options = append(options, jose.WithAudience(p.Audience))
 	}
@@ -64,28 +64,21 @@ func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 		}
 		options = append(options, jose.WithLeeway(d))
 	}
-	p.parser = jose.NewParser(options...)
+	p.verifier = authplugins.NewJWTVerifier(p.Algorithm, options...)
 	return p, nil
 }
 
 func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool {
 	authplugins.ClearVerifiedToken(r)
 	cfg, ok := p.(*inParams)
-	if !ok || cfg == nil || cfg.parser == nil {
+	if !ok || cfg == nil || cfg.verifier == nil {
 		return false
 	}
 	raw, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
 	if !ok {
 		return false
 	}
-	var claims authplugins.JWTClaims
-	token, err := cfg.parser.ParseWithClaims(raw, &claims, func(token *jose.Token) (any, error) {
-		if !authplugins.ValidNumericDates(claims.MapClaims) {
-			return nil, errors.New("invalid JWT date")
-		}
-		if _, critical := token.Header["crit"]; critical {
-			return nil, errors.New("unsupported critical JWT headers")
-		}
+	claims, err := cfg.verifier.Verify(raw, func(*jose.Token) (any, error) {
 		if len(cfg.Secrets) == 1 {
 			return cfg.verificationKey(ctx, cfg.Secrets[0])
 		}
@@ -97,7 +90,7 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 		}
 		return keys, nil
 	})
-	if err != nil || !token.Valid {
+	if err != nil {
 		return false
 	}
 	subject, err := claims.GetSubject()

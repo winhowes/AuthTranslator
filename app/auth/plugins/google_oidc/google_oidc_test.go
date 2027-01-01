@@ -1484,3 +1484,40 @@ func TestGoogleConcurrentKeyRefresh(t *testing.T) {
 		}
 	})
 }
+
+func TestGoogleProtectedHeaderBeforeKeyLookup(t *testing.T) {
+	before := HTTPClient
+	transport := &failTransport{}
+	HTTPClient = &http.Client{Transport: transport}
+	t.Cleanup(func() { HTTPClient = before })
+	keyCache.mu.Lock()
+	keys, expiry, next := keyCache.keys, keyCache.expiry, keyCache.nextMiss
+	keyCache.keys = nil
+	keyCache.expiry = time.Time{}
+	keyCache.nextMiss = time.Time{}
+	keyCache.mu.Unlock()
+	t.Cleanup(func() {
+		keyCache.mu.Lock()
+		keyCache.keys, keyCache.expiry, keyCache.nextMiss = keys, expiry, next
+		keyCache.mu.Unlock()
+	})
+
+	encode := func(value string) string { return base64.RawURLEncoding.EncodeToString([]byte(value)) }
+	claims := fmt.Sprintf(`{"aud":"a","iss":"https://accounts.google.com","sub":"user","exp":%d}`, time.Now().Add(time.Hour).Unix())
+	raw := func(header string) string {
+		return encode(header) + "." + encode(claims) + "." + encode("test signature")
+	}
+	for _, header := range []string{
+		`{"alg":"RS256","kid":"first","k\u0069d":"last"}`,
+		`{"alg":"RS256","kid":"claims","b64":false}`,
+		`{"alg":"RS256","kid":"\udfff"}`,
+	} {
+		if googleAccepts(t, raw(header), "a") || transport.called {
+			t.Error("looked up a key for an invalid protected header")
+		}
+	}
+	// Control case reaches our stub key source but still cannot authenticate.
+	if googleAccepts(t, raw(`{"alg":"RS256","kid":"known-format","vendor":"extra"}`), "a") || !transport.called {
+		t.Fatal("expected one attempt to load a verification key")
+	}
+}
