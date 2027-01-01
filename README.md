@@ -137,6 +137,7 @@ Official container images include a Docker HEALTHCHECK that polls the health end
 ```bash
 make precommit  # fmt + vet + lint
 make test       # run unit tests
+make race       # shuffle tests and check for data races, including example plugins
 make tidy       # update go.mod/go.sum
 make ci         # check full coverage in the normal build and the example plugins
 make docker     # build container

@@ -32,6 +32,8 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Run tests and require full statement coverage
         run: make coverage
+      - name: Run shuffled tests with the race detector
+        run: make race
       - name: Validate the local Compose example
         env:
           CALLER_TOKEN: local-caller
