@@ -78,4 +78,4 @@ Connect over HTTP/1.1 with `Host: events` or `X-AT-Int: events`. The example use
 - Clients may offer multiple alternatives for an [extension](https://www.rfc-editor.org/rfc/rfc6455#section-9.1). The server may select each offered extension once. The proxy preserves selection order. Endpoints negotiate extension parameters.
 - Malformed upgrades return 400. A missing upgrade on a WebSocket-only route or an unsupported WebSocket version returns 426. Invalid upstream handshakes return 502, including unsolicited extensions or `Content-Length` or `Transfer-Encoding` on a 101 response.
 
-After a successful 101, frames flow in both directions without inspection or reauthentication. Reconnect to apply changed policies. See a [signed WebSocket example](../examples/signed-websocket.yaml).
+If the upgrade fails, open a new connection to retry. After a successful 101, frames flow in both directions without inspection or reauthentication. Reconnect to apply changed policies. See a [signed WebSocket example](../examples/signed-websocket.yaml).

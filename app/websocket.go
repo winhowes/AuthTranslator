@@ -29,6 +29,30 @@ func newWebSocketProxy(proxy *httputil.ReverseProxy, tr *http.Transport) *httput
 	return &ws
 }
 
+// Identify WebSocket attempts before authentication. The full handshake
+// is validated only after the route and caller have been checked.
+func wantsWebSocket(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.ProtoMajor == 1 && r.ProtoMinor == 1 &&
+		strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+}
+
+// A non-101 reply ends this WebSocket attempt. Some clients wait for
+// EOF even after reading an HTTP error, delaying retries until timeout.
+func closeFailedHandshake(h http.Header, status int) {
+	if status == http.StatusUpgradeRequired && h.Get("Upgrade") != "" {
+		h.Set("Connection", "Upgrade, close")
+	} else {
+		h.Set("Connection", "close")
+	}
+
+	// For our short, local error messages let EOF finish the body and
+	// the TLS session together. net/http consumes this directive without
+	// emitting it. Preserve upstream body framing and trailers.
+	if h.Get(upstreamErrorHeader) == "false" {
+		h.Set("Transfer-Encoding", "identity")
+	}
+}
+
 // Remove connection-nominated fields before adding credentials. Otherwise
 // ReverseProxy would strip freshly injected headers at the caller's direction.
 func stripConnectionHeaders(h http.Header) bool {
@@ -72,9 +96,8 @@ func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
 		}
 		return false, 0
 	}
-	if r.Method != http.MethodGet || r.ProtoMajor != 1 || r.ProtoMinor != 1 ||
+	if !wantsWebSocket(r) || len(r.Header.Values("Upgrade")) != 1 ||
 		!httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") ||
-		len(r.Header.Values("Upgrade")) != 1 || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
 		len(r.Header.Values("Sec-Websocket-Key")) != 1 || len(r.Header.Values("Origin")) > 1 ||
 		strings.Contains(r.Header.Get("Origin"), ",") ||
 		r.ContentLength != 0 || len(r.TransferEncoding) != 0 {

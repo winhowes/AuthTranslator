@@ -886,6 +886,8 @@ func rejectTarget(w http.ResponseWriter, integration string) {
 // proxyHandler handles incoming requests and proxies them according to the integration.
 func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, webSocket: wantsWebSocket(r)}
+	w = rec
 	integrationName := "unknown"
 	preProxyRecorded := false
 	defer func() {
@@ -1093,7 +1095,6 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(metrics.WithUpstreamRoundtripStart(r.Context(), handoffStart))
 	metrics.RecordPreProxyDuration(integ.Name, handoffStart.Sub(start))
 	preProxyRecorded = true
-	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 	proxy := integ.proxy
 	if isWebSocket && integ.webSocketProxy != nil {
 		proxy = integ.webSocketProxy
