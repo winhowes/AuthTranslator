@@ -14,7 +14,7 @@ Use Go 1.26.12 or newer. The [toolchain directive](https://go.dev/doc/toolchain)
 
 ## Run a proxy
 
-For Linux archives with CLI tools, follow the [binary quickstart](../conf/README.md). For source or Docker, choose one command below. Both listen on loopback and leave the upstream credential empty so the sample can’t post to Slack.
+For Linux archives with CLI tools, follow the [binary quickstart](../conf/README.md). For source or Docker, choose one option below. Both listen on loopback and leave the upstream credential empty so the sample can’t post to Slack.
 
 ### From source
 
@@ -28,12 +28,13 @@ CALLER_TOKEN=local-caller SLACK_TOKEN='' go run ./app \
 
 ### Docker
 
-Run `make docker` to build this checkout. For Docker alone, substitute `ghcr.io/winhowes/authtranslator:latest` for the local tag to use the published release.
+Build this checkout with Go, Make and Docker. For a published image, follow the docs at its [release tag](https://github.com/winhowes/AuthTranslator/tags).
 
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 \
+make docker IMAGE=localhost/authtranslator:dev &&
+docker run --rm --pull=never -p 127.0.0.1:8080:8080 \
   -e CALLER_TOKEN=local-caller -e SLACK_TOKEN= \
-  -v "$PWD/examples:/conf:ro" authtranslator:latest \
+  -v "$PWD/examples:/conf:ro" localhost/authtranslator:dev \
   -config /conf/config.yaml \
   -allowlist /conf/allowlist.yaml \
   -denylist /conf/denylist.yaml

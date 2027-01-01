@@ -4,18 +4,20 @@ The [example Compose file](../examples/docker-compose.yml) runs AuthTranslator w
 
 ## Start and verify
 
-Use Docker with Compose v2 or later. By default Compose uses the published image. To try this checkout, run `make docker` and `export AUTHTRANSLATOR_IMAGE=authtranslator:latest` first.
-
-Run these commands from the repository root. The blocked request stays local.
+Run from the repository root with Go, Make, Docker and Compose v2 or later. Use a local `dev` tag because [Compose pulls `latest`](https://docs.docker.com/reference/compose-file/container-spec/#pull_policy) even when a local image exists.
 
 ```bash
 (
   export CALLER_TOKEN=local-caller SLACK_TOKEN=unused-upstream
+  export AUTHTRANSLATOR_IMAGE=localhost/authtranslator:dev
+  make docker IMAGE="$AUTHTRANSLATOR_IMAGE" &&
   docker compose -f examples/docker-compose.yml config --quiet &&
   docker compose -f examples/docker-compose.yml up -d &&
   docker compose -f examples/docker-compose.yml ps
 )
 ```
+
+For the published image, omit the image export and build step. Check that your [release](https://github.com/winhowes/AuthTranslator/tags) supports the options you need.
 
 Once the proxy is ready, expect `200` for health and `403` for the denied channel.
 
@@ -46,6 +48,6 @@ For an existing Redis 7 volume, take a backup before upgrading. Set `REDIS_IMAGE
 ## Configuration
 
 - Compose [requires both variables](https://docs.docker.com/reference/compose-file/interpolation/). Only the proxy needs the upstream credential. Use two different private values before connecting a real integration and keep secrets outside the mounted directory. Use [`config --quiet`](https://docs.docker.com/reference/cli/docker/compose/config/) to validate without printing resolved credentials.
-- Edit `examples/config.yaml`, `examples/allowlist.yaml` and `examples/denylist.yaml` to change local policy. The [directory mount](https://docs.docker.com/reference/compose-file/services/#volumes) lets `-watch` detect file replacements. Recreate the container to pick up environment changes.
+- Edit `examples/config.yaml`, `examples/allowlist.yaml` and `examples/denylist.yaml` to change local policy. The [directory mount](https://docs.docker.com/reference/compose-file/container-spec/#volumes) lets `-watch` detect file replacements. Recreate the container to pick up environment changes.
 - To use in-memory limits, remove the `redis` service, its volume, the `depends_on` entry and the `-redis-addr` argument. See [rate limiting](rate-limiting.md) for shared counters.
 - For production setup, see the [credential and policy checklist](getting-started.md#connect-a-real-integration).
