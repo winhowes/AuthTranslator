@@ -2470,3 +2470,54 @@ func TestNamedServiceTokenToSignedJWT(t *testing.T) {
 		t.Errorf("sent %d requests to the upstream", hits)
 	}
 }
+
+func TestOutboundSecretRotationBeforeSending(t *testing.T) {
+	t.Setenv("OUTBOUND_PRIMARY", "")
+	t.Setenv("OUTBOUND_REPLACEMENT", "replacement")
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	i := &Integration{
+		Name: "rotating-service", Destination: "https://example.test",
+		OutgoingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{
+			"secrets": []string{"env:OUTBOUND_PRIMARY", "env:OUTBOUND_REPLACEMENT"},
+		}}},
+	}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	want := "replacement"
+	hits := 0
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits++
+		if got := r.Header.Values("Authorization"); len(got) != 1 || got[0] != "Bearer "+want {
+			t.Fatal("wrong outgoing credential")
+		}
+		return &http.Response{Request: r, StatusCode: 401, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	post := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "http://rotating-service/create", strings.NewReader("once"))
+		w := httptest.NewRecorder()
+		proxyHandler(w, r)
+		return w
+	}
+	for _, active := range []string{"replacement", "primary"} {
+		want = active
+		if active == "primary" {
+			t.Setenv("OUTBOUND_PRIMARY", "primary")
+			t.Setenv("OUTBOUND_REPLACEMENT", "")
+			secrets.ClearCache()
+		}
+		for range 16 {
+			before := hits
+			if w := post(); w.Code != 401 || w.Header().Get(upstreamErrorHeader) != "true" || hits != before+1 {
+				t.Fatalf("expected a single upstream rejection, status %d, sent %d", w.Code, hits-before)
+			}
+		}
+	}
+	t.Setenv("OUTBOUND_PRIMARY", "")
+	secrets.ClearCache()
+	if w := post(); w.Code < 400 || w.Header().Get(upstreamErrorHeader) != "false" || hits != 32 {
+		t.Fatal("forwarded with no available credential")
+	}
+}

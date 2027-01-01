@@ -54,9 +54,9 @@ Reload the configuration after rotating a bundle. A missing source or a bundle w
 
 ## Multiple secrets
 
-Plugins such as `token` and `jwt` accept a list of `secrets`. Incoming plugins try the configured keys and can tolerate an unavailable entry. Outgoing static token and JWT plugins pick a secret at random on each request. [OAuth 2.0](oauth2.md) uses separate secret references for client authentication, refresh tokens and delegated grants.
+Use `secrets` for interchangeable credentials with the same permissions. Inbound `token` and `jwt` checks can accept the old and new keys together. Outbound `token`, `basic`, `jwt`, `hmac_signature` and `url_path` start at a random entry. If a secret can’t be loaded or is empty, the proxy tries the remaining entries once. It never retries a request with another credential after sending it.
 
-This allows for seamless rotation during credential changes and can help distribute load when upstream services rate-limit by token.
+A loaded credential must still pass the plugin's format and key checks. For [OAuth](oauth2.md) configure each client secret, refresh token or assertion separately.
 
 ## Request headers and trailers
 

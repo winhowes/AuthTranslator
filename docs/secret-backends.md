@@ -177,6 +177,6 @@ A working GCP implementation is in [`app/secrets/plugins/gcp`](../app/secrets/pl
 
 ## Best practices
 
-* **Rotate centrally** Because credentials load at start, rotation is instantaneous after a hot reload and zero code changes.
+* **Rotation** Reload or set `-secret-refresh` to pick up new values on use. For [overlapping credentials](config-yaml.md#multiple-secrets), configure equivalent permissions on each key.
 * **Avoid multi‑line PEMs in env** Use `file:` or a cloud vault instead; most shells mangle newlines.
 * **Handle literals carefully** If you rely on `dangerousLiteral:` placeholders, never commit real credentials and treat them as temporary scaffolding.

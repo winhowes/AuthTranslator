@@ -188,26 +188,34 @@ func (call *secretLoad) finish(ref string) {
 	close(call.done)
 }
 
-// LoadRandomSecret selects one of the provided secret references at random and
-// resolves it via LoadSecret. When multiple references are given a unique seed
-// is used for the random generator to ensure a different selection on each
-// invocation.
+// LoadRandomSecret starts at a random reference. During rotation one
+// backend may not yet have a value. Try the remaining alternatives once,
+// before signing or sending anything. Never retry an upstream request.
 func LoadRandomSecret(ctx context.Context, refs []string) (string, error) {
-	if len(refs) == 0 {
-		return "", fmt.Errorf("no secrets provided")
+	switch len(refs) {
+	case 0:
+		return "", errors.New("no secrets provided")
+	case 1:
+		return LoadSecret(ctx, refs[0])
 	}
-
-	var idx int
-	if len(refs) == 1 {
-		idx = 0
-	} else {
-		nBig, err := rand.Int(rand.Reader, big.NewInt(int64(len(refs))))
-		if err != nil {
-			return "", fmt.Errorf("rand: %w", err)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	start, err := rand.Int(rand.Reader, big.NewInt(int64(len(refs))))
+	if err != nil {
+		return "", fmt.Errorf("rand: %w", err)
+	}
+	index := int(start.Int64())
+	for range refs {
+		var value string
+		value, err = LoadSecret(ctx, refs[index])
+		if err == nil {
+			return value, nil
 		}
-		idx = int(nBig.Int64())
+		if canceled := ctx.Err(); canceled != nil {
+			return "", canceled
+		}
+		index = (index + 1) % len(refs)
 	}
-
-	ref := refs[idx]
-	return LoadSecret(ctx, ref)
+	return "", err
 }
