@@ -20,6 +20,10 @@ type outParams struct {
 
 type JWTAuthOut struct{}
 
+func (p *outParams) OutgoingFields() authplugins.OutgoingFields {
+	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+}
+
 func (j *JWTAuthOut) Name() string             { return "jwt" }
 func (j *JWTAuthOut) RequiredParams() []string { return []string{"secrets"} }
 func (j *JWTAuthOut) OptionalParams() []string {

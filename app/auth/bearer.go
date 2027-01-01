@@ -12,6 +12,19 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
+// ValidOutgoingHeader excludes fields managed by the proxy, the HTTP
+// transport and the WebSocket opening handshake.
+func ValidOutgoingHeader(name string) bool {
+	h := http.CanonicalHeaderKey(name)
+	switch h {
+	case "Host", "Origin", "Connection", "Expect", "Upgrade", "Keep-Alive", "Transfer-Encoding", "Te", "Trailer",
+		"Content-Length", "Content-Type", "Content-Encoding", "Forwarded", "X-Real-Ip", "X-Tls-Client-Cn":
+		return false
+	}
+	return httpguts.ValidHeaderFieldName(h) && !strings.HasPrefix(h, "X-At-") && !strings.HasPrefix(h, "Proxy-") &&
+		!strings.HasPrefix(h, "X-Forwarded-") && !strings.HasPrefix(h, "Sec-Websocket-")
+}
+
 // BearerHeader validates the configured credential header. An explicitly
 // empty prefix is useful for services that expect only the token.
 func BearerHeader(header, prefix *string, params map[string]any) error {

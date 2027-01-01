@@ -38,6 +38,9 @@ func TestGCPTokenAddAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if fields := cfg.(*gcpTokenParams).OutgoingFields(); len(fields.Headers) != 1 || fields.Headers[0] != "Authorization" {
+		t.Fatalf("wrong declared output: %+v", fields)
+	}
 	r := &http.Request{Header: http.Header{}}
 	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
 		t.Fatal(err)

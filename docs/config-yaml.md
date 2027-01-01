@@ -39,6 +39,10 @@ Plugins such as `token` and `jwt` accept a list of `secrets`. Incoming plugins t
 
 This allows for seamless rotation during credential changes and can help distribute load when upstream services rate-limit by token.
 
+## Request headers and trailers
+
+Request trailers are omitted from the upstream request because they arrive after header authentication and policy checks. Response trailers, including gRPC status, are preserved. A `Connection` field naming a routing, origin, WebSocket negotiation or body framing header is rejected with 400.
+
 ## WebSockets
 
 Use `ws://` or `wss://` for an integration that accepts only WebSocket handshakes. HTTP and HTTPS destinations also accept upgrades alongside ordinary requests. Use `wss://` for encrypted upstream traffic and configure TLS on the listener or ingress separately. Destinations require a hostname and cannot include user info or fragments.

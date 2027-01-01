@@ -13,6 +13,10 @@ import (
 
 type HMACSignature struct{}
 
+func (p *signatureParams) OutgoingFields() authplugins.OutgoingFields {
+	return authplugins.OutgoingFields{Headers: []string{p.Header}, SignsBody: true}
+}
+
 func (h *HMACSignature) Name() string             { return "hmac_signature" }
 func (h *HMACSignature) RequiredParams() []string { return []string{"secrets"} }
 func (h *HMACSignature) OptionalParams() []string { return []string{"header", "prefix", "algo"} }

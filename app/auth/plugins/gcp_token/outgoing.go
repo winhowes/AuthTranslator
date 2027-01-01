@@ -27,6 +27,10 @@ var MetadataHost = credentials.GoogleMetadataHost
 // HTTPClient performs metadata HTTP requests. It can be swapped in tests.
 var HTTPClient = &http.Client{Timeout: 5 * time.Second}
 
+func (p *gcpTokenParams) OutgoingFields() authplugins.OutgoingFields {
+	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+}
+
 func (g *GCPToken) Name() string { return "gcp_token" }
 
 func (g *GCPToken) RequiredParams() []string { return nil }

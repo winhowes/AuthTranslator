@@ -24,6 +24,9 @@ func TestHMACOutgoingAddAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if fields := cfg.(*signatureParams).OutgoingFields(); len(fields.Headers) != 1 || fields.Headers[0] != "X-Signature" || !fields.SignsBody {
+		t.Fatalf("wrong declared output: %+v", fields)
+	}
 	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
 		t.Fatal(err)
 	}

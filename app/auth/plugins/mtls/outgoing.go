@@ -56,15 +56,15 @@ func (m *MTLSAuthOut) ParseParams(mp map[string]interface{}) (interface{}, error
 	}
 	certPEM, err := secrets.LoadFresh(context.Background(), p.Cert)
 	if err != nil {
-		return nil, fmt.Errorf("load cert: %w", err)
+		return nil, fmt.Errorf("cannot load client certificate")
 	}
 	keyPEM, err := secrets.LoadFresh(context.Background(), p.Key)
 	if err != nil {
-		return nil, fmt.Errorf("load key: %w", err)
+		return nil, fmt.Errorf("cannot load client key")
 	}
 	tlsCert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
 	if err != nil {
-		return nil, fmt.Errorf("tls pair: %w", err)
+		return nil, fmt.Errorf("invalid client certificate or key")
 	}
 	t := defaultLikeTransport()
 	if t.TLSClientConfig == nil {
@@ -98,7 +98,13 @@ func (m *MTLSAuthOut) AddAuth(ctx context.Context, r *http.Request, p interface{
 			return err
 		}
 	}
-	r.Header.Set("X-TLS-Client-CN", cert.Subject.CommonName)
+	r.Header.Del("X-TLS-Client-CN")
+	if cn := cert.Subject.CommonName; cn != "" {
+		if !authplugins.ValidCallerID(cn) {
+			return fmt.Errorf("invalid client certificate identity")
+		}
+		r.Header.Set("X-TLS-Client-CN", cn)
+	}
 	return nil
 }
 

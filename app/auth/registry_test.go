@@ -158,3 +158,20 @@ func TestCredentialPathSegment(t *testing.T) {
 		t.Error("invalidated escapable token")
 	}
 }
+
+func TestValidOutgoingHeader(t *testing.T) {
+	for _, name := range []string{"Authorization", "X-API-Key", "X-Custom-Identity", "X-Signature"} {
+		if !ValidOutgoingHeader(name) {
+			t.Errorf("rejected %q", name)
+		}
+	}
+	for _, name := range []string{
+		"", "Bad Header", "origin", "HOST", "keep-alive", "Connection", "Upgrade", "TE", "Transfer-Encoding", "Trailer", "Expect",
+		"content-type", "content-length", "content-encoding", "X-AT-Int", "x-at-destination", "X-Real-IP", "Forwarded",
+		"x-forwarded-host", "x-tls-client-cn", "SEC-WEBSOCKET-PROTOCOL", "Proxy-Authorization",
+	} {
+		if ValidOutgoingHeader(name) {
+			t.Errorf("accepted %q", name)
+		}
+	}
+}

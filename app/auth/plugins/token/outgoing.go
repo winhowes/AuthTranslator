@@ -20,6 +20,10 @@ type outParams struct {
 
 type TokenAuthOut struct{}
 
+func (p *outParams) OutgoingFields() authplugins.OutgoingFields {
+	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+}
+
 func (t *TokenAuthOut) Name() string { return "token" }
 func (t *TokenAuthOut) RequiredParams() []string {
 	return []string{"secrets", "header"}

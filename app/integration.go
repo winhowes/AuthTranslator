@@ -297,6 +297,8 @@ func prepareIntegration(i *Integration) error {
 		i.IncomingAuth[idx].parsed = cfg
 	}
 
+	written := make(map[string]bool)
+	bodySigned := false
 	for idx, a := range i.OutgoingAuth {
 		if a.Type == "mtls" && (transportScheme(u.Scheme) != "https" || i.TLSInsecureSkipVerify) {
 			return errors.New("outgoing mtls requires HTTPS or WSS with server verification")
@@ -316,6 +318,23 @@ func prepareIntegration(i *Integration) error {
 			if err := secrets.ValidateSecret(ref); err != nil {
 				return fmt.Errorf("invalid params for auth %s: %w", a.Type, err)
 			}
+		}
+		if writer, ok := cfg.(authplugins.FieldWriter); ok {
+			fields := writer.OutgoingFields()
+			for _, name := range fields.Headers {
+				header := http.CanonicalHeaderKey(name)
+				if !authplugins.ValidOutgoingHeader(header) {
+					return fmt.Errorf("invalid or reserved outgoing header for %s", a.Type)
+				}
+				if written[header] {
+					return fmt.Errorf("multiple outgoing plugins write %s", header)
+				}
+				written[header] = true
+			}
+			if bodySigned && fields.ChangesBody {
+				return errors.New("body replacements must run before outgoing body signatures")
+			}
+			bodySigned = bodySigned || fields.SignsBody
 		}
 		i.OutgoingAuth[idx].parsed = cfg
 
@@ -484,6 +503,9 @@ func rewriteProxyRequest(pr *httputil.ProxyRequest) {
 	// Trust only the direct peer. Do not delegate client-supplied forwarding
 	// assertions (including custom X-Forwarded-* fields) to the upstream.
 	stripForwardingHeaders(pr.Out.Header)
+	// Trailer fields arrive after header authentication and policy checks.
+	// Keep them off the outgoing request, including after buffered reads.
+	pr.Out.Trailer = nil
 	if ip, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
 		pr.Out.Header.Set("X-Forwarded-For", ip)
 	}

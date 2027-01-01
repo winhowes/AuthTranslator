@@ -1280,7 +1280,11 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stripConnectionHeaders(r.Header)
+	if !stripConnectionHeaders(r.Header) {
+		rejectTarget(w, integ.Name)
+		return
+	}
+	r.Header.Del("X-TLS-Client-CN")
 	// Inbound authentication may explicitly consume a trusted gateway header.
 	// Policies must not treat arbitrary client forwarding claims as verified.
 	stripForwardingHeaders(r.Header)
@@ -1359,7 +1363,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		p := authplugins.GetOutgoing(cfg.Type)
 		if p != nil {
 			if err := p.AddAuth(r.Context(), r, cfg.parsed); err != nil {
-				logger.Warn("outgoing auth failed", "integration", integ.Name, "plugin", cfg.Type, "error", err)
+				// Provider and plugin errors can contain private reference data.
+				logger.Warn("outgoing auth failed", "integration", integ.Name, "plugin", cfg.Type)
 				metrics.IncAuthFailure(integ.Name)
 				metrics.IncInternalResponse(integ.Name, http.StatusUnauthorized, internalReasonOutgoingAuthFailure)
 				w.Header().Set("X-AT-Upstream-Error", "false")

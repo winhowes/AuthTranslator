@@ -34,6 +34,9 @@ func TestFindReplaceAddAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if fields := cfg.(*outParams).OutgoingFields(); len(fields.Headers) != 1 || fields.Headers[0] != "X-Value" || !fields.ChangesBody {
+		t.Fatalf("wrong declared output: %+v", fields)
+	}
 	if err := p.AddAuth(context.Background(), r, cfg); err != nil {
 		t.Fatal(err)
 	}

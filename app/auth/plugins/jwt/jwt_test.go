@@ -86,6 +86,9 @@ func TestJWTOutgoingAddAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if fields := params.(*outParams).OutgoingFields(); len(fields.Headers) != 1 || fields.Headers[0] != "Authorization" {
+		t.Fatalf("wrong declared output: %+v", fields)
+	}
 	before := time.Now().Unix()
 	var previous string
 	for range 2 {

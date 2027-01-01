@@ -32,12 +32,8 @@ func (f *FindReplace) Name() string             { return "find_replace" }
 func (f *FindReplace) RequiredParams() []string { return []string{"find_secret", "replace_secret"} }
 func (f *FindReplace) OptionalParams() []string { return []string{"headers", "query", "path", "body"} }
 
-func validHeader(h string) bool {
-	switch h {
-	case "Host", "Origin", "Connection", "Upgrade", "Keep-Alive", "Transfer-Encoding", "Te", "Trailer", "Content-Length", "Content-Type", "Content-Encoding", "Forwarded", "X-Real-Ip":
-		return false
-	}
-	return httpguts.ValidHeaderFieldName(h) && !strings.HasPrefix(h, "X-At-") && !strings.HasPrefix(h, "Proxy-") && !strings.HasPrefix(h, "X-Forwarded-") && !strings.HasPrefix(h, "Sec-Websocket-")
+func (p *outParams) OutgoingFields() authplugins.OutgoingFields {
+	return authplugins.OutgoingFields{Headers: p.Headers, ChangesBody: p.Body}
 }
 
 func (f *FindReplace) ParseParams(m map[string]interface{}) (interface{}, error) {
@@ -54,7 +50,7 @@ func (f *FindReplace) ParseParams(m map[string]interface{}) (interface{}, error)
 	seen := make(map[string]bool)
 	for i, h := range p.Headers {
 		h = http.CanonicalHeaderKey(h)
-		if !validHeader(h) || seen[h] {
+		if !authplugins.ValidOutgoingHeader(h) || seen[h] {
 			return nil, errors.New("invalid, repeated or reserved replacement header")
 		}
 		p.Headers[i] = h
