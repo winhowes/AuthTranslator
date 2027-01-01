@@ -18,9 +18,9 @@ func TestJiraCapabilities(t *testing.T) {
 		wantPath string
 		method   string
 	}{
-		{"create_task", "/rest/api/**/issue", "POST"},
-		{"update_status", "/rest/api/**/issue/*", "PUT"},
-		{"add_comment", "/rest/api/**/issue/*/comment", "POST"},
+		{"create_task", "/rest/api/*/issue", "POST"},
+		{"update_status", "/rest/api/*/issue/*/transitions", "POST"},
+		{"add_comment", "/rest/api/*/issue/*/comment", "POST"},
 	}
 
 	for _, tt := range tests {

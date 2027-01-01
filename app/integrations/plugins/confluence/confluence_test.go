@@ -20,7 +20,7 @@ func TestConfluenceCapabilities(t *testing.T) {
 	}{
 		{"create_page", "/wiki/api/v2/pages", "POST"},
 		{"update_page", "/wiki/api/v2/pages/*", "PUT"},
-		{"add_comment", "/wiki/api/v2/pages/*/comment", "POST"},
+		{"add_comment", "/wiki/api/v2/footer-comments", "POST"},
 	}
 
 	for _, tt := range tests {

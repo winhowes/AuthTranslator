@@ -66,6 +66,12 @@ Run `go run ./cmd/allowlist list` to list capabilities from your build. For quic
 For SendGrid `send_email`, `from` maps to `from.email` and `replyTo`, when provided, maps to `reply_to.email`. Omit `replyTo` or pass `null` to leave `reply_to` unconstrained.
 Capabilities not listed above may be added by custom plugins. Use the CLI to discover them in your build.
 
+## Atlassian capabilities
+
+Jira rules match one version component, for example `/rest/api/3/issue`. The `update_status` capability now permits [transition requests](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-issueidorkey-transitions-post) at `POST /rest/api/3/issue/{key}/transitions`. Use a separate rule for general issue edits. Confluence `add_comment` now uses [footer comments](https://developer.atlassian.com/cloud/confluence/rest/v2/api-group-comment/#api-footer-comments-post) at `POST /wiki/api/v2/footer-comments`.
+
+These grants allow the whole operation. Jira can accept additional fields in a transition and Confluence determines the comment target from the body. For narrower access, replace the capability with an explicit [allowlist rule](allowlist-yaml.md) and restrict the upstream account's permissions. Follow the [tenant selection guide](integration-plugins.md#selecting-an-organization) when configuring the destination.
+
 ## GraphQL capabilities
 
 [Monday](https://developer.monday.com/api-reference/docs/getting-started) uses `POST /v2` and [Linear](https://linear.app/developers/graphql) uses `POST /graphql`. Add `params.query` to each capability before upgrading. An [operation name](https://http-spec.graphql.org/draft/#sec-Request-Parameters) selects an operation within a document. A caller can reuse the same name in a different document, so the proxy checks both fields.

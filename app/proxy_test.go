@@ -2194,6 +2194,16 @@ func TestPresetCapabilityRoutes(t *testing.T) {
 		body                           string
 	}{
 		{
+			name: "jira", capability: "update_status", method: "POST", path: "/rest/api/3/issue/KEY-1/transitions",
+			target: "https://api.atlassian.com/ex/jira/tenant-123/rest/api/3/issue/KEY-1/transitions", header: "Authorization", credential: "Bearer fixture",
+			args: []string{"-cloud-id", "tenant-123"},
+		},
+		{
+			name: "confluence", capability: "add_comment", method: "POST", path: "/wiki/api/v2/footer-comments",
+			target: "https://api.atlassian.com/ex/confluence/tenant-123/wiki/api/v2/footer-comments", header: "Authorization", credential: "Bearer fixture",
+			args: []string{"-cloud-id", "tenant-123"},
+		},
+		{
 			name: "gitlab", capability: "create_issue", method: "POST", path: "/api/v4/projects/32/issues",
 			target: "https://gitlab.com/api/v4/projects/32/issues", header: "Private-Token", credential: "fixture",
 			params: map[string]any{"project": "32"},
@@ -2260,6 +2270,15 @@ func TestPresetCapabilityRoutes(t *testing.T) {
 				}
 			}
 			send(tc.path, "application/json; charset=utf-8", tc.body, 200)
+			if tc.name == "jira" {
+				r := httptest.NewRequest(http.MethodPut, "http://jira/rest/api/3/issue/KEY-1", nil)
+				w := httptest.NewRecorder()
+				proxyHandler(w, r)
+				if w.Code != http.StatusForbidden {
+					t.Errorf("general issue edit returned %d", w.Code)
+				}
+				send("/rest/api/nested/3/issue/KEY-1/transitions", "application/json", "", 403)
+			}
 			if tc.body != "" {
 				send(tc.path, "application/json", strings.Replace(tc.body, "approved", "different", 1), 403)
 				send(tc.path+"?q=extra", "application/json", tc.body, 403)

@@ -654,6 +654,9 @@ func TestCLIRejectsAmbiguousEdits(t *testing.T) {
 		args  []string
 		input string
 	}{
+		{[]string{"update", "okta", "-name", "foo", "-domain", "http://tenant.example.org", "-token", "env:KEY"}, good},
+		{[]string{"update", "ghe", "-name", "foo", "-domain", "https://PRIVATE@tenant.example.org/", "-token", "env:KEY", "-webhook-secret", "env:HOOK"}, good},
+		{[]string{"update", "jira", "-name", "foo", "-cloud-id", "PRIVATE/bad", "-token", "env:KEY"}, good},
 		{[]string{"delete", "foo", "-file", "other.yaml"}, good},
 		{[]string{"list", "-file", "other.yaml"}, good},
 		{[]string{"delete", "missing"}, good},

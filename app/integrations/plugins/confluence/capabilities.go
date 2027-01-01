@@ -19,7 +19,7 @@ func init() {
 
 	integrationplugins.RegisterCapability("confluence", "add_comment", integrationplugins.CapabilitySpec{
 		Generate: func(p map[string]interface{}) ([]integrationplugins.CallRule, error) {
-			rule := integrationplugins.CallRule{Path: "/wiki/api/v2/pages/*/comment", Methods: map[string]integrationplugins.RequestConstraint{"POST": {}}}
+			rule := integrationplugins.CallRule{Path: "/wiki/api/v2/footer-comments", Methods: map[string]integrationplugins.RequestConstraint{"POST": {}}}
 			return []integrationplugins.CallRule{rule}, nil
 		},
 	})

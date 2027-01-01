@@ -15,12 +15,12 @@ Think of it as a *cookie‑cutter* that stamps out a ready‑to‑run block in y
 | Name | Upstream base URL | Default outgoing auth |
 | ---- | ----------------- | -------------------- |
 | `asana` | `https://app.asana.com/api/1.0` | `token` |
-| `confluence` | `https://api.atlassian.com` (configurable) | `token` |
+| `confluence` | `https://api.atlassian.com/ex/confluence/<cloud-id>` or a custom site | `token` |
 | `datadog` | `https://api.datadoghq.com` | `token` |
 | `ghe` | `https://<domain>/api/v3` | `token` |
 | `github` | `https://api.github.com` | `token` |
 | `gitlab` | `https://gitlab.com` | `token` |
-| `jira` | `https://api.atlassian.com` (configurable) | `token` |
+| `jira` | `https://api.atlassian.com/ex/jira/<cloud-id>` or a custom site | `token` |
 | `linear` | `https://api.linear.app` | `token` |
 | `monday` | `https://api.monday.com` | `token` |
 | `okta` | `https://<domain>` | `token` |
@@ -39,6 +39,19 @@ Think of it as a *cookie‑cutter* that stamps out a ready‑to‑run block in y
 
 See [**Built-in Capabilities**](capabilities.md) for the convenience permissions
 each integration exposes.
+
+### Selecting an organization
+
+The `ghe`, `okta`, `servicenow`, `workday`, `zendesk`, `jira` and `confluence` presets accept a fixed hostname or HTTPS origin for `-domain`. A port and trailing slash are optional. HTTP, embedded credentials, wildcards, additional paths, queries and fragments cause the CLI to stop before writing. This keeps [bearer tokens on TLS](https://www.rfc-editor.org/rfc/rfc6750.html#section-5.3). For a custom reverse-proxy base path, edit the destination in YAML. Check existing configuration files separately. The CLI does not rewrite them on startup.
+
+For [Jira Cloud](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/) and [Confluence Cloud](https://developer.atlassian.com/cloud/confluence/oauth-2-3lo-apps/), supply the ID of the approved site from the OAuth accessible resources response. Use `-domain` only for a custom site. Older presets pointing at `api.atlassian.com` need the product and site prefix in the table above. Pass only the API path to the proxy.
+
+```sh
+go run ./cmd/integrations -file config.yaml jira -cloud-id "$SITE_ID" -token env:JIRA_ACCESS_TOKEN
+go run ./cmd/integrations -file config.yaml confluence -cloud-id "$SITE_ID" -token env:CONFLUENCE_ACCESS_TOKEN
+```
+
+These presets attach an existing access token. To obtain and refresh credentials in the proxy, configure [OAuth](oauth2.md) as the outgoing plugin. Set inbound authentication and an allowlist before exposing the proxy to clients.
 
 ### Updating existing presets
 
