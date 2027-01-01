@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -873,9 +874,12 @@ func TestOAuth2SignedAssertions(t *testing.T) {
 	t.Setenv("CLIENT_KEY", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})))
 	check := func(raw, alg, iss, sub, aud string, verificationKey any) {
 		t.Helper()
-		tok, err := jose.Parse(raw, func(*jose.Token) (any, error) { return verificationKey, nil }, jose.WithValidMethods([]string{alg}), jose.WithIssuer(iss), jose.WithSubject(sub), jose.WithAudience(aud), jose.WithExpirationRequired())
+		tok, err := jose.Parse(raw, func(*jose.Token) (any, error) { return verificationKey, nil }, jose.WithValidMethods([]string{alg}), jose.WithJSONNumber(), jose.WithIssuer(iss), jose.WithSubject(sub), jose.WithAudience(aud), jose.WithExpirationRequired())
 		if err != nil || !tok.Valid || tok.Claims.(jose.MapClaims)["jti"] == nil {
 			t.Fatalf("invalid %s assertion: %v", alg, err)
+		}
+		if iss == "svc" && tok.Claims.(jose.MapClaims)["account"] != json.Number("9007199254740993") {
+			t.Error("wrong account in signed grant")
 		}
 	}
 	var calls int
@@ -903,7 +907,7 @@ func TestOAuth2SignedAssertions(t *testing.T) {
 	plugin := OAuth2{}
 	m := map[string]any{
 		"token_url": endpoint, "grant_type": "jwt_bearer", "scopes": []string{"read", "write"},
-		"assertion": map[string]any{"secrets": []string{"env:GRANT_KEY"}, "issuer": "svc", "subject": "worker", "ttl": "60s"},
+		"assertion": map[string]any{"secrets": []string{"env:GRANT_KEY"}, "issuer": "svc", "subject": "worker", "ttl": "60s", "claims": map[string]any{"account": int64(9007199254740993)}},
 		"client_id": "client", "client_auth": "private_key_jwt",
 		"client_assertion": map[string]any{"algorithm": "EdDSA", "secrets": []string{"env:CLIENT_KEY"}, "key_id": "key-1"},
 	}

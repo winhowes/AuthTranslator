@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -73,7 +74,19 @@ func NewSigner(refs []string, opts SigningOptions) (*Signer, error) {
 		if strings.TrimSpace(k) == "" {
 			return nil, errors.New("empty claim name")
 		}
-		claims[k] = v
+		// Snapshot nested objects and arrays once. This also avoids sorting
+		// and marshaling their contents on each request. Keep common scalar
+		// values on the standard encoder's fast path.
+		switch v.(type) {
+		case nil, string, bool:
+			claims[k] = v
+		default:
+			value, err := json.Marshal(v)
+			if err != nil {
+				return nil, errors.New("invalid JSON claim value")
+			}
+			claims[k] = json.RawMessage(value)
+		}
 	}
 	if opts.Issuer != "" {
 		claims["iss"] = opts.Issuer
@@ -89,9 +102,9 @@ func NewSigner(refs []string, opts SigningOptions) (*Signer, error) {
 	if len(opts.Audience) == 1 {
 		claims["aud"] = opts.Audience[0]
 	} else if len(opts.Audience) > 1 {
-		claims["aud"] = opts.Audience
+		claims["aud"] = slices.Clone(opts.Audience)
 	}
-	return &Signer{method: jose.GetSigningMethod(opts.Algorithm), refs: refs, keyID: opts.KeyID, ttl: ttl, claims: claims}, nil
+	return &Signer{method: jose.GetSigningMethod(opts.Algorithm), refs: slices.Clone(refs), keyID: opts.KeyID, ttl: ttl, claims: claims}, nil
 }
 
 // Sign creates a unique compact JWS. subject, when nonempty, is supplied by
@@ -162,9 +175,12 @@ func (c *keyCache) get(alg, material string, private bool, limit int) (any, erro
 }
 
 func isCompactJWT(value string) bool {
-	value = strings.TrimPrefix(strings.TrimSpace(value), "Bearer ")
 	if strings.Count(value, ".") != 2 {
 		return false
+	}
+	value = strings.TrimSpace(value)
+	if scheme, raw, ok := strings.Cut(value, " "); ok && strings.EqualFold(scheme, "Bearer") {
+		value = strings.TrimLeft(raw, " ")
 	}
 	encoded, _, _ := strings.Cut(value, ".")
 	header, err := base64.RawURLEncoding.DecodeString(encoded)

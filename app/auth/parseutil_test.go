@@ -1,6 +1,9 @@
 package authplugins
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 // sample struct for parsing
 type sampleParams struct {
@@ -37,5 +40,18 @@ func TestParseParamsMarshalError(t *testing.T) {
 	m := map[string]interface{}{"bad": make(chan int)}
 	if _, err := ParseParams[sampleParams](m); err == nil {
 		t.Fatal("expected marshal error")
+	}
+}
+
+func TestParseParamsNumbers(t *testing.T) {
+	cfg, err := ParseParams[struct {
+		ID     int64 `json:"id"`
+		Values []any `json:"values"`
+	}](map[string]any{"id": int64(9007199254740993), "values": []any{uint64(18446744073709551615), json.Number("1.0000000000000001")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ID != 9007199254740993 || cfg.Values[0] != json.Number("18446744073709551615") || cfg.Values[1] != json.Number("1.0000000000000001") {
+		t.Fatalf("rounded config values: %#v", cfg)
 	}
 }

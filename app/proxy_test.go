@@ -5,12 +5,14 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1845,5 +1847,49 @@ func TestProxyRejectsMissingAuthPlugins(t *testing.T) {
 				t.Errorf("status=%d upstream calls=%d", rr.Code, hits.Load())
 			}
 		})
+	}
+}
+
+func TestJWTConfiguredIntegerClaims(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	t.Setenv("JWT_ACCOUNT_KEY", key)
+	file := writeTempFile(t, `integrations:
+  - name: accounting
+    destination: https://accounts.example
+    outgoing_auth:
+      - type: jwt
+        params:
+          secrets: [env:JWT_ACCOUNT_KEY]
+          claims:
+            account: 9007199254740993
+            grants: [{org: 18446744073709551615}]
+`)
+	defer os.Remove(file)
+	cfg, err := loadConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := &cfg.Integrations[0]
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		token, err := jose.Parse(raw, func(*jose.Token) (any, error) { return []byte(key), nil }, jose.WithValidMethods([]string{"HS256"}), jose.WithJSONNumber(), jose.WithExpirationRequired())
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims := token.Claims.(jose.MapClaims)
+		org := claims["grants"].([]any)[0].(map[string]any)["org"]
+		if claims["account"] != json.Number("9007199254740993") || org != json.Number("18446744073709551615") {
+			t.Errorf("incorrect signed identifiers, account=%v org=%v", claims["account"], org)
+		}
+		return &http.Response{Request: r, StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	rr := httptest.NewRecorder()
+	proxyHandler(rr, httptest.NewRequest("GET", "http://accounting/", nil))
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("unexpected status %d", rr.Code)
 	}
 }
