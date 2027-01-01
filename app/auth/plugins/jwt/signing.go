@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -46,12 +45,13 @@ func IsHMAC(alg string) bool {
 
 // Signer caches parsed keys, never encoded tokens. It is safe for concurrent use.
 type Signer struct {
-	method jose.SigningMethod
-	refs   []string
-	keys   keyCache
-	keyID  string
-	ttl    time.Duration
-	claims jose.MapClaims
+	method  jose.SigningMethod
+	refs    []string
+	keys    keyCache
+	prefix  string
+	subject string
+	ttl     time.Duration
+	tail    string
 }
 
 // NewSigner validates all static parameters without resolving private keys.
@@ -73,7 +73,7 @@ func NewSigner(refs []string, opts SigningOptions) (*Signer, error) {
 	if err != nil || ttl < time.Second || ttl%time.Second != 0 {
 		return nil, errors.New("ttl must be a positive whole number of seconds")
 	}
-	claims := make(jose.MapClaims, len(opts.Claims)+3)
+	claims := make(map[string]any, len(opts.Claims)+2)
 	for k, v := range opts.Claims {
 		switch k {
 		case "iat", "exp", "jti", "nbf", "iss", "sub", "aud":
@@ -82,25 +82,10 @@ func NewSigner(refs []string, opts SigningOptions) (*Signer, error) {
 		if strings.TrimSpace(k) == "" {
 			return nil, errors.New("empty claim name")
 		}
-		// Snapshot nested objects and arrays once. This also avoids sorting
-		// and marshaling their contents on each request. Keep common scalar
-		// values on the standard encoder's fast path.
-		switch v.(type) {
-		case nil, string, bool:
-			claims[k] = v
-		default:
-			value, err := json.Marshal(v)
-			if err != nil {
-				return nil, errors.New("invalid JSON claim value")
-			}
-			claims[k] = json.RawMessage(value)
-		}
+		claims[k] = v
 	}
 	if opts.Issuer != "" {
 		claims["iss"] = opts.Issuer
-	}
-	if opts.Subject != "" {
-		claims["sub"] = opts.Subject
 	}
 	for _, aud := range opts.Audience {
 		if aud == "" {
@@ -110,9 +95,33 @@ func NewSigner(refs []string, opts SigningOptions) (*Signer, error) {
 	if len(opts.Audience) == 1 {
 		claims["aud"] = opts.Audience[0]
 	} else if len(opts.Audience) > 1 {
-		claims["aud"] = slices.Clone(opts.Audience)
+		claims["aud"] = opts.Audience
 	}
-	return &Signer{method: method, refs: slices.Clone(refs), keyID: opts.KeyID, ttl: ttl, claims: claims}, nil
+	// Snapshot all nested values. The static fields come before the
+	// per-request fields, so we can encode them once.
+	static := []byte{'{'}
+	if len(claims) != 0 {
+		data, err := json.Marshal(claims)
+		if err != nil {
+			return nil, errors.New("invalid JSON claim value")
+		}
+		data[len(data)-1] = ','
+		static = data
+	}
+	token := jose.New(method)
+	if opts.KeyID != "" {
+		token.Header["kid"] = opts.KeyID
+	}
+	// The header contains only strings.
+	header, _ := json.Marshal(token.Header)
+	// Base64 encodes three input bytes at a time. Keep up to two
+	// unencoded bytes to join with the dynamic part of the same object.
+	n := len(static) - len(static)%3
+	return &Signer{
+		method: method, refs: slices.Clone(refs), ttl: ttl, subject: opts.Subject,
+		prefix: token.EncodeSegment(header) + "." + token.EncodeSegment(static[:n]),
+		tail:   string(static[n:]),
+	}, nil
 }
 
 // Sign creates a unique compact JWS. subject, when nonempty, is supplied by
@@ -132,19 +141,34 @@ func (s *Signer) Sign(ctx context.Context, subject string) (string, error) {
 	now := time.Now()
 	var id [16]byte
 	rand.Read(id[:])
-	claims := make(jose.MapClaims, len(s.claims)+4)
-	maps.Copy(claims, s.claims)
-	claims["iat"] = now.Unix()
-	claims["exp"] = now.Add(s.ttl).Unix()
-	claims["jti"] = base64.RawURLEncoding.EncodeToString(id[:])
-	if subject != "" {
-		claims["sub"] = subject
+	if subject == "" {
+		subject = s.subject
 	}
-	token := jose.NewWithClaims(s.method, claims)
-	if s.keyID != "" {
-		token.Header["kid"] = s.keyID
+	// Both objects come from encoding/json. All dynamic names are reserved
+	// above. Never interpolate caller or configuration strings into JSON.
+	fresh, _ := json.Marshal(struct {
+		IssuedAt int64  `json:"iat"`
+		Expires  int64  `json:"exp"`
+		ID       string `json:"jti"`
+		Subject  string `json:"sub,omitempty"`
+	}{now.Unix(), now.Add(s.ttl).Unix(), base64.RawURLEncoding.EncodeToString(id[:]), subject})
+	// The opening brace is already in the static part. Sign the exact
+	// compact input as specified by RFC 7515 section 5.1.
+	payload := append([]byte(s.tail), fresh[1:]...)
+	enc := base64.RawURLEncoding
+	var token strings.Builder
+	// Reuse the signing input in the result. Allow room for a 64-byte
+	// signature (all HMAC sizes, Ed25519 and ES256), growing if needed.
+	token.Grow(len(s.prefix) + enc.EncodedLen(len(payload)) + 1 + enc.EncodedLen(64))
+	token.WriteString(s.prefix)
+	token.WriteString(enc.EncodeToString(payload))
+	signature, err := s.method.Sign(token.String(), key)
+	if err != nil {
+		return "", err
 	}
-	return token.SignedString(key)
+	token.WriteByte('.')
+	token.WriteString(enc.EncodeToString(signature))
+	return token.String(), nil
 }
 
 // Bound the cache by the configured rotation set. Resolve references on

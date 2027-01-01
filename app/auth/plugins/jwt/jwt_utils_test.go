@@ -14,13 +14,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	jose "github.com/golang-jwt/jwt/v5"
 	"github.com/winhowes/AuthTranslator/app/metrics"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
@@ -504,4 +509,128 @@ func BenchmarkJWTSigning(b *testing.B) {
 			}
 		})
 	}
+}
+
+type unavailableSigningMethod struct {
+	jose.SigningMethod
+	err error
+}
+
+func (m unavailableSigningMethod) Sign(string, any) ([]byte, error) {
+	return nil, m.err
+}
+
+func TestJWTSigningFailure(t *testing.T) {
+	t.Setenv("UNAVAILABLE_SIGNER", signingSecret)
+	t.Cleanup(secrets.ClearCache)
+	s, err := NewSigner([]string{"env:UNAVAILABLE_SIGNER"}, SigningOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("signer unavailable")
+	s.method = unavailableSigningMethod{s.method, failure}
+	if raw, err := s.Sign(t.Context(), ""); raw != "" || !errors.Is(err, failure) {
+		t.Fatal("returned a partial token or lost the failure", err)
+	}
+}
+
+func TestJWTConcurrentSigning(t *testing.T) {
+	t.Setenv("CONCURRENT_SIGNER", signingSecret)
+	t.Cleanup(secrets.ClearCache)
+	s, err := NewSigner([]string{"env:CONCURRENT_SIGNER"}, SigningOptions{
+		Subject: "default", Issuer: "service", Claims: map[string]any{"scope": "read"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		subject, raw string
+		err          error
+	}
+	done := make(chan result, 48)
+	for i := range cap(done) {
+		go func() {
+			subject := fmt.Sprintf("caller-%d", i)
+			if i%2 == 0 {
+				subject = ""
+			}
+			raw, err := s.Sign(t.Context(), subject)
+			done <- result{subject, raw, err}
+		}()
+	}
+	seen := make(map[string]bool)
+	for range cap(done) {
+		r := <-done
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if r.subject == "" {
+			r.subject = "default"
+		}
+		_, claims := checkSignedToken(t, r.raw, "HS256", []byte(signingSecret))
+		id, _ := claims["jti"].(string)
+		if id == "" || seen[id] || claims["sub"] != r.subject || claims["scope"] != "read" || claims["iss"] != "service" {
+			t.Fatal("concurrent calls shared a token ID or mixed up callers and claims")
+		}
+		seen[id] = true
+	}
+}
+
+// Exercise all input block boundaries and JSON escaping. Verify the complete
+// compact token using the normal JOSE parser and compare the decoded objects.
+func FuzzJWTEncoding(f *testing.F) {
+	f.Setenv("FUZZ_SIGNER", signingSecret)
+	f.Cleanup(secrets.ClearCache)
+	f.Add("", "", "", "", "")
+	f.Add("a", "b", "c", "d", "e")
+	f.Add("aa", "b", "c", "d", "e")
+	f.Add("aaa", "b", "c", "d", "e")
+	f.Add("字", "\x00😀\u2028", "a\"b\\c", "default", "},\"sub\":\"different")
+	f.Add("roles", "orders<&>", "key\r\n1", "default", "")
+	f.Fuzz(func(t *testing.T, name, value, kid, subject, caller string) {
+		for _, text := range []string{name, value, kid, subject, caller} {
+			if !utf8.ValidString(text) {
+				t.Skip()
+			}
+		}
+		static := map[string]any{}
+		if name != "" {
+			static["x-"+name] = []any{nil, true, map[string]any{"nested": value}}
+		}
+		s, err := NewSigner([]string{"env:FUZZ_SIGNER"}, SigningOptions{KeyID: kid, Subject: subject, Claims: static})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := s.Sign(t.Context(), caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := jose.Parse(raw, func(*jose.Token) (any, error) { return []byte(signingSecret), nil },
+			jose.WithStrictDecoding(), jose.WithValidMethods([]string{"HS256"}), jose.WithExpirationRequired())
+		if err != nil || !token.Valid {
+			t.Fatal("invalid compact JWT", err)
+		}
+		header := map[string]any{"alg": "HS256", "typ": "JWT"}
+		if kid != "" {
+			header["kid"] = kid
+		}
+		claims := map[string]any(token.Claims.(jose.MapClaims))
+		id, _ := claims["jti"].(string)
+		issued, _ := claims["iat"].(float64)
+		if id == "" || issued == 0 || claims["exp"] != issued+300 {
+			t.Fatal("missing or incorrect dynamic claims")
+		}
+		for _, k := range []string{"iat", "jti", "exp"} {
+			delete(claims, k)
+		}
+		if caller != "" {
+			subject = caller
+		}
+		if subject != "" {
+			static["sub"] = subject
+		}
+		if !reflect.DeepEqual(header, token.Header) || !reflect.DeepEqual(static, claims) {
+			t.Fatal("decoded header or claims differ from configuration and caller")
+		}
+	})
 }

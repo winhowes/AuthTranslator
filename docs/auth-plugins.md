@@ -150,7 +150,7 @@ Both JWT directions default to `header: Authorization` and `prefix: "Bearer "`. 
 | ES256, ES384, ES512 | PEM EC private key on P-256, P-384 or P-521 respectively. |
 | EdDSA | PEM Ed25519 private key in PKCS#8 format. |
 
-The signer reuses parsed keys and checks the secret cache on each request. Set `-secret-refresh` or reload the configuration to pick up new key material. Keep old verification keys until previously issued tokens expire.
+The signer encodes fixed claims and the protected header once per configuration. It resolves the signing key through the secret cache on each request, reuses parsed keys and signs a fresh token with a new token ID and timestamps. A caller-specific subject is included only when configured. Set `-secret-refresh` or reload the configuration to pick up new key material. Keep old verification keys until previously issued tokens expire.
 
 ### Outbound `token`
 
