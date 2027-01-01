@@ -8,48 +8,75 @@ import (
 	"github.com/winhowes/AuthTranslator/app/auth"
 	_ "github.com/winhowes/AuthTranslator/app/auth/plugins"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
+	"github.com/winhowes/AuthTranslator/app/auth/plugins/oauth2"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/token"
 )
 
-const callerCredentials = "-caller-token, -caller-jwt-key or -caller-jwks-url"
+const callerCredentials = "-caller-token, -caller-jwt-key, -caller-jwks-url or -caller-introspection-url"
+
+var callerSources = []string{"caller-token", "caller-jwt-key", "caller-jwks-url", "caller-introspection-url"}
+
+// The same list drives flag registration, help and parameter mapping.
+// No upstream client credentials are used for introspection.
+type providerOption struct {
+	name, usage string
+	secret      bool
+}
+
+var introspectionOptions = []providerOption{
+	{"caller-client-id", "introspection client ID", false},
+	{"caller-client-secret", "introspection secret reference, e.g. env:CHECK_SECRET", true},
+	{"caller-client-auth", "client authentication method (default basic)", false},
+	{"caller-tls-ca", "introspection CA bundle reference", true},
+	{"caller-tls-cert", "introspection client certificate reference", true},
+	{"caller-tls-key", "introspection client key reference", true},
+}
 
 func (f *presetFlags) callerFlags() {
-	f.secret("caller-token", "caller token reference, e.g. env:CALLER_TOKEN (default scheme Bearer)")
-	f.String("websocket-cookie", "", "also accept the caller credential in this browser cookie during a WebSocket upgrade")
-	f.Func("websocket-origin", "trusted page origin for -websocket-cookie, e.g. https://app.example (repeatable)", func(origin string) error {
+	f.secret("caller-token", "bearer token reference, e.g. env:CALLER_TOKEN")
+	f.String("websocket-cookie", "", "accept the caller credential in this cookie on upgrade")
+	f.Func("websocket-origin", "trusted page origin, e.g. https://app.example (repeatable)", func(origin string) error {
 		f.webSocketOrigins = append(f.webSocketOrigins, origin)
 		return nil
 	})
 	f.String("caller-id", "", "caller ID shared by holders of -caller-token")
 	f.secret("caller-jwt-key", "JWT verification key reference, e.g. file:/keys/issuer.pem")
 	f.String("caller-jwks-url", "", "issuer's public key set URL")
+	f.String("caller-introspection-url", "", "OAuth token introspection endpoint")
+	for _, opt := range introspectionOptions {
+		if opt.secret {
+			f.secret(opt.name, opt.usage)
+		} else {
+			f.String(opt.name, "", opt.usage)
+		}
+	}
 	f.String("caller-algorithm", "", "required for JWT verification, e.g. RS256")
-	f.String("caller-issuer", "", "expected JWT issuer")
-	f.String("caller-audience", "", "expected JWT audience")
-	f.String("caller-claim", "", "JWT claim to require as the caller ID (default sub when present)")
-	f.String("caller-scope-claim", "", "JWT claim containing granted scopes (default scope)")
-	f.Func("caller-scope", "required caller JWT scope (repeatable)", func(value string) error {
+	f.String("caller-issuer", "", "expected issuer of the caller token")
+	f.String("caller-audience", "", "expected token audience")
+	f.String("caller-claim", "", "claim required as the caller ID (default sub)")
+	f.String("caller-scope-claim", "", "claim containing granted scopes (default scope)")
+	f.Func("caller-scope", "required caller scope (repeatable)", func(value string) error {
 		f.callerScopes = append(f.callerScopes, strings.Split(value, " ")...)
 		return nil
 	})
-	f.Func("caller-require", "require an exact JWT claim, e.g. token_use=access (repeatable)", func(value string) error {
+	f.Func("caller-require", "exact claim, e.g. token_use=access (repeatable)", func(value string) error {
 		f.callerRequirements = append(f.callerRequirements, value)
 		return nil
 	})
-	f.String("caller-header", "", "read the raw caller credential from this header, e.g. X-API-Key")
+	f.String("caller-header", "", "raw credential header, e.g. X-API-Key")
 	f.String("caller-prefix", "", "prefix before the caller credential, e.g. 'Token '")
 }
 
 // Keep incoming constraints separate from scopes and audiences requested
 // on the outbound OAuth grant.
-func (f *presetFlags) jwtOptions(params map[string]any, values map[string]string, hasJWT bool) error {
-	for _, name := range []string{"algorithm", "issuer", "audience", "claim", "scope-claim", "scope", "require"} {
+func (f *presetFlags) claimOptions(params map[string]any, values map[string]string, verifiedClaims bool) error {
+	for _, name := range []string{"issuer", "audience", "claim", "scope-claim", "scope", "require"} {
 		value, set := values["caller-"+name]
 		if !set {
 			continue
 		}
-		if !hasJWT {
-			return fmt.Errorf("-caller-%s requires -caller-jwt-key or -caller-jwks-url", name)
+		if !verifiedClaims {
+			return fmt.Errorf("-caller-%s requires -caller-jwt-key, -caller-jwks-url or -caller-introspection-url", name)
 		}
 		switch name {
 		case "claim":
@@ -75,22 +102,34 @@ func (f *presetFlags) jwtOptions(params map[string]any, values map[string]string
 	return nil
 }
 
-func (f *presetFlags) configureCaller(values map[string]string) error {
-	static, hasToken := values["caller-token"]
-	key, hasKey := values["caller-jwt-key"]
-	keysURL, hasURL := values["caller-jwks-url"]
-	hasJWT := hasKey || hasURL
-	if hasToken && hasJWT || hasKey && hasURL {
-		return errors.New("choose " + callerCredentials)
-	}
-	if f.webhookFlag != "" {
-		if _, hasWebhook := values[f.webhookFlag]; hasWebhook == (hasToken || hasJWT) {
-			return fmt.Errorf("choose %s for API calls or -%s for signed webhooks", callerCredentials, f.webhookFlag)
+func (f *presetFlags) callerSource(values map[string]string) (string, error) {
+	var source string
+	for _, name := range callerSources {
+		if _, set := values[name]; set {
+			if source != "" {
+				return "", errors.New("choose " + callerCredentials)
+			}
+			source = name
 		}
 	}
+	if f.webhookFlag != "" {
+		if _, hook := values[f.webhookFlag]; hook == (source != "") {
+			return "", fmt.Errorf("choose %s for API calls or -%s for signed webhooks", callerCredentials, f.webhookFlag)
+		}
+	}
+	return source, nil
+}
+
+func (f *presetFlags) configureCaller(values map[string]string) error {
+	source, err := f.callerSource(values)
+	if err != nil {
+		return err
+	}
+	hasJWT := source == "caller-jwt-key" || source == "caller-jwks-url"
+	introspect := source == "caller-introspection-url"
 	params := make(map[string]any)
 	if cookie, set := values["websocket-cookie"]; set || len(f.webSocketOrigins) != 0 {
-		if (!hasJWT && !hasToken) || cookie == "" || len(f.webSocketOrigins) == 0 {
+		if source == "" || cookie == "" || len(f.webSocketOrigins) == 0 {
 			return errors.New("use -websocket-cookie and -websocket-origin with " + callerCredentials)
 		}
 		params["websocket_cookie"] = cookie
@@ -101,14 +140,25 @@ func (f *presetFlags) configureCaller(values map[string]string) error {
 			params[name] = v
 		}
 	}
-	if err := f.jwtOptions(params, values, hasJWT); err != nil {
+	if err := f.claimOptions(params, values, hasJWT || introspect); err != nil {
 		return err
 	}
 	if id, set := values["caller-id"]; set {
-		if !hasToken {
-			return errors.New("-caller-id requires -caller-token. Use -caller-claim for a verified JWT")
+		if source != "caller-token" {
+			return errors.New("-caller-id requires -caller-token. Use -caller-claim for JWT or introspection")
 		}
 		params["caller_id"] = id
+	}
+	if _, set := values["caller-algorithm"]; set && !hasJWT {
+		return errors.New("-caller-algorithm requires -caller-jwt-key or -caller-jwks-url")
+	}
+	for _, opt := range introspectionOptions {
+		if value, set := values[opt.name]; set {
+			if !introspect {
+				return fmt.Errorf("-%s requires -caller-introspection-url", opt.name)
+			}
+			params[strings.ReplaceAll(strings.TrimPrefix(opt.name, "caller-"), "-", "_")] = value
+		}
 	}
 	var verifier authplugins.IncomingAuthPlugin
 	switch {
@@ -116,19 +166,18 @@ func (f *presetFlags) configureCaller(values map[string]string) error {
 		if values["caller-algorithm"] == "" {
 			return errors.New("set -caller-algorithm for JWT verification")
 		}
-		if hasKey {
-			params["secrets"] = []string{key}
+		params["algorithm"] = values["caller-algorithm"]
+		if source == "caller-jwt-key" {
+			params["secrets"] = []string{values[source]}
 		} else {
-			params["jwks_url"] = keysURL
-		}
-		// As for static tokens, an explicit custom header means raw
-		// credentials unless the operator also supplies a prefix.
-		if _, header := params["header"]; header {
-			params["prefix"] = values["caller-prefix"]
+			params["jwks_url"] = values[source]
 		}
 		verifier = &jwt.JWTAuth{}
-	case hasToken:
-		params["secrets"] = []string{static}
+	case introspect:
+		params["introspection_url"] = values[source]
+		verifier = &oauth2.Introspection{}
+	case source == "caller-token":
+		params["secrets"] = []string{values[source]}
 		verifier = &token.TokenAuth{}
 	default:
 		if len(params) > 0 {
@@ -136,7 +185,15 @@ func (f *presetFlags) configureCaller(values map[string]string) error {
 		}
 		return nil
 	}
+	// All CLI sources treat a custom header as raw unless the user gave
+	// an explicit prefix. The token plugin already owns this default.
+	if _, header := params["header"]; header && source != "caller-token" {
+		params["prefix"] = values["caller-prefix"]
+	}
 	if _, err := verifier.ParseParams(params); err != nil {
+		if introspect {
+			return fmt.Errorf("invalid introspection settings (use -caller-client-id and -caller-client-secret or a client certificate): %w", err)
+		}
 		return fmt.Errorf("invalid caller %s settings: %w", verifier.Name(), err)
 	}
 	f.caller = []AuthPluginConfig{{Type: verifier.Name(), Params: params}}
@@ -153,7 +210,7 @@ func ValidateCaller(route Integration) error {
 		needToken = needToken || out.Type == "oauth2" && out.Params["subject_token_from_caller"] == true
 	}
 	for _, step := range route.IncomingAuth {
-		managed := step.Type == "jwt" || step.Type == "token" || authplugins.HasParam(step.Params, "websocket_cookie")
+		managed := step.Type == "jwt" || step.Type == "token" || step.Type == "oauth2" || authplugins.HasParam(step.Params, "websocket_cookie")
 		if !needID && !needToken && !managed {
 			continue
 		}
@@ -174,10 +231,10 @@ func ValidateCaller(route Integration) error {
 		}
 	}
 	if needToken {
-		return errors.New("-exchange-caller requires a verified caller token, use -caller-jwt-key or -caller-jwks-url or retain an existing token verifier")
+		return errors.New("-exchange-caller requires a verified caller token, use -caller-jwt-key, -caller-jwks-url or -caller-introspection-url")
 	}
 	if needID {
-		return errors.New("-subject-from-caller requires a caller ID, use -caller-id with -caller-token or verify a caller JWT")
+		return errors.New("-subject-from-caller requires a caller ID, use -caller-id with -caller-token or verify a JWT or OAuth token")
 	}
 	return nil
 }

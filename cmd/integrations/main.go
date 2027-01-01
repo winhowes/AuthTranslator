@@ -136,18 +136,28 @@ func compatibleAuth(current, replacement []plugins.AuthPluginConfig) bool {
 // old prefix unless the operator supplied a new one.
 func preserveCallerOptions(current, replacement []plugins.AuthPluginConfig) {
 	if len(current) != 1 || len(replacement) != 1 ||
-		current[0].Type != replacement[0].Type || (current[0].Type != "token" && current[0].Type != "jwt") || replacement[0].Params == nil {
+		current[0].Type != replacement[0].Type || (current[0].Type != "token" && current[0].Type != "jwt" && current[0].Type != "oauth2") || replacement[0].Params == nil {
 		return
 	}
 	params := replacement[0].Params
 	newHeader := authplugins.HasParam(params, "header")
 	for key, value := range current[0].Params {
-		if authplugins.HasParam(params, key) || strings.EqualFold(key, "secrets") || strings.EqualFold(key, "jwks_url") ||
-			newHeader && strings.EqualFold(key, "prefix") {
+		if authplugins.HasParam(params, key) || callerSourceField(key) || newHeader && strings.EqualFold(key, "prefix") {
 			continue
 		}
 		params[key] = value
 	}
+}
+
+// Never carry client credentials, assertions or trust roots to a new
+// introspection endpoint. To change a single reference in place use rotate.
+func callerSourceField(key string) bool {
+	for _, field := range []string{"secrets", "jwks_url", "introspection_url", "client_id", "client_secret", "client_auth", "client_assertion", "tls_ca", "tls_cert", "tls_key"} {
+		if strings.EqualFold(key, field) {
+			return true
+		}
+	}
+	return false
 }
 
 func updateIntegration(i plugins.Integration) {

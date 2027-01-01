@@ -19,6 +19,8 @@ incoming_auth:
       caller_claim: sub
 ```
 
+For the [CLI](cli.md#choose-a-caller-credential), use `-caller-introspection-url` and `-caller-client-id`. Supply `-caller-client-secret` for Basic authentication or use `-caller-client-auth` with [provider TLS](#private-cas-and-mutual-tls) options `-caller-tls-ca`, `-caller-tls-cert` and `-caller-tls-key`.
+
 The proxy [introspects](https://www.rfc-editor.org/rfc/rfc7662) once per request or WebSocket handshake, then removes the credential header. Established tunnels keep their original authorization.
 
 - The provider must return `active: true` and a string caller ID for policy and rate limits.
@@ -87,6 +89,8 @@ go run ./cmd/integrations oauth2 -name orders -destination https://orders.exampl
   -client-id orders-proxy -client-auth basic -client-secret env:EXCHANGE_SECRET \
   -audience orders-api -scope orders.read
 ```
+
+For opaque access tokens, replace `-caller-jwks-url` and `-caller-algorithm` with `-caller-introspection-url https://identity.example.com/introspect -caller-client-id verifier -caller-client-secret env:CHECK_SECRET`.
 
 `-exchange-caller` sets `grant_type: token_exchange` and `subject_token_from_caller: true`. The default subject type is an OAuth access token. Use `-subject-token-type` for another type URI. See [the YAML example](../examples/delegated.yaml) for introspection and a separate signed assertion.
 

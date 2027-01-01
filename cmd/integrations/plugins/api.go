@@ -30,7 +30,7 @@ type apiFlags struct {
 
 func newAPIFlags(plugin authplugins.OutgoingAuthPlugin) *apiFlags {
 	f := &apiFlags{presetFlags: newPresetFlags(plugin.Name()), plugin: plugin, params: make(map[string]any)}
-	f.StringVar(&f.destination, "destination", "", "upstream HTTP, HTTPS, WS or WSS URL, including any base path")
+	f.StringVar(&f.destination, "destination", "", "HTTP, HTTPS, WS or WSS URL with optional base path")
 	f.option("header", "upstream credential header (default Authorization)")
 	f.option("prefix", "upstream credential prefix, use -prefix= for a raw value")
 	return f
@@ -123,10 +123,10 @@ func jwtAPI(args []string) (Integration, error) {
 func oauthAPI(args []string) (Integration, error) {
 	f := newAPIFlags(&oauth2.OAuth2{})
 	f.option("token-url", "OAuth token endpoint URL")
-	exchange := f.Bool("exchange-caller", false, "exchange the verified caller token for a delegated access token")
+	exchange := f.Bool("exchange-caller", false, "exchange the verified caller token for delegated access")
 	f.option("subject-token-type", "token type URI for -exchange-caller (default OAuth access token)")
 	f.option("client-id", "OAuth client ID")
-	f.option("client-auth", "client auth (body, basic, client_secret_jwt, tls_client_auth, self_signed_tls_client_auth or none)")
+	f.option("client-auth", "token endpoint authentication (default body)")
 	refs := map[string]*string{
 		"client_secret": f.secret("client-secret", "client secret reference, e.g. env:CLIENT_SECRET"),
 		"refresh_token": f.secret("refresh-token", "refresh token reference to use instead of client credentials"),

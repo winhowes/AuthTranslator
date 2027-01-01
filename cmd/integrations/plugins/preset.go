@@ -24,7 +24,8 @@ type presetFlags struct {
 
 func newPresetFlags(name string) *presetFlags {
 	f := &presetFlags{FlagSet: flag.NewFlagSet(name, flag.ContinueOnError)}
-	f.StringVar(&f.name, "name", name, "integration name")
+	f.Usage = f.usage
+	f.StringVar(&f.name, "name", name, "integration name (default "+name+")")
 	f.callerFlags()
 	return f
 }
