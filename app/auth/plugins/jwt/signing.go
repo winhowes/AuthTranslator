@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	jose "github.com/golang-jwt/jwt/v5"
@@ -25,22 +24,6 @@ type SigningOptions struct {
 	Audience  jose.ClaimStrings `json:"audience"`
 	TTL       string            `json:"ttl"`
 	Claims    map[string]any    `json:"claims"`
-}
-
-// Explicitly pin the methods available to both JWT directions and OAuth.
-// The token header never selects a different family or key size.
-var methods = map[string]jose.SigningMethod{
-	"HS256": jose.SigningMethodHS256, "HS384": jose.SigningMethodHS384, "HS512": jose.SigningMethodHS512,
-	"RS256": jose.SigningMethodRS256, "RS384": jose.SigningMethodRS384, "RS512": jose.SigningMethodRS512,
-	"PS256": jose.SigningMethodPS256, "PS384": jose.SigningMethodPS384, "PS512": jose.SigningMethodPS512,
-	"ES256": jose.SigningMethodES256, "ES384": jose.SigningMethodES384, "ES512": jose.SigningMethodES512,
-	"EdDSA": jose.SigningMethodEdDSA,
-}
-
-// IsHMAC reports whether a supported method uses a shared secret.
-func IsHMAC(alg string) bool {
-	_, ok := methods[alg].(*jose.SigningMethodHMAC)
-	return ok
 }
 
 // Signer caches parsed keys, never encoded tokens. It is safe for concurrent use.
@@ -169,94 +152,4 @@ func (s *Signer) Sign(ctx context.Context, subject string) (string, error) {
 	token.WriteByte('.')
 	token.WriteString(enc.EncodeToString(signature))
 	return token.String(), nil
-}
-
-// Bound the cache by the configured rotation set. Resolve references on
-// every call so secret refresh and reload pick up changed key material.
-type keyCache struct {
-	mu     sync.Mutex
-	parsed map[string]any
-}
-
-func (c *keyCache) get(alg, material string, private bool, limit int) (any, error) {
-	if method, ok := methods[alg].(*jose.SigningMethodHMAC); ok {
-		// An older outgoing jwt config may still point at a bearer token.
-		// A credential already sent over the wire must not become a MAC key.
-		if private && isCompactJWT(material) {
-			return nil, errors.New("expected a JWT signing key, got a token: use the token plugin for static JWTs")
-		}
-		size := method.Hash.Size()
-		if len(material) < size || strings.TrimSpace(material) == "" || strings.Contains(material, "-----BEGIN ") {
-			return nil, fmt.Errorf("%s requires a non-PEM secret of at least %d bytes", alg, size)
-		}
-		return []byte(material), nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if key, ok := c.parsed[material]; ok {
-		return key, nil
-	}
-	key, err := parsePEMKey(alg, material, private)
-	if err != nil {
-		return nil, err
-	}
-	if c.parsed == nil || len(c.parsed) >= limit {
-		c.parsed = make(map[string]any)
-	}
-	c.parsed[material] = key
-	return key, nil
-}
-
-func isCompactJWT(value string) bool {
-	if strings.Count(value, ".") != 2 {
-		return false
-	}
-	value = strings.TrimSpace(value)
-	if scheme, raw, ok := strings.Cut(value, " "); ok && strings.EqualFold(scheme, "Bearer") {
-		value = strings.TrimLeft(raw, " ")
-	}
-	encoded, _, _ := strings.Cut(value, ".")
-	header, err := base64.RawURLEncoding.DecodeString(encoded)
-	var h struct {
-		Algorithm string `json:"alg"`
-	}
-	return err == nil && json.Unmarshal(header, &h) == nil && h.Algorithm != ""
-}
-
-func parsePEMKey(alg, material string, private bool) (any, error) {
-	data := []byte(material)
-	switch method := methods[alg].(type) {
-	case *jose.SigningMethodRSA, *jose.SigningMethodRSAPSS:
-		if !private {
-			key, err := jose.ParseRSAPublicKeyFromPEM(data)
-			if err != nil || key.N.BitLen() < 2048 {
-				return nil, errors.New("RSA verification requires a PEM public key of at least 2048 bits")
-			}
-			return key, nil
-		}
-		key, err := jose.ParseRSAPrivateKeyFromPEM(data)
-		if err != nil || key.N.BitLen() < 2048 {
-			return nil, errors.New("RSA signing requires a PEM private key of at least 2048 bits")
-		}
-		return key, nil
-	case *jose.SigningMethodECDSA:
-		if private {
-			key, err := jose.ParseECPrivateKeyFromPEM(data)
-			if err == nil && key.Curve.Params().BitSize == method.CurveBits {
-				return key, nil
-			}
-		} else {
-			key, err := jose.ParseECPublicKeyFromPEM(data)
-			if err == nil && key.Curve.Params().BitSize == method.CurveBits {
-				return key, nil
-			}
-		}
-		return nil, fmt.Errorf("%s requires a P-%d key", alg, method.CurveBits)
-	case *jose.SigningMethodEd25519:
-		if private {
-			return jose.ParseEdPrivateKeyFromPEM(data)
-		}
-		return jose.ParseEdPublicKeyFromPEM(data)
-	}
-	return nil, errors.New("unsupported JWT algorithm")
 }

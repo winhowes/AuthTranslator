@@ -270,7 +270,7 @@ func TestJWTKeyRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkSignedToken(t, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "EdDSA", pub)
-		if len(cfg.(*outParams).signer.keys.parsed) != 1 {
+		if cfg.(*outParams).signer.keys.count != 1 {
 			t.Fatal("unbounded signing key cache")
 		}
 	}
@@ -633,4 +633,105 @@ func FuzzJWTEncoding(f *testing.F) {
 			t.Fatal("decoded header or claims differ from configuration and caller")
 		}
 	})
+}
+
+func BenchmarkConcurrentKeyUse(b *testing.B) {
+	for _, rotation := range []bool{false, true} {
+		n := 1
+		if rotation {
+			n = 2
+		}
+		b.Run(fmt.Sprintf("keys-%d", n), func(b *testing.B) {
+			var cache keyCache
+			materials := []string{strings.Repeat("k", 64), strings.Repeat("p", 64)}
+			b.ReportAllocs()
+			b.RunParallel(func(pb *testing.PB) {
+				i := 0
+				for pb.Next() {
+					if _, err := cache.get("HS512", materials[i%n], true, n); err != nil {
+						b.Error(err)
+					}
+					i++
+				}
+			})
+		})
+	}
+}
+
+func TestJWTKeyCacheIsolation(t *testing.T) {
+	var cache keyCache
+	source := keyMaterial{algorithm: "HS256", raw: strings.Repeat("k", 32)}
+	first, err := cache.get(source.algorithm, source.raw, false, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A concurrent miss may have populated this slot before we enter load.
+	second, err := cache.load(source, 2)
+	if err != nil || &first.([]byte)[0] != &second.([]byte)[0] {
+		t.Fatal("parsed one key twice")
+	}
+	if _, err := cache.get("HS512", source.raw, false, 2); err == nil {
+		t.Fatal("reused a key that is too short for the configured algorithm")
+	}
+	if _, err := cache.get("RS256", source.raw, false, 2); err == nil {
+		t.Fatal("reused HMAC bytes as an RSA key")
+	}
+
+	if _, err := cache.get("HS256", source.raw, true, 2); err != nil {
+		t.Fatal(err)
+	}
+	compact := makeHS256Token("api", "caller", signingSecret, time.Now().Add(time.Hour).Unix())
+	for _, value := range []string{compact, "bEaReR  " + compact} {
+		if _, err := cache.get("HS256", value, false, 2); err == nil {
+			t.Fatal("accepted a bearer credential as a shared verification key")
+		}
+	}
+	if cache.count != 2 {
+		t.Fatal("cached a failed parse")
+	}
+	if _, err := cache.get("HS256", strings.Repeat("r", 32), true, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := cache.parsed.Load(source); found || cache.count != 1 {
+		t.Fatal("retained retired key material")
+	}
+}
+
+func TestJWTSigningAndVerificationKeyRotation(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	const ref = "env:JWT_ROTATION_KEY"
+	signer, err := NewSigner([]string{ref}, SigningOptions{Algorithm: "HS512"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := JWTAuth{}
+	params, err := in.ParseParams(map[string]any{"algorithm": "HS512", "secrets": []string{ref}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticate := func(raw string) bool {
+		r := &http.Request{Header: http.Header{"Authorization": {"Bearer " + raw}}}
+		return in.Authenticate(t.Context(), r, params)
+	}
+	var last string
+	for _, key := range []string{strings.Repeat("a", 64), strings.Repeat("b", 64), "", strings.Repeat("c", 64)} {
+		t.Setenv("JWT_ROTATION_KEY", key)
+		secrets.ClearCache()
+		if last != "" && authenticate(last) {
+			t.Fatal("accepted a retired key")
+		}
+		token, err := signer.Sign(t.Context(), "caller")
+		if key == "" {
+			if err == nil || token != "" {
+				t.Fatal("signed while key was unavailable")
+			}
+			continue
+		}
+		if err != nil || !authenticate(token) {
+			t.Fatal("rotated key did not work", err)
+		}
+		checkSignedToken(t, token, "HS512", []byte(key))
+		last = token
+	}
 }

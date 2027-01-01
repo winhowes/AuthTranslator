@@ -117,7 +117,7 @@ JWT and Google ID tokens require unique, case-sensitive names and valid Unicode 
 
 ### Outbound `jwt`
 
-**Migration from static JWTs.** For outbound `type: jwt`, `params.secrets` now contains references to signing keys. To keep sending a pre-issued JWT, change the plugin type to `token` and set `header: Authorization` and `prefix: "Bearer "`. Use a new private key or shared secret when switching to signing. Never reuse a previously sent token as a key. HS256 signing rejects compact JWTs even when prefixed with a mixed-case Bearer scheme.
+**Migration from static JWTs.** For outbound `type: jwt`, `params.secrets` now contains references to signing keys. To keep sending a pre-issued JWT, change the plugin type to `token` and set `header: Authorization` and `prefix: "Bearer "`. Use a new private key or shared secret when switching to signing. Never reuse a previously sent token as a key. HMAC signing and verification reject compact JWTs as shared keys, including bearer-prefixed values.
 
 ```yaml
 outgoing_auth:
@@ -158,7 +158,7 @@ Both JWT directions default to `header: Authorization` and `prefix: "Bearer "`. 
 | ES256, ES384, ES512 | PEM EC private key on P-256, P-384 or P-521 respectively. |
 | EdDSA | PEM Ed25519 private key in PKCS#8 format. |
 
-The signer encodes fixed claims and the protected header once per configuration. It resolves the signing key through the secret cache on each request, reuses parsed keys and signs a fresh token with a new token ID and timestamps. A caller-specific subject is included only when configured. Set `-secret-refresh` or reload the configuration to pick up new key material. Keep old verification keys until previously issued tokens expire.
+Signing and verification resolve the configured [secret references](secret-backends.md) on every request and reuse parsed keys only for matching material, algorithm and purpose. Set `-secret-refresh` or reload to pick up changed keys. Keep the old verification key until previously issued tokens expire.
 
 ### Inbound `token`
 
