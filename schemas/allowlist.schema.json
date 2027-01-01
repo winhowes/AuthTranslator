@@ -20,6 +20,10 @@
     },
     "caller": {
       "type": "object",
+      "anyOf": [
+        { "required": ["rules"] },
+        { "required": ["capabilities"], "properties": { "capabilities": { "minItems": 1 } } }
+      ],
       "properties": {
         "id": { "type": "string" },
         "capabilities": {

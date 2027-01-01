@@ -1,8 +1,4 @@
-# Runtime & Operations
-
-This guide explains how AuthTranslator behaves at runtime and lists the service flags used to tune its behaviour.
-
----
+# Running AuthTranslator
 
 ## Check configuration before starting
 
@@ -24,53 +20,35 @@ Warnings leave the exit status at zero. Look for missing authentication, reused 
 
 The check reads configured sources and startup secrets, including TLS material, Redis address references and metrics credentials. It validates request-time secret references without fetching their values or contacting your API or OAuth endpoints. Test actual credentials and connectivity with a request after startup.
 
-## Startup and shutdown
+## Integration routing
 
-* **Validated startup** – the proxy fails fast when configuration errors are detected.
-* **Clean shutdown** – processes `SIGINT` and `SIGTERM` gracefully so in‑flight requests complete.
+Use the integration name as `Host`, optionally with a port, or set one `X-AT-Int` header. This header takes precedence when enabled. To limit overrides, set `-x_at_int_host` to the incoming host including any port. To ignore them, set `-disable_x_at_int`. [Wildcard destinations](config-yaml.md#destinations) require `X-AT-Destination`. CONNECT is unsupported.
 
----
+A trusted gateway plugin may read an incoming identity header. Before checking policies the proxy removes `Forwarded`, `X-Real-IP` and `X-Forwarded-*`. The upstream receives `X-Forwarded-For` derived from the direct peer. Use a verified caller ID for access decisions.
+
+The proxy removes hop-by-hop fields from upstream responses, early hints, upgrades and trailers, including fields named by visible `Connection` options. Keep private metadata out of replies. When an HTTP/1.1 response includes `close` among those options, [Go’s HTTP reader](https://go.dev/src/net/http/transfer.go) consumes the list before the proxy can identify custom field names.
 
 ## TLS listeners
 
-Use `-tls-cert` and `-tls-key` together. For [client certificate authentication](auth-plugins.md#inbound-mtls), set `-client-ca` to a PEM bundle containing the trusted client authorities. Every TLS listener requests a client certificate. If one is supplied the handshake verifies it. Routes using `mtls` also reject requests without a verified certificate. This applies to HTTP/1.1, HTTP/2, HTTP/3 and WebSocket handshakes. The HTTP/3 listener disables TLS early data.
+Supply `-tls-cert` and `-tls-key` together. Enable HTTP/3 with `-enable-http3` on a TLS listener. HTTP/3 early data is disabled.
 
-Restart the process to change the listener certificate, key or client CA bundle. Integration and policy reloads use the existing listener settings.
-
----
+For [incoming mTLS](auth-plugins.md#inbound-mtls), set `-client-ca` to a trusted PEM bundle. The listener requests a certificate and verifies it when present. Routes using `mtls` require a verified certificate. This applies to HTTP/1.1, HTTP/2, HTTP/3 and WebSocket handshakes. Restart to rotate listener certificates, keys or trust roots.
 
 ## Hot reload
 
-Each reload validates the configuration and both policies before publishing any changes. It generates each capability once and validates the resulting rules together with the explicit rules. If any rule is invalid or conflicts with another, the previous snapshot stays active. Successful reloads keep [rate limits](rate-limiting.md) for unchanged budgets. If a file cannot be read or validated, startup fails. A running server keeps its last successful configuration, policies, rate limits and secret cache. Replace related files together before signalling the server.
+Send `SIGHUP` after replacing related files or enable `-watch` for local paths. Each reload validates all routes and policies together. A failed reload keeps the last working configuration, rate limits and secret cache. A successful reload clears cached secret values and preserves unchanged [rate limits](rate-limiting.md).
 
-- An implicit `allowlist.yaml` or `denylist.yaml` may be absent until it is first loaded. Explicit file paths and URLs are required even on first startup. Use `-allowlist=` or `-denylist=` to disable local discovery.
-- Each file must contain one YAML document of at most 16 MiB. The proxy and both CLIs use [go-yaml v4](https://pkg.go.dev/go.yaml.in/yaml/v4) with v3-compatible defaults. They parse each file once and check the same document for structural errors and unknown fields. Blank files, duplicate keys, null entries in configuration lists and additional documents fail validation. To clear a policy use `[]`. To clear all routes use `integrations: []`.
-- Each policy entry must name a configured integration. Use `callers: []` in an allowlist entry to block everyone for that integration. An integration without an allowlist entry has no allowlist restriction.
-
-Send `SIGHUP` or run with `-watch` to reload configuration and policies without dropping connections. Invalid updates leave the last valid configuration active.
-
-With `-watch`, the proxy registers local directories before the initial load. It groups event bursts into a single reload, including edits and atomic file replacements. If the operating system drops events due to queue overflow, the proxy reloads the files. Watch setup failures prevent startup. An unexpected watcher shutdown stops the process with an error.
-
-For Kubernetes projected ConfigMaps and Secrets, mount the whole volume. The watcher recognizes updates to the `..data` symlink. Kubernetes does not update individual `subPath` mounts after the pod starts.
-
-**Watched files** include local paths supplied through `-config`, `-allowlist` and `-denylist`. URL sources, including `file://`, and referenced files such as `tls_ca` bundles require a separate reload. Send `SIGHUP` after changing them.
-
-Remote sources require HTTPS except on loopback. The client accepts direct responses only, ignores cookies, and rejects URL userinfo and fragments. Signed query parameters are supported. Logs include only the URL origin. Set `-remote-fetch-timeout` to a positive duration (default 10&nbsp;seconds). Use an absolute `file:///` path without a query or fragment for a file URL.
-
----
+- **Files.** Use the [document formats and empty lists](configuration-overview.md) for intentional removals. Blank files, unknown fields, duplicate keys and null entries in configuration lists fail validation. Explicit sources and previously loaded policy files must remain readable. Use `-allowlist=` or `-denylist=` to skip local discovery.
+- **Watching.** The watcher groups edits and atomic replacements. For Kubernetes projected volumes, mount the directory so `..data` updates are visible. Watch setup failure or unexpected watcher shutdown stops the process. Queue overflow triggers a reload.
+- **Other sources.** Send `SIGHUP` for URL sources, including `file:///`, and referenced files such as `tls_ca` bundles. Remote HTTP sources require HTTPS outside loopback. Use a direct URL without credentials or fragments. Signed queries are supported. The proxy ignores cookies and logs only the origin.
 
 ## Resource tuning
 
-* **Redis support** – share [rate limits](rate-limiting.md#connecting-to-redis) with `-redis-addr` or `-redis-addr-ref`. Use `rediss://` for TLS. Remote credentials require TLS. Restart after changing the Redis secret or CA bundle.
-* **Body size limit** – `-max_body_size` limits request buffering for signature checks, policy checks and rewrites (default 10 MiB). A declared size over the limit fails inspection before reading. A positive declared length must match the inspected bytes. For unknown sizes the proxy reads at most one extra byte to detect overflow. Routes that stream without inspecting the body do not impose this buffer limit.
-
-Set `-max_body_size`, `-secret-refresh`, `-read-timeout` and `-write-timeout` to nonnegative values. Zero disables the corresponding limit or expiry. Negative values prevent startup.
-
----
+- `-max_body_size` bounds request buffering for signatures, policies and rewrites. The default is 10 MiB. Requests that need no inspection can stream past this limit. A positive declared length must match the inspected bytes.
+- Header and idle timeouts apply across HTTP versions. A shorter positive `-read-timeout` caps both. Header and idle timers do not impose a deadline on an active response stream or WebSocket.
+- `SIGINT` and `SIGTERM` start shutdown. The HTTP server has five seconds to drain before the process exits. Plan for long-lived clients to reconnect.
 
 ## Service flags
-
-AuthTranslator exposes several command‑line options:
 
 | Flag | Description |
 | ---- | ----------- |
@@ -90,12 +68,12 @@ AuthTranslator exposes several command‑line options:
 | `-redis-addr-ref` | Startup secret reference for the full Redis address, e.g. `env:REDIS_URL`. Mutually exclusive with `-redis-addr`. |
 | `-redis-ca` | Custom CA file for `rediss://` connections. An empty value uses system roots. |
 | `-redis-timeout` | positive timeout for Redis connection setup and commands (default `5s`) |
-| `-max_body_size` | maximum bytes buffered from request bodies; use `0` to disable |
-| `-secret-refresh` | refresh interval for cached secrets; `0` disables expiry |
+| `-max_body_size` | maximum bytes buffered from request bodies (`0` disables the limit) |
+| `-secret-refresh` | cache lifetime for request-time secrets (`0` disables expiry) |
 | `-read-header-timeout` | Positive request header timeout across HTTP versions (default `10s`) |
 | `-idle-timeout` | Positive idle keep-alive timeout (default `90s`) |
-| `-read-timeout` | HTTP server read timeout (default `0` - disabled) |
-| `-write-timeout` | HTTP server write timeout (default `0` - disabled) |
+| `-read-timeout` | HTTP server read timeout (default `0`, disabled) |
+| `-write-timeout` | HTTP server write timeout (default `0`, disabled) |
 | `-log-level` | log verbosity (`DEBUG`, `INFO`, `WARN`, `ERROR`) |
 | `-log-format` | log output format (`text` or `json`) |
 | `-version` | print the build version and exit |
@@ -107,42 +85,4 @@ AuthTranslator exposes several command‑line options:
 | `-metrics-pass-ref` | secret reference loaded once at startup, e.g. `file:/run/secrets/metrics` or `env:SCRAPE_PASSWORD`. Requires `-metrics-user`. |
 | `-metrics-pass` | direct password for `-metrics-user`. Mutually exclusive with `-metrics-pass-ref`. Visible in process arguments. |
 
----
-
-## Integration routing
-
-By default the proxy chooses an integration by matching the request's `Host`
-header to the names declared in `config.yaml`.  When clients cannot change the
-`Host` header, they may supply an `X-AT-Int` header instead.  Its value is treated
-the same as a host name and looked up case-insensitively.
-
-The header is ignored when the service starts with `-disable_x_at_int`.  Use
-`-x_at_int_host` to allow overrides only when the incoming `Host` matches a
-specific value.
-
-When header-based routing is enabled for the host, send at most one `X-AT-Int` with a valid integration name. For wildcard destinations see the [origin and query requirements](config-yaml.md). The proxy rejects CONNECT requests.
-
-A trusted gateway plugin may consume an inbound identity header during authentication. Before checking request policies the proxy discards `Forwarded`, `X-Real-IP` and `X-Forwarded-*`. The outbound request gets an `X-Forwarded-For` derived only from the direct peer. Do not use forwarded headers as authorization constraints.
-
-The proxy removes standard hop-by-hop fields from responses, including early hints, upgrades and trailers. It also removes fields named in the upstream `Connection` options visible to the transport. Keep private metadata out of response headers and trailers. When an HTTP/1.1 response includes `close` among those options, [Go's HTTP reader](https://go.dev/src/net/http/transfer.go) consumes the entire list before the proxy can identify custom field names.
-
-The header and idle timers apply to HTTP/1.1, HTTP/2 and HTTP/3. A shorter positive `-read-timeout` caps both. The timers do not set a deadline on an active response stream or an upgraded WebSocket.
-
----
-
-## Running tests
-
-Use the Makefile helpers before committing changes:
-
-```bash
-make precommit
-make test
-make tidy
-make ci
-make race
-```
-
-`make precommit` formats the code and vets the default build and all four example plugins. It also runs [golangci-lint v2](https://golangci-lint.run/docs/product/migration-guide/) when installed. The configuration enables `govet` with the `example` tag. Run `make vet` and `make lint` to repeat these checks without reformatting.
-`make ci` runs the precommit checks, tidies modules and executes the tests with coverage.
-
-GitHub Actions also runs `make race` on pull requests and pushes to `main`. It shuffles the suite, including example plugins, and checks for data races. The [Go race detector](https://go.dev/doc/articles/race_detector) requires cgo and a supported target. To reproduce a failure in `app`, copy the seed printed after `-test.shuffle` and run `go test -race -tags example -count=1 -shuffle=SEED ./app` with that value.
+See [development commands](../README.md#development) for tests, race detection and coverage.
