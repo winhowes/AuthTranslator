@@ -42,7 +42,9 @@ Remote sources require HTTPS except on loopback. The client accepts direct respo
 ## Resource tuning
 
 * **Redis support** – share [rate limits](rate-limiting.md#connecting-to-redis) with `-redis-addr` or `-redis-addr-ref`. Use `rediss://` for TLS. Remote credentials require TLS. Restart after changing the Redis secret or CA bundle.
-* **Body size limit** – adjust buffered request bytes with `-max_body_size` (default 10 MB, `0` disables the limit).
+* **Body size limit** – `-max_body_size` limits request buffering for signature checks, policy checks and rewrites (default 10 MiB). A declared size over the limit fails inspection before reading. A positive declared length must match the inspected bytes. For unknown sizes the proxy reads at most one extra byte to detect overflow. Routes that stream without inspecting the body do not impose this buffer limit.
+
+Set `-max_body_size`, `-secret-refresh`, `-read-timeout` and `-write-timeout` to nonnegative values. Zero disables the corresponding limit or expiry. Negative values prevent startup.
 
 ---
 

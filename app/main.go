@@ -1556,6 +1556,9 @@ func main() {
 	if *remoteFetchTimeout <= 0 {
 		log.Fatal("-remote-fetch-timeout must be positive")
 	}
+	if *maxBodySizeFlag < 0 || *secretRefresh < 0 || *readTimeout < 0 || *writeTimeout < 0 {
+		log.Fatal("-max_body_size, -secret-refresh, -read-timeout and -write-timeout must be nonnegative")
+	}
 	applyRemoteFetchTimeout()
 
 	authplugins.MaxBodySize = *maxBodySizeFlag

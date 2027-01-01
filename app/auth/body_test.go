@@ -165,10 +165,41 @@ func TestGetBodyPreservesClose(t *testing.T) {
 	}
 }
 
-func TestReadCloseMultiNilCloser(t *testing.T) {
-	rcm := readCloseMulti{}
-	if err := rcm.Close(); err != nil {
-		t.Fatalf("expected nil error, got %v", err)
+func TestGetBodySizeHint(t *testing.T) {
+	prev := MaxBodySize
+	t.Cleanup(func() { MaxBodySize = prev })
+	MaxBodySize = 2048
+	for _, tc := range []struct {
+		size int
+		hint int64
+	}{
+		{512, 512}, {2048, 2048}, {2048, 512}, {512, 2048}, {2049, 512},
+	} {
+		data := bytes.Repeat([]byte{'x'}, tc.size)
+		r := httptest.NewRequest("POST", "/", bytes.NewReader(data))
+		r.ContentLength = tc.hint
+		b, err := GetBody(r)
+		replay, readErr := io.ReadAll(r.Body)
+		if !bytes.Equal(replay, data) {
+			t.Fatalf("size %d hint %d: replayed %d bytes", tc.size, tc.hint, len(replay))
+		}
+		switch {
+		case int64(tc.size) > MaxBodySize:
+			if err != ErrBodyTooLarge || readErr != nil {
+				t.Errorf("overflow: %v, %v", err, readErr)
+			}
+		case int64(tc.size) != tc.hint:
+			if err == nil || readErr != err || b != nil {
+				t.Errorf("mismatched length: %v, %v", err, readErr)
+			}
+		default:
+			if err != nil || readErr != nil || !bytes.Equal(b, data) {
+				t.Errorf("length %d: %v, %v", tc.size, err, readErr)
+			}
+		}
+	}
+	if _, err := GetBody(&http.Request{ContentLength: 1, Body: http.NoBody}); err != io.ErrUnexpectedEOF {
+		t.Fatal("accepted missing request body")
 	}
 }
 
@@ -180,6 +211,9 @@ func TestGetBodyNilBody(t *testing.T) {
 	}
 	if len(b) != 0 {
 		t.Fatalf("expected empty body, got %q", string(b))
+	}
+	if r.Body == nil || r.Body.Close() != nil {
+		t.Fatal("missing body should be safe to close")
 	}
 }
 
@@ -255,5 +289,102 @@ func TestGetBodyMaximumLimit(t *testing.T) {
 	body, err := GetBody(r)
 	if err != nil || string(body) != "preserve me" {
 		t.Fatalf("body at maximum configured limit = %q, %v", body, err)
+	}
+}
+
+func BenchmarkGetBody(b *testing.B) {
+	for _, tc := range []struct {
+		name     string
+		size     int
+		declared int64
+		want     error
+	}{
+		{"empty", 0, 0, nil},
+		{"small", 256, 256, nil},
+		{"16KiB", 16 << 10, 16 << 10, nil},
+		{"1MiB", 1 << 20, 1 << 20, nil},
+		{"stream", 1 << 20, -1, nil},
+		{"over-limit", int(MaxBodySize + 1), MaxBodySize + 1, ErrBodyTooLarge},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			body := make([]byte, tc.size)
+			b.ReportAllocs()
+			for b.Loop() {
+				req := http.Request{Body: http.NoBody, ContentLength: tc.declared}
+				if tc.size > 0 {
+					req.Body = io.NopCloser(bytes.NewReader(body))
+				}
+				data, err := GetBody(&req)
+				if err != tc.want || err == nil && len(data) != tc.size {
+					b.Fatalf("read %d bytes: %v", len(data), err)
+				}
+				req.Body.Close()
+			}
+		})
+	}
+}
+
+// Return a complete chunk and its terminal status in a single call. The
+// proxy must not consult the source again after a terminal read.
+type terminalBody struct {
+	err    error
+	reads  int
+	closed bool
+}
+
+func (b *terminalBody) Read(p []byte) (int, error) {
+	b.reads++
+	if b.reads == 1 {
+		return copy(p, "first"), b.err
+	}
+	return copy(p, "later"), io.EOF
+}
+
+func (b *terminalBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestGetBodyReplaysTerminalRead(t *testing.T) {
+	for _, terminal := range []error{io.EOF, io.ErrUnexpectedEOF} {
+		source := &terminalBody{err: terminal}
+		r := &http.Request{Body: source, ContentLength: -1}
+		checked, err := GetBody(r)
+		var want error
+		if terminal != io.EOF {
+			want = terminal
+		}
+		if err != want || err == nil && string(checked) != "first" {
+			t.Fatalf("body check = %q, %v", checked, err)
+		}
+		replay, err := io.ReadAll(r.Body)
+		if err != want || string(replay) != "first" || source.reads != 1 {
+			t.Errorf("replay = %q, %v after %d source reads", replay, err, source.reads)
+		}
+		if err := r.Body.Close(); err != nil || !source.closed {
+			t.Fatal("source not closed")
+		}
+	}
+}
+
+func TestGetBodyLengthLimits(t *testing.T) {
+	previous := MaxBodySize
+	t.Cleanup(func() { MaxBodySize = previous })
+	MaxBodySize = 5
+	source := &terminalBody{err: io.EOF}
+	r := &http.Request{Body: source, ContentLength: 6}
+	if _, err := GetBody(r); err != ErrBodyTooLarge || source.reads != 0 || r.Body != source {
+		t.Fatalf("large declared length: %v after %d reads", err, source.reads)
+	}
+	for _, hint := range []int64{-1, 0, 2, 5} {
+		r := httptest.NewRequest("POST", "/", bytes.NewBufferString("abcdefghi"))
+		r.ContentLength = hint
+		if _, err := GetBody(r); err != ErrBodyTooLarge {
+			t.Fatalf("length %d: %v", hint, err)
+		}
+		replay, err := io.ReadAll(r.Body)
+		if err != nil || string(replay) != "abcdefghi" {
+			t.Errorf("length %d: replay=%q, %v", hint, replay, err)
+		}
 	}
 }
