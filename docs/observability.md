@@ -109,20 +109,18 @@ The proxy logs in structured **text** by default. Pass
 | `integration` | `"slack"`                                    | Integration block name              |
 | `caller_id`   | `"user-123"`                                 | Identifier from incoming plugin     |
 | `method`      | `"POST"`                                     | HTTP method (request log)           |
-| `path`        | `"/api/chat.postMessage"`                    | Request path (request log)          |
 | `status`      | `200`                                        | Upstream status code (response log) |
 
 Sample line (wrapped for readability):
 
 ```json
-{"time":"2025-05-29T07:00:12Z","level":"INFO","msg":"incoming request","method":"POST","integration":"slack","path":"/api/chat.postMessage","caller_id":"user-123"}
+{"time":"2025-05-29T07:00:12Z","level":"INFO","msg":"incoming request","method":"POST","integration":"slack","caller_id":"user-123"}
 {"time":"2025-05-29T07:00:12Z","level":"INFO","msg":"upstream response","integration":"slack","status":200}
 ```
 
-### Log level
+The default log level is `INFO`. Even with `-log-level DEBUG`, the built-in access log omits request paths, queries and header values. Denial events omit the matched path. Errors while copying an upstream response produce a generic warning with the integration name. URL credentials and service error messages can contain [sensitive data](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
 
-- Default: **INFO**
-- Override: run the proxy with `-log-level DEBUG` (adds request/response headers—secrets redacted)
+Use the configured `integration` name for request and response filters. Update filters that previously depended on `path` or `host`. Caller IDs and direct peer addresses may still appear. Keep credentials out of identifiers and restrict access to logs. Review custom plugins, ingress logs and upstream access logs separately.
 
 ---
 

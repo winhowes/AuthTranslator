@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -31,6 +32,16 @@ import (
 var parseURL = url.Parse
 
 var errWebSocketResponse = errors.New("invalid WebSocket response")
+
+// ReverseProxy can log raw errors while copying an upstream body after
+// response headers have been sent. Keep the signal without exposing URLs
+// or upstream data via the process-wide logger.
+type proxyErrorLog string
+
+func (integration proxyErrorLog) Write(message []byte) (int, error) {
+	logger.Warn("upstream proxy error", "integration", string(integration))
+	return len(message), nil
+}
 
 // ReverseProxy otherwise allocates a fresh 32 KiB copy buffer per response.
 const proxyBufferSize = 32 << 10
@@ -247,7 +258,11 @@ func prepareIntegration(i *Integration) error {
 	}
 	// proxyHandler resolves the destination exactly once, before signing.
 	// Rewrite runs after net/http has removed hop-by-hop and forwarding headers.
-	i.proxy = &httputil.ReverseProxy{Rewrite: rewriteProxyRequest, BufferPool: responseBuffers}
+	i.proxy = &httputil.ReverseProxy{
+		Rewrite:    rewriteProxyRequest,
+		BufferPool: responseBuffers,
+		ErrorLog:   log.New(proxyErrorLog(i.Name), "", 0),
+	}
 	i.proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		// Transport errors can include signed URLs, tokens and internal hosts.
 		reason, metric := "upstream request failed", "upstream_request_failed"

@@ -1215,7 +1215,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	cfg := configForRequest(host)
 	integ := cfg.integration
 	if integ == nil {
-		logger.Warn("no integration configured", "host", host)
+		logger.Warn("no integration configured")
 		metrics.IncRequest("unknown")
 		metrics.IncInternalResponse("unknown", http.StatusNotFound, internalReasonIntegrationNotFound)
 		w.Header().Set(upstreamErrorHeader, "false")
@@ -1237,7 +1237,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		p := authplugins.GetIncoming(cfg.Type)
 		id, ok := authplugins.AuthenticateRequest(p, r, cfg.parsed)
 		if !ok {
-			logger.Warn("authentication failed", "host", host, "remote", r.RemoteAddr)
+			logger.Warn("authentication failed", "integration", integ.Name, "remote", r.RemoteAddr)
 			metrics.IncAuthFailure(integ.Name)
 			metrics.IncInternalResponse(integ.Name, http.StatusUnauthorized, internalReasonIncomingAuthFailure)
 			w.Header().Set(upstreamErrorHeader, "false")
@@ -1254,7 +1254,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	logger.Info("incoming request", "method", r.Method, "integration", integ.Name, "path", r.URL.Path, "caller_id", callerID)
+	// URLs can contain credentials, including before a path replacement.
+	logger.Info("incoming request", "method", r.Method, "integration", integ.Name, "caller_id", callerID)
 
 	r = r.WithContext(metrics.WithCaller(r.Context(), callerID))
 	var limiterKey string
@@ -1263,7 +1264,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !integ.inLimiter.Allow(limiterKey) {
-		logger.Warn("caller exceeded rate limit", "caller", rateKey, "host", host)
+		logger.Warn("caller exceeded rate limit", "caller", rateKey, "integration", integ.Name)
 		metrics.IncRateLimit(integ.Name)
 		metrics.IncInternalResponse(integ.Name, http.StatusTooManyRequests, internalReasonCallerRateLimited)
 		if d := integ.inLimiter.RetryAfter(limiterKey); d > 0 {
@@ -1277,7 +1278,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !integ.outLimiter.Allow(integ.Name) {
-		logger.Warn("host exceeded rate limit", "host", host)
+		logger.Warn("integration exceeded rate limit", "integration", integ.Name)
 		metrics.IncRateLimit(integ.Name)
 		metrics.IncInternalResponse(integ.Name, http.StatusTooManyRequests, internalReasonIntegrationRateLimited)
 		if d := integ.outLimiter.RetryAfter(integ.Name); d > 0 {
@@ -1300,8 +1301,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	// Policies must not treat arbitrary client forwarding claims as verified.
 	stripForwardingHeaders(r.Header)
 	check := requestCheck{r: r}
-	if blocked, reason := check.denied(cfg.deny, callerID); blocked {
-		logger.Warn("request denied by denylist", "integration", integ.Name, "caller_id", callerID, "reason", reason)
+	if blocked, _ := check.denied(cfg.deny, callerID); blocked {
+		logger.Warn("request denied by denylist", "integration", integ.Name, "caller_id", callerID)
 		metrics.IncInternalResponse(integ.Name, http.StatusForbidden, internalReasonDenylistMatch)
 		w.Header().Set(errorReasonHeader, "denylist matched")
 		w.Header().Set(upstreamErrorHeader, "false")
@@ -1419,7 +1420,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		proxy = integ.webSocketProxy
 	}
 	proxy.ServeHTTP(rec, r)
-	logger.Info("upstream response", "host", host, "status", rec.status)
+	logger.Info("upstream response", "integration", integ.Name, "status", rec.status)
 }
 
 func integrationRateLimitKey(integrationName, callerKey string) string {

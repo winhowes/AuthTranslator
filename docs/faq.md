@@ -104,4 +104,4 @@ Not built‑in. Most users expose Prometheus metrics to Grafana.
 
 ### 14 How do I log request/response headers for debugging?
 
-Run the proxy with `-log-level DEBUG`. Secrets are automatically redacted.
+The [built-in logs](observability.md) omit request and response header values at every log level. To check credential translation, use a local test upstream with synthetic credentials.
