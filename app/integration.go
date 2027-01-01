@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -225,6 +226,8 @@ type Integration struct {
 	webSocketProxy *httputil.ReverseProxy
 
 	destinationQuery          url.Values
+	destinationFields         int
+	customQueryLimit          bool
 	requiresDestinationHeader bool
 	wildcardHostPattern       string
 }
@@ -250,6 +253,11 @@ func prepareIntegration(i *Integration) error {
 	}
 	i.destinationURL = u
 	i.destinationQuery = u.Query()
+	i.destinationFields = 0
+	if u.RawQuery != "" {
+		i.destinationFields = strings.Count(u.RawQuery, "&") + 1
+	}
+	i.customQueryLimit = strings.Contains(os.Getenv("GODEBUG"), "urlmaxqueryparams=")
 	i.requiresDestinationHeader = strings.Contains(u.Hostname(), "*")
 	i.wildcardHostPattern = ""
 	if i.requiresDestinationHeader {
@@ -521,34 +529,77 @@ func (i *Integration) resolveRequestDestination(r *http.Request) (*url.URL, erro
 	return &resolved, nil
 }
 
-// Reject query input that would be discarded or re-encoded by the reverse
-// proxy. A caller cannot add another value to a key fixed by the integration.
+// Reject malformed queries before credentials are added. Validate the
+// combined field count, including empty fields, before the reverse proxy
+// could silently replace an over-limit query with an empty string.
 func (i *Integration) acceptsQuery(check *requestCheck) bool {
 	raw := check.r.URL.RawQuery
 	if raw == "" {
 		return true
 	}
-	// net/http and net/url default to 10,000 parameters. Check the joined
-	// query before the transport can replace it with an empty one.
-	count := strings.Count(raw, "&") + 1
-	if len(i.destinationQuery) > 0 {
-		count += strings.Count(i.destinationURL.RawQuery, "&") + 1
-	}
-	if count > 10_000 {
+	if i.customQueryLimit {
+		// Delegate custom limits to Go, including explicitly raised limits.
+		if i.destinationFields == 0 {
+			return check.parseQuery() == nil
+		}
+		if _, err := url.ParseQuery(i.destinationURL.RawQuery + "&" + raw); err != nil {
+			return false
+		}
+	} else if strings.Count(raw, "&")+1+i.destinationFields > 10_000 {
 		return false
 	}
-	if len(i.destinationQuery) == 0 && !strings.ContainsAny(raw, ";%") {
+
+	if check.query != nil {
+		// Reuse the policy decoder, including a previous failed parse.
+		if check.queryErr != nil {
+			return false
+		}
+		for key := range i.destinationQuery {
+			if check.query.Has(key) {
+				return false
+			}
+		}
 		return true
 	}
-	if check.parseQuery() != nil {
+
+	// No policy needed the values. Validate syntax in place and only
+	// unescape names if the destination has fixed keys to protect.
+	if !validQueryEncoding(raw) {
 		return false
 	}
-	for key := range i.destinationQuery {
-		if check.query.Has(key) {
-			return false
+	if len(i.destinationQuery) > 0 {
+		for field := range strings.SplitSeq(raw, "&") {
+			if field == "" {
+				continue
+			}
+			name, _, _ := strings.Cut(field, "=")
+			key, _ := url.QueryUnescape(name) // escapes checked above
+			if i.destinationQuery.Has(key) {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+func validQueryEncoding(raw string) bool {
+	if strings.IndexByte(raw, ';') >= 0 {
+		return false
+	}
+	for {
+		i := strings.IndexByte(raw, '%')
+		if i < 0 {
+			return true
+		}
+		if i+2 >= len(raw) || !isHex(raw[i+1]) || !isHex(raw[i+2]) {
+			return false
+		}
+		raw = raw[i+3:]
+	}
+}
+
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'A' <= c && c <= 'F' || 'a' <= c && c <= 'f'
 }
 
 func stripForwardingHeaders(h http.Header) {
@@ -562,6 +613,14 @@ func stripForwardingHeaders(h http.Header) {
 }
 
 func rewriteProxyRequest(pr *httputil.ProxyRequest) {
+	// With a custom urlmaxqueryparams Go re-encodes even valid queries.
+	// Preserve order, bare keys and exact escaping for signed URLs. If a
+	// plugin changed the query, never restore input that Go cannot parse.
+	if raw := pr.In.URL.RawQuery; raw != pr.Out.URL.RawQuery {
+		if _, err := url.ParseQuery(raw); err == nil {
+			pr.Out.URL.RawQuery = raw
+		}
+	}
 	// Trust only the direct peer. Do not delegate client-supplied forwarding
 	// assertions (including custom X-Forwarded-* fields) to the upstream.
 	stripForwardingHeaders(pr.Out.Header)
