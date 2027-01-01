@@ -417,7 +417,11 @@ func TestEscapedSegmentPolicy(t *testing.T) {
 	} {
 		r := httptest.NewRequest("GET", tc.target, nil)
 		rule := CallRule{Path: tc.pattern, Methods: map[string]RequestConstraint{"GET": {}}}
-		normalizeRule(&rule)
+		rules, err := compileRules("*", []CallRule{rule}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule = rules[0]
 		check := requestCheck{r: r}
 		denied, _ := check.denied(map[string][]CallRule{"*": {rule}}, "alice")
 		_, allowed, _ := check.allowed("test", map[string]CallerConfig{"*": {Rules: []CallRule{rule}}}, "alice", r.URL.Path, "GET")

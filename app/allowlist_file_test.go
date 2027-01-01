@@ -164,7 +164,7 @@ func TestLoadParameterlessCapabilityFromCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateAllowlistEntries(entries); err != nil {
+	if _, err := compileAllowlists(entries); err != nil {
 		t.Fatal(err)
 	}
 	if len(entries) != 1 || len(entries[0].Callers) != 1 || len(entries[0].Callers[0].Capabilities) != 1 || entries[0].Callers[0].Capabilities[0].Params != nil {
@@ -185,7 +185,7 @@ func TestExplicitEmptyRulesOverrideWildcard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateAllowlistEntries(entries); err != nil {
+	if _, err := compileAllowlists(entries); err != nil {
 		t.Fatal(err)
 	}
 	callers, err := buildAllowlist("example", entries[0].Callers)

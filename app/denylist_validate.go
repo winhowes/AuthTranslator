@@ -5,23 +5,24 @@ import (
 	"strings"
 )
 
-func validateDenylistEntries(entries []DenylistEntry) error {
-	seen := make(map[string]struct{})
+func compileDenylists(entries []DenylistEntry) (map[string]map[string][]CallRule, error) {
+	result := make(map[string]map[string][]CallRule, len(entries))
 	for i, e := range entries {
 		name := strings.ToLower(e.Integration)
 		if name == "" {
-			return fmt.Errorf("denylist entry %d missing integration", i)
+			return nil, fmt.Errorf("denylist entry %d missing integration", i)
 		}
 		if !nameRegexp.MatchString(name) || e.Callers == nil {
-			return fmt.Errorf("denylist entry %d requires a valid integration and a callers list", i)
+			return nil, fmt.Errorf("denylist entry %d requires a valid integration and a callers list", i)
 		}
-		if _, dup := seen[name]; dup {
-			return fmt.Errorf("duplicate integration %s in denylist", name)
+		if _, dup := result[name]; dup {
+			return nil, fmt.Errorf("duplicate integration %s in denylist", name)
 		}
-		seen[name] = struct{}{}
-		if err := validateDenylistCallers(name, e.Callers); err != nil {
-			return fmt.Errorf("integration %s: %w", name, err)
+		callers, err := buildDenylistForReload(name, e.Callers)
+		if err != nil {
+			return nil, fmt.Errorf("integration %s: %w", name, err)
 		}
+		result[name] = callers
 	}
-	return nil
+	return result, nil
 }

@@ -303,38 +303,28 @@ func reload() error {
 	if err != nil {
 		return fmt.Errorf("failed to load allowlist: %w", err)
 	}
-	if err := validateAllowlistEntries(entries); err != nil {
+	newAllowlists, err := compileAllowlists(entries)
+	if err != nil {
 		return fmt.Errorf("invalid allowlist: %w", err)
 	}
-	newAllowlists := make(map[string]map[string]CallerConfig, len(entries))
-	for _, al := range entries {
-		if !names[strings.ToLower(al.Integration)] {
-			return fmt.Errorf("allowlist refers to unknown integration %q", al.Integration)
+	for name := range newAllowlists {
+		if !names[name] {
+			return fmt.Errorf("allowlist refers to unknown integration %q", name)
 		}
-		callers, err := buildAllowlistForReload(al.Integration, al.Callers)
-		if err != nil {
-			return fmt.Errorf("failed to load allowlist for %s: %w", al.Integration, err)
-		}
-		newAllowlists[strings.ToLower(al.Integration)] = callers
 	}
 
 	drules, err := loadPolicy("denylist", *denylistFile, *denylistURL, reloadState.denyLoaded, loadDenylists)
 	if err != nil {
 		return fmt.Errorf("failed to load denylist: %w", err)
 	}
-	if err := validateDenylistEntries(drules); err != nil {
+	newDenylists, err := compileDenylists(drules)
+	if err != nil {
 		return fmt.Errorf("invalid denylist: %w", err)
 	}
-	newDenylists := make(map[string]map[string][]CallRule, len(drules))
-	for _, dl := range drules {
-		if !names[strings.ToLower(dl.Integration)] {
-			return fmt.Errorf("denylist refers to unknown integration %q", dl.Integration)
+	for name := range newDenylists {
+		if !names[name] {
+			return fmt.Errorf("denylist refers to unknown integration %q", name)
 		}
-		callers, err := buildDenylistForReload(dl.Integration, dl.Callers)
-		if err != nil {
-			return fmt.Errorf("failed to load denylist for %s: %w", dl.Integration, err)
-		}
-		newDenylists[strings.ToLower(dl.Integration)] = callers
 	}
 
 	// Build new integration set without mutating the existing one so we can

@@ -4,14 +4,14 @@ import "testing"
 
 func TestValidateDenylistEntriesDuplicateIntegration(t *testing.T) {
 	entries := []DenylistEntry{{Integration: "a", Callers: []DenylistCaller{}}, {Integration: "a", Callers: []DenylistCaller{}}}
-	if err := validateDenylistEntries(entries); err == nil {
+	if _, err := compileDenylists(entries); err == nil {
 		t.Fatal("expected duplicate integration error")
 	}
 }
 
 func TestValidateDenylistEntriesMissingIntegration(t *testing.T) {
 	entries := []DenylistEntry{{Integration: ""}}
-	if err := validateDenylistEntries(entries); err == nil {
+	if _, err := compileDenylists(entries); err == nil {
 		t.Fatal("expected missing integration error")
 	}
 }
@@ -21,7 +21,7 @@ func TestValidateDenylistEntriesDuplicateCaller(t *testing.T) {
 		Integration: "dup",
 		Callers:     []DenylistCaller{{ID: "a"}, {ID: "a"}},
 	}}
-	if err := validateDenylistEntries(entries); err == nil {
+	if _, err := compileDenylists(entries); err == nil {
 		t.Fatal("expected duplicate caller error")
 	}
 }
@@ -34,7 +34,7 @@ func TestValidateDenylistEntriesInvalidRule(t *testing.T) {
 			Rules: []CallRule{{Methods: map[string]RequestConstraint{"GET": {}}}},
 		}},
 	}}
-	if err := validateDenylistEntries(entries); err == nil {
+	if _, err := compileDenylists(entries); err == nil {
 		t.Fatal("expected invalid rule error")
 	}
 }
@@ -50,7 +50,7 @@ func TestValidateDenylistEntries(t *testing.T) {
 			}},
 		}},
 	}}
-	if err := validateDenylistEntries(entries); err != nil {
+	if _, err := compileDenylists(entries); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
