@@ -285,7 +285,7 @@ func (g *GoogleOIDCAuth) Authenticate(ctx context.Context, r *http.Request, para
 		}
 		return getKey(ctx, kid)
 	})
-	if err != nil {
+	if err != nil || !authplugins.ConfirmCertificate(r, claims.MapClaims, false) {
 		return false
 	}
 	issuer, err := claims.GetIssuer()

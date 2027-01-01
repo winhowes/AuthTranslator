@@ -25,6 +25,12 @@ The proxy [introspects](https://www.rfc-editor.org/rfc/rfc7662) once per request
 - Set `issuer` and `audience` to check both values. All `required_scopes` must appear as individual entries in `scope`. Supplied `exp`, `nbf`, `iat` and bearer token type must be valid.
 - An inactive token or failed introspection returns 401. Policy denial returns 403 before any exchange.
 
+### Certificate-bound tokens
+
+For incoming `oauth2` or `jwt`, configure [listener TLS](runtime.md#tls-listeners) with `-client-ca`. AuthTranslator matches the issuer's [`cnf.x5t#S256`](https://www.rfc-editor.org/rfc/rfc8705#section-3) to the caller's verified leaf certificate. Forwarded headers cannot supply this proof. The token still identifies the caller.
+
+Ordinary tokens without `cnf` also work by default. Set `require_certificate_binding: true` under `params` to accept only bound tokens. Malformed or unsupported proofs, including DPoP, fail authentication.
+
 ## Obtain an upstream token
 
 ```yaml

@@ -19,25 +19,29 @@ type Introspection struct{}
 
 type incomingParams struct {
 	clientParams
-	IntrospectionURL string   `json:"introspection_url"`
-	Header           string   `json:"header"`
-	Prefix           string   `json:"prefix"`
-	Issuer           string   `json:"issuer"`
-	Audience         string   `json:"audience"`
-	CallerClaim      string   `json:"caller_claim"`
-	RequiredScopes   []string `json:"required_scopes"`
-	scopeIndex       map[string]int
-	validator        *jose.Validator
+	IntrospectionURL          string   `json:"introspection_url"`
+	Header                    string   `json:"header"`
+	Prefix                    string   `json:"prefix"`
+	Issuer                    string   `json:"issuer"`
+	Audience                  string   `json:"audience"`
+	CallerClaim               string   `json:"caller_claim"`
+	RequiredScopes            []string `json:"required_scopes"`
+	RequireCertificateBinding bool     `json:"require_certificate_binding"`
+	scopeIndex                map[string]int
+	validator                 *jose.Validator
 }
 
 func (p *incomingParams) IncomingFields() authplugins.IncomingFields {
-	return authplugins.IncomingFields{Headers: []string{p.Header}, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true}
+	return authplugins.IncomingFields{
+		Headers: []string{p.Header}, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true,
+		RequiresClientCertificate: p.RequireCertificateBinding,
+	}
 }
 
 func (*Introspection) Name() string             { return "oauth2" }
 func (*Introspection) RequiredParams() []string { return []string{"introspection_url"} }
 func (*Introspection) OptionalParams() []string {
-	return []string{"client_id", "client_secret", "client_auth", "client_assertion", "tls_ca", "tls_cert", "tls_key", "header", "prefix", "issuer", "audience", "caller_claim", "required_scopes"}
+	return []string{"client_id", "client_secret", "client_auth", "client_assertion", "tls_ca", "tls_cert", "tls_key", "header", "prefix", "issuer", "audience", "caller_claim", "require_certificate_binding", "required_scopes"}
 }
 
 func (*Introspection) ParseParams(m map[string]any) (any, error) {
@@ -91,6 +95,11 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 	if !ok || !credentials.ValidToken(token) {
 		return false
 	}
+	// Avoid a remote introspection call when proof is mandatory
+	// and the connection cannot satisfy it. Recheck at confirmation time.
+	if p.RequireCertificateBinding && authplugins.VerifiedClientCertificate(r) == nil {
+		return false
+	}
 	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}}
 	req, err := p.newRequest(ctx, p.IntrospectionURL, form)
 	if err != nil {
@@ -100,7 +109,7 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 	if _, failed := claims["error"]; err != nil || claims["active"] != true || failed {
 		return false
 	}
-	if !authplugins.ValidNumericDates(claims) {
+	if !authplugins.ValidNumericDates(claims) || !authplugins.ConfirmCertificate(r, claims, p.RequireCertificateBinding) {
 		return false
 	}
 	if err := p.validator.Validate(jose.MapClaims(claims)); err != nil {

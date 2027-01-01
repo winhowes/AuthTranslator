@@ -35,7 +35,7 @@ The proxy removes hop-by-hop fields from upstream responses, early hints, upgrad
 
 Supply `-tls-cert` and `-tls-key` together. Enable HTTP/3 with `-enable-http3` on a TLS listener. HTTP/3 early data is disabled.
 
-For [incoming mTLS](auth-plugins.md#inbound-mtls), set `-client-ca` to a trusted PEM bundle. The listener requests a certificate and verifies it when present. Routes using `mtls` require a verified certificate. This applies to HTTP/1.1, HTTP/2, HTTP/3 and WebSocket handshakes. Restart to rotate listener certificates, keys or trust roots.
+For [incoming mTLS](auth-plugins.md#inbound-mtls) or [certificate-bound tokens](oauth2.md#certificate-bound-tokens), set `-client-ca` to a trusted PEM bundle. The listener requests a certificate and verifies it when present. Routes using `mtls` require a verified certificate. This applies to HTTP/1.1, HTTP/2, HTTP/3 and WebSocket handshakes. Restart to rotate listener certificates, keys or trust roots.
 
 ## Hot reload
 
@@ -66,7 +66,7 @@ Send `SIGHUP` after replacing related files or enable `-watch` for local paths. 
 | `-disable_x_at_int` | ignore the `X-AT-Int` header |
 | `-x_at_int_host` | only respect `X-AT-Int` when this host is requested |
 | `-tls-cert` and `-tls-key` | TLS certificate and key to serve HTTPS |
-| `-client-ca` | PEM trust bundle for inbound `mtls` authentication. Requires the server certificate and key. |
+| `-client-ca` | PEM trust bundle for caller certificates. Requires the server certificate and key. |
 | `-redis-addr` | Direct Redis address. Accepts `host:port` or a `redis://` or `rediss://` URL. Visible in process arguments. |
 | `-redis-addr-ref` | Startup secret reference for the full Redis address, e.g. `env:REDIS_URL`. Mutually exclusive with `-redis-addr`. |
 | `-redis-ca` | Custom CA file for `rediss://` connections. An empty value uses system roots. |

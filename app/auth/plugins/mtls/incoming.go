@@ -2,11 +2,9 @@ package mtls
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
 )
@@ -15,6 +13,10 @@ import (
 type mtlsParams struct {
 	Subjects []string `json:"subjects"`
 	Identity string   `json:"identity"`
+}
+
+func (*mtlsParams) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{RequiresClientCertificate: true}
 }
 
 type MTLSAuth struct{}
@@ -59,12 +61,8 @@ func (m *MTLSAuth) AuthenticateCaller(_ context.Context, r *http.Request, p any)
 // certificate or a certificate elsewhere in the chain is not an identity.
 func (m *MTLSAuth) Identify(r *http.Request, p interface{}) (string, bool) {
 	cfg, ok := p.(*mtlsParams)
-	state := r.TLS
-	if !ok || cfg == nil || state == nil || len(state.PeerCertificates) == 0 || state.PeerCertificates[0] == nil {
-		return "", false
-	}
-	leaf := state.PeerCertificates[0]
-	if !hasCurrentChain(leaf, state.VerifiedChains, time.Now()) {
+	leaf := authplugins.VerifiedClientCertificate(r)
+	if !ok || cfg == nil || leaf == nil {
 		return "", false
 	}
 	name := leaf.Subject.CommonName
@@ -79,25 +77,6 @@ func (m *MTLSAuth) Identify(r *http.Request, p interface{}) (string, bool) {
 		return "", false
 	}
 	return name, true
-}
-
-// HTTP/2 and HTTP/3 reuse connections beyond the initial handshake.
-// Require at least one verified path to the peer that is still current,
-// including its intermediates and trust anchor.
-func hasCurrentChain(peer *x509.Certificate, chains [][]*x509.Certificate, now time.Time) bool {
-chainsLoop:
-	for _, chain := range chains {
-		if len(chain) == 0 || chain[0] == nil || (chain[0] != peer && (len(peer.Raw) == 0 || !peer.Equal(chain[0]))) {
-			continue
-		}
-		for _, cert := range chain {
-			if cert == nil || now.Before(cert.NotBefore) || !cert.NotAfter.IsZero() && !now.Before(cert.NotAfter) {
-				continue chainsLoop
-			}
-		}
-		return true
-	}
-	return false
 }
 
 func init() { authplugins.RegisterIncoming(&MTLSAuth{}) }

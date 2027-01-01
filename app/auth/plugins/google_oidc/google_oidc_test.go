@@ -202,23 +202,20 @@ func TestGoogleOIDCParseParamsUnknownField(t *testing.T) {
 }
 
 func makeToken(aud, sub string, exp int64, key *rsa.PrivateKey, kid string) string {
-	headerBytes, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid})
-	header := base64.RawURLEncoding.EncodeToString(headerBytes)
-	payloadBytes, _ := json.Marshal(map[string]interface{}{"iss": "https://accounts.google.com", "aud": aud, "sub": sub, "exp": exp})
-	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
-	signingInput := header + "." + payload
-	h := sha256.Sum256([]byte(signingInput))
-	sig, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, h[:])
-	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+	return makeTokenOptionalExp(aud, sub, &exp, key, kid)
 }
 
 func makeTokenOptionalExp(aud, sub string, exp *int64, key *rsa.PrivateKey, kid string) string {
-	headerBytes, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid})
-	header := base64.RawURLEncoding.EncodeToString(headerBytes)
-	claims := map[string]interface{}{"iss": "https://accounts.google.com", "aud": aud, "sub": sub}
+	claims := map[string]any{"iss": "https://accounts.google.com", "aud": aud, "sub": sub}
 	if exp != nil {
 		claims["exp"] = *exp
 	}
+	return signIDToken(claims, key, kid)
+}
+
+func signIDToken(claims map[string]any, key *rsa.PrivateKey, kid string) string {
+	headerBytes, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid})
+	header := base64.RawURLEncoding.EncodeToString(headerBytes)
 	payloadBytes, _ := json.Marshal(claims)
 	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
 	signingInput := header + "." + payload
@@ -276,6 +273,13 @@ func TestGoogleOIDCIncomingAuth(t *testing.T) {
 	}
 	if !p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected authentication to succeed")
+	}
+	bound := signIDToken(map[string]any{
+		"iss": "https://accounts.google.com", "aud": "aud1", "sub": "user1", "exp": time.Now().Add(time.Hour).Unix(),
+		"cnf": map[string]any{"jkt": "key"},
+	}, key, kid)
+	if p.Authenticate(t.Context(), &http.Request{Header: http.Header{"Authorization": {"Bearer " + bound}}}, cfg) {
+		t.Fatal("accepted a sender-constrained ID token as a bearer credential")
 	}
 	// Simulate signing key rotation between authentication and identification.
 	keyCache.mu.Lock()
