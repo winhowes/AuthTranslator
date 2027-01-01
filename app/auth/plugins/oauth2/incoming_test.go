@@ -53,6 +53,27 @@ func TestIntrospectionValidation(t *testing.T) {
 	}
 }
 
+func TestIntrospectionRequiresClientCredential(t *testing.T) {
+	resetCache()
+	t.Setenv("UNAVAILABLE_INTROSPECTION_KEY", "")
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("submitted caller token without the configured client credential")
+		return nil, nil
+	})})
+	p := Introspection{}
+	cfg, err := p.ParseParams(map[string]any{
+		"introspection_url": "https://auth.example/introspect",
+		"client_id":         "resource", "client_secret": "env:UNAVAILABLE_INTROSPECTION_KEY",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &http.Request{Header: http.Header{"Authorization": {"Bearer caller"}}}
+	if p.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("accepted an unverified caller")
+	}
+}
+
 func TestIntrospectionCallerAndRevocation(t *testing.T) {
 	resetCache()
 	t.Setenv("OAUTH_RS", "s: +&")

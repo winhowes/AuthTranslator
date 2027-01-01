@@ -86,7 +86,11 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 		return false
 	}
 	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}}
-	claims, err := p.post(ctx, p.IntrospectionURL, form)
+	req, err := p.newRequest(ctx, p.IntrospectionURL, form)
+	if err != nil {
+		return false
+	}
+	claims, err := post(req)
 	if _, failed := claims["error"]; err != nil || claims["active"] != true || failed {
 		return false
 	}

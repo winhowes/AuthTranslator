@@ -1054,7 +1054,7 @@ func TestOAuth2EndpointBoundaries(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := (&clientParams{}).post(ctx, "https://auth.example/token", nil); !errors.Is(err, context.Canceled) {
+	if _, err := (&clientParams{}).newRequest(ctx, "https://auth.example/token", nil); !errors.Is(err, context.Canceled) {
 		t.Fatal("did not propagate cancellation", err)
 	}
 }
@@ -1254,6 +1254,14 @@ func TestOAuth2RotationSurvivesCallerCancellation(t *testing.T) {
 }
 
 func TestOAuth2RotationIsBoundedAndQueuedCallsCancel(t *testing.T) {
+	for name, cancelOwner := range map[string]bool{"owner waits": false, "owner disconnects": true} {
+		t.Run(name, func(t *testing.T) {
+			testRotationTimeout(t, cancelOwner)
+		})
+	}
+}
+
+func testRotationTimeout(t *testing.T, cancelOwner bool) {
 	synctest.Test(t, func(t *testing.T) {
 		resetCache()
 		t.Setenv("TIMED_SEED", "seed")
@@ -1285,15 +1293,32 @@ func TestOAuth2RotationIsBoundedAndQueuedCallsCancel(t *testing.T) {
 		}
 		start := time.Now()
 		result := make(chan error, 1)
-		go func() { result <- submit(t.Context()) }()
+		owner, disconnect := context.WithCancel(t.Context())
+		defer disconnect()
+		go func() { result <- submit(owner) }()
 		<-started
+		live := make(chan error, 12)
+		for range cap(live) {
+			go func() { live <- submit(t.Context()) }()
+		}
+		synctest.Wait()
+		want := context.DeadlineExceeded
+		if cancelOwner {
+			disconnect()
+			want = context.Canceled
+		}
 		queued, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 		defer cancel()
 		if err := submit(queued); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != time.Millisecond {
 			t.Fatalf("queued caller failed to cancel promptly: %v", err)
 		}
-		if err := <-result; !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 5*time.Second || calls.Load() != 1 {
+		if err := <-result; !errors.Is(err, want) || time.Since(start) != 5*time.Second || calls.Load() != 1 {
 			t.Fatalf("expected a single bounded refresh: %v", err)
+		}
+		for range cap(live) {
+			if err := <-live; !errors.Is(err, context.DeadlineExceeded) || calls.Load() != 1 {
+				t.Fatalf("waiters retried a timed out refresh, calls=%d, error=%v", calls.Load(), err)
+			}
 		}
 	})
 }
@@ -1361,5 +1386,37 @@ func TestOAuth2ExchangeChecksIssuedType(t *testing.T) {
 		if (err == nil) != test.valid || !test.valid && r.Header.Get("Authorization") != "" {
 			t.Errorf("unexpected exchange for %+v: %v", test, err)
 		}
+	}
+}
+
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c cancelOnClose) Close() error {
+	c.cancel()
+	return c.ReadCloser.Close()
+}
+
+func TestCanceledExchangeDoesNotAttachCredential(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Cancel after the provider has returned a valid response, while the
+	// HTTP client is releasing its body and before the upstream handoff.
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		resp := oauthResponse(`{"access_token":"delegated","token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token"}`)
+		resp.Body = cancelOnClose{resp.Body, cancel}
+		return resp, nil
+	})})
+	p := OAuth2{}
+	cfg, err := p.ParseParams(map[string]any{"token_url": "https://auth.example/exchange", "grant_type": "token_exchange", "subject_token_from_caller": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := (&http.Request{Header: http.Header{}}).WithContext(metrics.WithCaller(ctx, "subject"))
+	authplugins.SetVerifiedToken(r, cfg.(*oauth2Params), "inbound", "subject")
+	if err := p.AddAuth(r.Context(), r, cfg); !errors.Is(err, context.Canceled) || r.Header.Get("Authorization") != "" {
+		t.Fatalf("canceled exchange: %v", err)
 	}
 }

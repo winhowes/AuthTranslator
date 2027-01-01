@@ -118,7 +118,7 @@ func credential(ctx context.Context, ref, field string) (string, error) {
 	return value, nil
 }
 
-func (c *clientParams) post(ctx context.Context, endpoint string, form url.Values) (map[string]any, error) {
+func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url.Values) (*http.Request, error) {
 	var secret string
 	if c.signer != nil {
 		assertion, err := c.signer.Sign(ctx, "")
@@ -143,15 +143,6 @@ func (c *clientParams) post(ctx context.Context, endpoint string, form url.Value
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if form.Get("grant_type") == "refresh_token" {
-		// The issuer can retire the old refresh token as soon as the POST
-		// arrives. Complete this exchange, even if the initiating caller
-		// goes away, so later requests can use the replacement. Waiting for
-		// the rotation gate and resolving credentials stay cancelable.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), providerTimeout)
-		defer cancel()
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, errors.New("cannot build OAuth request")
@@ -162,6 +153,10 @@ func (c *clientParams) post(ctx context.Context, endpoint string, form url.Value
 		// RFC 6749 section 2.3.1 encodes both components before HTTP Basic.
 		req.SetBasicAuth(url.QueryEscape(c.ClientID), url.QueryEscape(secret))
 	}
+	return req, nil
+}
+
+func post(req *http.Request) (map[string]any, error) {
 	body, _, err := credentials.Request(HTTPClient, req)
 	if err != nil {
 		return nil, err

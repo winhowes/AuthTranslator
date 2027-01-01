@@ -31,9 +31,19 @@ type cachedSecret struct {
 
 // One load per secret per cache generation. Closing done publishes the result.
 type secretLoad struct {
-	done  chan struct{}
-	value string
-	err   error
+	done     chan struct{}
+	value    string
+	err      error
+	canceled bool
+}
+
+// A provider can complete after its caller disconnects. Publish a valid
+// value to the cache and live waiters, but not to the canceled caller.
+func (call *secretLoad) result(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return call.value, call.err
 }
 
 var secretCache = struct {
@@ -130,9 +140,13 @@ func LoadValue(ctx context.Context, ref string) (string, error) {
 				call.value, call.err = p.Load(ctx, id)
 				if call.err != nil {
 					call.value = ""
+					// A provider timeout belongs to the whole group. Only
+					// retry a failed load when its owning request went away,
+					// even if the provider redacted the cancellation.
+					call.canceled = ctx.Err() != nil
 				}
 				call.finish(ref)
-				return call.value, call.err
+				return call.result(ctx)
 			}
 		}
 		call := entry.pending
@@ -143,8 +157,8 @@ func LoadValue(ctx context.Context, ref string) (string, error) {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-call.done:
-			if !errors.Is(call.err, context.Canceled) && !errors.Is(call.err, context.DeadlineExceeded) {
-				return call.value, call.err
+			if !call.canceled {
+				return call.result(ctx)
 			}
 		}
 	}
