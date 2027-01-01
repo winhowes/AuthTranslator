@@ -14,6 +14,12 @@ The helpers accept one YAML document up to 16 MiB. They reject malformed or empt
 
 ---
 
+After editing files, [validate the result](runtime.md#check-configuration-before-starting) with the proxy itself. This also checks generated capabilities against the configured integration names.
+
+```bash
+go run ./app -check -config config.yaml -allowlist allowlist.yaml
+```
+
 ## 1  Installing (optional)
 
 You can run directly with `go run`, but for faster iteration:

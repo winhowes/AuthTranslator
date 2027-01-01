@@ -1452,7 +1452,8 @@ func TestMainReloadFailure(t *testing.T) {
 }
 
 func writeTempFile(t *testing.T, data string) string {
-	f, err := os.CreateTemp("", "cfg*.yaml")
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "cfg*.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2369,5 +2370,102 @@ func TestMainRedisAddressReference(t *testing.T) {
 	}
 	if calls.Load() != 1 || len(cache.DB(4).Keys()) != 1 || len(cache.DB(0).Keys()) != 0 {
 		t.Fatal("expected one upstream request and one counter in DB 4")
+	}
+}
+
+func TestMainCheckConfiguration(t *testing.T) {
+	run := func(config, allow, deny string, extra ...string) (string, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		cmd := runMainCmdContext(ctx, "-check", "-watch", "-addr", "not-a-listener", "-config", config, "-allowlist", allow, "-denylist", deny)
+		cmd.Args = append(cmd.Args, extra...)
+		cmd.Env = append(cmd.Env, "GO_TEST_CLOSED_WATCH=1")
+		output, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			t.Fatalf("configuration check tried to serve: %v", ctx.Err())
+		}
+		return strings.Join(strings.Fields(string(output)), " "), err
+	}
+	config := writeTempFile(t, `integrations:
+  - name: Public
+    destination: https://local.example/private-path?key=private-query
+    incoming_auth: [{type: passthrough}]
+  - name: events
+    destination: wss://events.example.com
+    incoming_auth:
+      - type: token
+        params: {header: X-Token, secrets: [env:PRIVATE_REFERENCE]}
+    outgoing_auth:
+      - type: jwt
+        params: {algorithm: HS256, secrets: [env:PRIVATE_SIGNING_KEY]}
+  - name: blocked
+    destination: http://localhost:8999
+  - name: identified
+    destination: https://example.com
+    incoming_auth:
+      - type: basic
+        params: {secrets: [env:PRIVATE_BASIC]}
+`)
+	allow := writeTempFile(t, `- integration: blocked
+  callers: []
+- integration: events
+  callers:
+    - id: private-user
+      rules:
+        - path: /feed
+          methods: {GET: {}}
+- integration: identified
+  callers:
+    - id: private-user
+      rules:
+        - path: /feed
+          methods: {GET: {}}
+`)
+	deny := writeTempFile(t, `- integration: public
+  callers:
+    - id: "*"
+      rules:
+        - path: /admin
+          methods: {GET: {}}
+`)
+	out, err := run(config, allow, deny)
+	if err != nil {
+		t.Fatalf("check failed: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"Configuration valid",
+		"integrations=4",
+		"blocked incoming=none outgoing=none allowlist=block-all",
+		"events incoming=token outgoing=jwt allowlist=1 denylist=off",
+		"public incoming=passthrough outgoing=none allowlist=off denylist=1",
+		"public has no incoming authentication",
+		"events cannot match named callers",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+	if strings.Contains(strings.ToLower(out), "private") || strings.Contains(out, "identified cannot") || strings.Contains(out, "reloading") || strings.Index(out, "blocked") > strings.Index(out, "events") {
+		t.Fatalf("unexpected report: %s", out)
+	}
+	out, err = run("../examples/config.yaml", "../examples/allowlist.yaml", "../examples/denylist.yaml")
+	if err != nil || !strings.Contains(out, "slack incoming=token outgoing=token") || strings.Contains(out, "warning") {
+		t.Fatalf("unexpected sample report: %s, %v", out, err)
+	}
+	out, err = run(config, "", "", "private-argument")
+	if err == nil || !strings.Contains(out, "-config") || strings.Contains(out, "private-argument") {
+		t.Fatalf("silent positional argument or sensitive diagnostic: %v, %q", err, out)
+	}
+	bad := writeTempFile(t, `integrations:
+  - name: events
+    destination: https://local.example/
+    outgoing_auth:
+      - type: token
+        params: {header: Authorization, secrets: [bad:never-print-this]}
+`)
+	out, err = run(bad, "", "")
+	if err == nil || !strings.Contains(out, "events") || !strings.Contains(out, "outgoing_auth[0]") || !strings.Contains(out, "env:NAME") || strings.Contains(out, "never-print-this") || strings.Contains(out, "Configuration valid") {
+		t.Fatalf("missing safe guidance in %q, %v", out, err)
 	}
 }

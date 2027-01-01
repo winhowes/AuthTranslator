@@ -4,6 +4,24 @@ This guide explains how AuthTranslator behaves at runtime and lists the service 
 
 ---
 
+## Check configuration before starting
+
+Use `-check` with the same configuration and policy flags you intend to run. It prepares the proxy configuration and exits before listening for traffic or watching files.
+
+```bash
+go run ./app -check -config examples/config.yaml \
+  -allowlist examples/allowlist.yaml -denylist examples/denylist.yaml
+```
+
+```text
+Configuration valid  integrations=1
+  slack  incoming=token  outgoing=token  allowlist=1  denylist=1
+```
+
+Each line shows the route’s authentication plugins in order and the number of caller entries for each policy. `off` means the policy has no entry for this integration. `block-all` means the allowlist explicitly has no callers. Warnings flag missing inbound authentication and named policies that cannot match because no plugin supplies a caller ID. Warnings keep the exit status at zero. Configuration errors exit nonzero and identify the failing step where possible. Plugin indexes start at zero.
+
+The check reads configured sources and startup secrets, including TLS material, Redis address references and metrics credentials. It validates request-time secret references without fetching their values or contacting your API or OAuth endpoints. Test actual credentials and connectivity with a request after startup.
+
 ## Startup and shutdown
 
 * **Validated startup** – the proxy fails fast when configuration errors are detected.
@@ -79,6 +97,7 @@ AuthTranslator exposes several command‑line options:
 | `-log-level` | log verbosity (`DEBUG`, `INFO`, `WARN`, `ERROR`) |
 | `-log-format` | log output format (`text` or `json`) |
 | `-version` | print the build version and exit |
+| `-check` | [Validate settings and summarize each route](#check-configuration-before-starting) without starting the proxy. |
 | `-watch` | automatically reload when config, allowlist, or denylist files change |
 | `-enable-metrics` | expose the `/_at_internal/metrics` endpoint (default `true`) |
 | `-enable-http3` | serve HTTP/3 in addition to HTTP/1 and HTTP/2 (requires `-tls-cert` and `-tls-key`) |

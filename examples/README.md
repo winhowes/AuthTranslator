@@ -18,6 +18,15 @@ This folder holds **runnable snippets** you can copy‑paste while reading the d
 
 ## Local check
 
+Check the routing and policies together before starting the proxy. No Slack credentials are needed.
+
+```bash
+go run ./app -check -config examples/config.yaml \
+  -allowlist examples/allowlist.yaml -denylist examples/denylist.yaml
+```
+
+To check another template, use its own policy files. For example, `go run ./app -check -config examples/delegated.yaml -allowlist= -denylist=` validates the OAuth configuration in isolation.
+
 From the repository root, run `go test -count=1 -run '^TestSlackExample$' ./app`. The test loads all three Slack files, checks the caller and both policies, then verifies the outgoing header with a mock transport. It needs no Slack credentials.
 
 See [Getting started](../docs/getting-started.md) for a running proxy and [Docker Compose](../docs/docker-compose.md) for Redis.

@@ -1730,3 +1730,35 @@ func TestReloadGeneratesCapabilityOnce(t *testing.T) {
 		t.Fatal("an invalid capability changed the active snapshot")
 	}
 }
+
+func TestCheckKeepsActiveConfiguration(t *testing.T) {
+	preserveReloadPaths(t)
+	*allowlistFile, *denylistFile = "", ""
+	*configFile = writeTempFile(t, `integrations:
+  - name: check-only
+    destination: https://private.example.org
+`)
+	old, _ := GetIntegration("check-only")
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	t.Setenv("CHECK_CACHE", "active")
+	if _, err := secrets.LoadSecret(t.Context(), "env:CHECK_CACHE"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CHECK_CACHE", "changed")
+	var out strings.Builder
+	if err := checkConfiguration(&out); err != nil || !strings.Contains(out.String(), "check-only") {
+		t.Fatalf("check missed staged route: %s %v", out.String(), err)
+	}
+	if current, _ := GetIntegration("check-only"); current != old {
+		t.Fatal("published the configuration under test")
+	}
+	if got, err := secrets.LoadSecret(t.Context(), "env:CHECK_CACHE"); err != nil || got != "active" {
+		t.Fatal("check modified active secret cache")
+	}
+	*configFile = writeTempFile(t, "integrations: []")
+	out.Reset()
+	if err := checkConfiguration(&out); err != nil || !strings.Contains(out.String(), "integrations=0") {
+		t.Fatal("explicit empty config should be checkable", err)
+	}
+}

@@ -34,62 +34,15 @@ import (
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	_ "github.com/winhowes/AuthTranslator/app/auth/plugins"
 	_ "github.com/winhowes/AuthTranslator/app/integrations/plugins"
-	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/metrics"
 	_ "github.com/winhowes/AuthTranslator/app/metrics/plugins"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
-	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
 // version is the application version. It can be overridden at build time using
 // the -ldflags "-X main.version=<version>" option.
 var version = "dev"
-
-type AllowlistEntry struct {
-	Integration string         `json:"integration" yaml:"integration"`
-	Callers     []CallerConfig `json:"callers" yaml:"callers"`
-}
-
-type DenylistEntry struct {
-	Integration string           `json:"integration" yaml:"integration"`
-	Callers     []DenylistCaller `json:"callers" yaml:"callers"`
-}
-
-type DenylistCaller struct {
-	ID    string     `json:"id" yaml:"id"`
-	Rules []CallRule `json:"rules" yaml:"rules,omitempty"`
-}
-
-type Config struct {
-	Integrations []Integration `json:"integrations" yaml:"integrations"`
-}
-
-func decodeDocument(filename string, dest any) error {
-	f, err := openSource(filename)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	return configfile.Decode(f, dest)
-}
-
-func loadEntries[T any](filename string) ([]T, error) {
-	var entries []T
-	if err := decodeDocument(filename, &entries); err != nil {
-		return nil, err
-	}
-	return entries, nil
-}
-
-func loadAllowlists(filename string) ([]AllowlistEntry, error) {
-	return loadEntries[AllowlistEntry](filename)
-}
-
-func loadDenylists(filename string) ([]DenylistEntry, error) {
-	return loadEntries[DenylistEntry](filename)
-}
 
 var disableXATInt = flag.Bool("disable_x_at_int", false, "ignore X-AT-Int header for routing")
 var xAtIntHost = flag.String("x_at_int_host", "", "only respect X-AT-Int header when request Host matches this value")
@@ -115,6 +68,7 @@ var readHeaderTimeout = flag.Duration("read-header-timeout", 10*time.Second, "ti
 var idleTimeout = flag.Duration("idle-timeout", 90*time.Second, "idle keep-alive timeout")
 var readTimeout = flag.Duration("read-timeout", 0, "HTTP server read timeout")
 var writeTimeout = flag.Duration("write-timeout", 0, "HTTP server write timeout")
+var checkOnly = flag.Bool("check", false, "validate configuration and show route settings without starting a listener")
 var showVersion = flag.Bool("version", false, "print version and exit")
 var watch = flag.Bool("watch", false, "watch config, allowlist, and denylist files for changes")
 var metricsUser = flag.String("metrics-user", "", "username for metrics endpoint")
@@ -144,87 +98,6 @@ func usage() {
 	flag.PrintDefaults()
 }
 
-func isRemote(path string) bool {
-	return strings.Contains(path, "://")
-}
-
-func openSource(path string) (io.ReadCloser, error) {
-	if !isRemote(path) {
-		return os.Open(path)
-	}
-	if strings.HasPrefix(path, "file://") {
-		u, err := url.Parse(path)
-		if err != nil || u.Host != "" || !filepath.IsAbs(u.Path) || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return nil, errors.New("expected an absolute file URL without credentials, query or fragment")
-		}
-		return os.Open(u.Path)
-	}
-	src := redactConfigSource(path)
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
-	if err != nil {
-		return nil, &sourceError{"invalid configuration URL", err}
-	}
-	if !credentials.ValidEndpoint(req.URL) {
-		return nil, errors.New("configuration URLs require HTTPS outside loopback and cannot include userinfo or fragments")
-	}
-	resp, err := credentials.Do(httpClient, req)
-	if err != nil {
-		return nil, &sourceError{fmt.Sprintf("fetch %s: request failed", src), err}
-	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("remote fetch %s failed: HTTP %d", src, resp.StatusCode)
-	}
-	return resp.Body, nil
-}
-
-func applyRemoteFetchTimeout() {
-	httpClient.Timeout = *remoteFetchTimeout
-}
-
-func configSource() string {
-	if *configURL != "" {
-		return *configURL
-	}
-	return *configFile
-}
-
-// URL paths and query parameters may both contain access tokens. Report
-// only the origin and keep the error chain available to errors.Is/As.
-func redactConfigSource(source string) string {
-	if !isRemote(source) {
-		return source
-	}
-	u, err := url.Parse(source)
-	if err != nil || u.Hostname() == "" {
-		return "[redacted source]"
-	}
-	return u.Scheme + "://" + u.Host
-}
-
-type sourceError struct {
-	msg   string
-	cause error
-}
-
-func (e *sourceError) Error() string { return e.msg }
-func (e *sourceError) Unwrap() error { return e.cause }
-
-func loadConfig(filename string) (*Config, error) {
-	var config Config
-	if err := decodeDocument(filename, &config); err != nil {
-		return nil, err
-	}
-	if config.Integrations == nil {
-		return nil, errors.New("missing integrations, use integrations: [] to clear routes")
-	}
-	if err := validateConfig(&config); err != nil {
-		return nil, err
-	}
-
-	return &config, nil
-}
-
 func parseLevel(s string) slog.Level {
 	switch strings.ToUpper(s) {
 	case "DEBUG":
@@ -238,146 +111,6 @@ func parseLevel(s string) slog.Level {
 	default:
 		return slog.LevelInfo
 	}
-}
-
-// Serialize reloads independently of requests using the active configuration.
-var reloadState struct {
-	sync.Mutex
-	allowLoaded, denyLoaded bool
-}
-
-// Only an implicit default file that has never been loaded is optional.
-// Once observed, its disappearance (including during a rename) aborts reload.
-func loadPolicy[T any](name, file, remote string, loaded bool, load func(string) ([]T, error)) ([]T, error) {
-	if remote != "" {
-		return load(remote)
-	}
-	if file == "" {
-		return nil, nil
-	}
-	entries, err := load(file)
-	if !loaded && os.IsNotExist(err) && file == flag.Lookup(name).DefValue {
-		explicit := false
-		flag.Visit(func(f *flag.Flag) {
-			if f.Name == name {
-				explicit = true
-			}
-		})
-		// A dangling symlink is configured but unreadable.
-		if _, statErr := os.Lstat(file); !explicit && os.IsNotExist(statErr) {
-			return nil, nil
-		}
-	}
-	return entries, err
-}
-
-// reload stages the full configuration and publishes it as one snapshot.
-func reload() error {
-	reloadState.Lock()
-	defer reloadState.Unlock()
-
-	logger.Info("reloading configuration")
-
-	for name, value := range map[string]string{"config": *configURL, "allowlist": *allowlistURL, "denylist": *denylistURL} {
-		if value != "" && !isRemote(value) {
-			return fmt.Errorf("-%s-url requires a URL", name)
-		}
-	}
-	src := configSource()
-	cfg, err := loadConfig(src)
-	if err != nil {
-		return fmt.Errorf("reload failed for %s: %w", redactConfigSource(src), err)
-	}
-
-	names := make(map[string]bool, len(cfg.Integrations))
-	for _, integration := range cfg.Integrations {
-		for _, incoming := range integration.IncomingAuth {
-			if incoming.Type == "mtls" && *clientCA == "" {
-				return fmt.Errorf("integration %s requires -client-ca for incoming mtls", integration.Name)
-			}
-		}
-		names[strings.ToLower(integration.Name)] = true
-	}
-
-	entries, err := loadPolicy("allowlist", *allowlistFile, *allowlistURL, reloadState.allowLoaded, loadAllowlists)
-	if err != nil {
-		return fmt.Errorf("failed to load allowlist: %w", err)
-	}
-	newAllowlists, err := compileAllowlists(entries)
-	if err != nil {
-		return fmt.Errorf("invalid allowlist: %w", err)
-	}
-	for name := range newAllowlists {
-		if !names[name] {
-			return fmt.Errorf("allowlist refers to unknown integration %q", name)
-		}
-	}
-
-	drules, err := loadPolicy("denylist", *denylistFile, *denylistURL, reloadState.denyLoaded, loadDenylists)
-	if err != nil {
-		return fmt.Errorf("failed to load denylist: %w", err)
-	}
-	newDenylists, err := compileDenylists(drules)
-	if err != nil {
-		return fmt.Errorf("invalid denylist: %w", err)
-	}
-	for name := range newDenylists {
-		if !names[name] {
-			return fmt.Errorf("denylist refers to unknown integration %q", name)
-		}
-	}
-
-	// Build new integration set without mutating the existing one so we can
-	// roll back on failure.
-	newMap := make(map[string]*Integration)
-	stopNewIntegrations := func() {
-		for _, ni := range newMap {
-			ni.stop()
-		}
-	}
-	for i := range cfg.Integrations {
-		integ := &cfg.Integrations[i]
-		if err := prepareIntegration(integ); err != nil {
-			stopNewIntegrations()
-			return fmt.Errorf("failed to load integration %s: %w", integ.Name, err)
-		}
-		newMap[integ.Name] = integ
-	}
-
-	integrations.Lock()
-	oldIntegrations := integrations.m
-	for name, integ := range newMap {
-		integ.setLimiters(oldIntegrations[name])
-	}
-	// Save pairs while holding the registry lock. Additional updates can
-	// mutate the published map while old connections are being closed.
-	type replacement struct{ previous, next *Integration }
-	retired := make([]replacement, 0, len(oldIntegrations))
-	for name, old := range oldIntegrations {
-		retired = append(retired, replacement{old, newMap[name]})
-	}
-	integrations.m = newMap
-
-	allowlists.Lock()
-	allowlists.m = newAllowlists
-	allowlists.Unlock()
-	denylists.Lock()
-	denylists.m = newDenylists
-	denylists.Unlock()
-	reloadState.allowLoaded = entries != nil
-	reloadState.denyLoaded = drules != nil
-
-	// Publish new routing and policy maps together to configForRequest.
-	secrets.ClearCache()
-	integrations.Unlock()
-
-	for _, pair := range retired {
-		pair.previous.stopReplaced(pair.next)
-	}
-
-	metrics.LastReloadTime.Set(time.Now().Format(time.RFC3339))
-
-	return nil
 }
 
 type RateLimiter struct {
@@ -1509,6 +1242,9 @@ func newHTTPServer(addr string) *http.Server {
 func main() {
 	flag.Usage = usage
 	flag.Parse()
+	if flag.NArg() != 0 {
+		log.Fatal("unexpected positional argument. Use -config <path> for a configuration file or -check to validate it")
+	}
 
 	if *readHeaderTimeout <= 0 || *idleTimeout <= 0 {
 		log.Fatal("-read-header-timeout and -idle-timeout must be positive")
@@ -1552,6 +1288,13 @@ func main() {
 	tlsConfig, err := listenerTLS(*tlsCert, *tlsKey, *clientCA)
 	if err != nil {
 		log.Fatal(err)
+	}
+
+	if *checkOnly {
+		if err := checkConfiguration(os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 
 	// Be ready to handle a reload as soon as the listener becomes healthy.

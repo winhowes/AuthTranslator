@@ -113,6 +113,28 @@ type secretRefsProvider interface {
 	SecretRefs() []string
 }
 
+// Incoming and outgoing plugins share one configuration contract.
+type authConfigParser interface {
+	paramRules
+	ParseParams(map[string]any) (any, error)
+}
+
+func parseAuthConfig(p authConfigParser, params map[string]any) (any, error) {
+	cfg, err := p.ParseParams(params)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateRequired(cfg, p); err != nil {
+		return nil, err
+	}
+	for _, ref := range collectSecretRefs(cfg) {
+		if err := secrets.ValidateSecret(ref); err != nil {
+			return nil, fmt.Errorf("%w. Use a secret reference such as env:NAME", err)
+		}
+	}
+	return cfg, nil
+}
+
 // validateRequired checks that all fields named in rules.RequiredParams()
 // are non-zero in v.  It assumes v has already been produced by the plugin’s
 // ParseParams, which should take care of “unknown field” errors by calling
@@ -354,19 +376,11 @@ func prepareIntegration(i *Integration) error {
 	for idx, a := range i.IncomingAuth {
 		p := authplugins.GetIncoming(a.Type)
 		if p == nil {
-			return fmt.Errorf("unknown incoming auth type %s", a.Type)
+			return fmt.Errorf("incoming_auth[%d] unknown incoming auth type %q", idx, a.Type)
 		}
-		cfg, err := p.ParseParams(a.Params)
+		cfg, err := parseAuthConfig(p, a.Params)
 		if err != nil {
-			return fmt.Errorf("invalid params for auth %s: %v", a.Type, err)
-		}
-		if err := validateRequired(cfg, p); err != nil {
-			return fmt.Errorf("invalid params for auth %s: %w", a.Type, err)
-		}
-		for _, ref := range collectSecretRefs(cfg) {
-			if err := secrets.ValidateSecret(ref); err != nil {
-				return fmt.Errorf("invalid params for auth %s: %w", a.Type, err)
-			}
+			return fmt.Errorf("incoming_auth[%d] (%s): %w", idx, a.Type, err)
 		}
 		i.IncomingAuth[idx].parsed = cfg
 	}
@@ -379,19 +393,11 @@ func prepareIntegration(i *Integration) error {
 		}
 		p := authplugins.GetOutgoing(a.Type)
 		if p == nil {
-			return fmt.Errorf("unknown outgoing auth type %s", a.Type)
+			return fmt.Errorf("outgoing_auth[%d] unknown outgoing auth type %q", idx, a.Type)
 		}
-		cfg, err := p.ParseParams(a.Params)
+		cfg, err := parseAuthConfig(p, a.Params)
 		if err != nil {
-			return fmt.Errorf("invalid params for auth %s: %v", a.Type, err)
-		}
-		if err := validateRequired(cfg, p); err != nil {
-			return fmt.Errorf("invalid params for auth %s: %w", a.Type, err)
-		}
-		for _, ref := range collectSecretRefs(cfg) {
-			if err := secrets.ValidateSecret(ref); err != nil {
-				return fmt.Errorf("invalid params for auth %s: %w", a.Type, err)
-			}
+			return fmt.Errorf("outgoing_auth[%d] (%s): %w", idx, a.Type, err)
 		}
 		if writer, ok := cfg.(authplugins.FieldWriter); ok {
 			fields := writer.OutgoingFields()
