@@ -265,11 +265,10 @@ type Integration struct {
 	proxy          *httputil.ReverseProxy `json:"-" yaml:"-"`
 	webSocketProxy *httputil.ReverseProxy
 
-	destinationQuery          url.Values
-	destinationFields         int
-	customQueryLimit          bool
-	requiresDestinationHeader bool
-	wildcardHostPattern       string
+	destinationQuery  url.Values
+	destinationFields int
+	customQueryLimit  bool
+	wildcardHost      hostPattern
 }
 
 var integrations = struct {
@@ -296,10 +295,9 @@ func prepareIntegration(i *Integration) error {
 		i.destinationFields = strings.Count(u.RawQuery, "&") + 1
 	}
 	i.customQueryLimit = strings.Contains(os.Getenv("GODEBUG"), "urlmaxqueryparams=")
-	i.requiresDestinationHeader = strings.Contains(u.Hostname(), "*")
-	i.wildcardHostPattern = ""
-	if i.requiresDestinationHeader {
-		i.wildcardHostPattern = strings.ToLower(u.Hostname())
+	i.wildcardHost = nil
+	if host := u.Hostname(); strings.Contains(host, "*") {
+		i.wildcardHost = compileHostPattern(host)
 	}
 	// proxyHandler resolves the destination exactly once, before signing.
 	// Rewrite runs after net/http has removed hop-by-hop and forwarding headers.
@@ -498,125 +496,6 @@ func (i *Integration) stopReplaced(next *Integration) {
 	}
 }
 
-func (i *Integration) resolveRequestDestination(r *http.Request) (*url.URL, error) {
-	if !i.requiresDestinationHeader {
-		return i.destinationURL, nil
-	}
-
-	headers := r.Header.Values(destinationHeader)
-	if len(headers) != 1 || headers[0] == "" {
-		return nil, errors.New("expected one X-AT-Destination header")
-	}
-	header := headers[0]
-
-	dest, err := url.Parse(header)
-	if err != nil || dest.User != nil || dest.Opaque != "" || (dest.EscapedPath() != "" && dest.EscapedPath() != "/") ||
-		strings.ContainsAny(header, "?#") || !endpoint.ValidAuthority(dest, dest.Hostname()) {
-		return nil, errors.New("invalid X-AT-Destination origin")
-	}
-	scheme := dest.Scheme
-	if scheme == "" {
-		scheme = i.destinationURL.Scheme
-	}
-	if !strings.EqualFold(scheme, i.destinationURL.Scheme) {
-		return nil, errors.New("invalid X-AT-Destination header: unexpected scheme")
-	}
-
-	if !matchWildcardHost(i.wildcardHostPattern, dest.Hostname()) {
-		return nil, errors.New("invalid X-AT-Destination header: host not permitted")
-	}
-
-	port := dest.Port()
-	cfgPort := i.destinationURL.Port()
-	switch {
-	case cfgPort != "" && port == "":
-		dest.Host = net.JoinHostPort(dest.Hostname(), cfgPort)
-	case cfgPort != "" && port != cfgPort:
-		return nil, errors.New("invalid X-AT-Destination header: unexpected port")
-	case cfgPort == "" && port != "":
-		return nil, errors.New("invalid X-AT-Destination header: unexpected port")
-	}
-
-	resolved := *i.destinationURL
-	resolved.Scheme = scheme
-	resolved.Host = dest.Host
-	resolved.User = nil
-	return &resolved, nil
-}
-
-// Reject malformed queries before credentials are added. Validate the
-// combined field count, including empty fields, before the reverse proxy
-// could silently replace an over-limit query with an empty string.
-func (i *Integration) acceptsQuery(check *requestCheck) bool {
-	raw := check.r.URL.RawQuery
-	if raw == "" {
-		return true
-	}
-	if i.customQueryLimit {
-		// Delegate custom limits to Go, including explicitly raised limits.
-		if i.destinationFields == 0 {
-			return check.parseQuery() == nil
-		}
-		if _, err := url.ParseQuery(i.destinationURL.RawQuery + "&" + raw); err != nil {
-			return false
-		}
-	} else if strings.Count(raw, "&")+1+i.destinationFields > 10_000 {
-		return false
-	}
-
-	if check.query != nil {
-		// Reuse the policy decoder, including a previous failed parse.
-		if check.queryErr != nil {
-			return false
-		}
-		for key := range i.destinationQuery {
-			if check.query.Has(key) {
-				return false
-			}
-		}
-		return true
-	}
-
-	// No policy needed the values. Validate syntax in place and only
-	// unescape names if the destination has fixed keys to protect.
-	if !validQueryEncoding(raw) {
-		return false
-	}
-	if len(i.destinationQuery) > 0 {
-		for field := range strings.SplitSeq(raw, "&") {
-			if field == "" {
-				continue
-			}
-			name, _, _ := strings.Cut(field, "=")
-			key, _ := url.QueryUnescape(name) // escapes checked above
-			if i.destinationQuery.Has(key) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func validQueryEncoding(raw string) bool {
-	if strings.IndexByte(raw, ';') >= 0 {
-		return false
-	}
-	for {
-		i := strings.IndexByte(raw, '%')
-		if i < 0 {
-			return true
-		}
-		if i+2 >= len(raw) || !isHex(raw[i+1]) || !isHex(raw[i+2]) {
-			return false
-		}
-		raw = raw[i+3:]
-	}
-}
-
-func isHex(c byte) bool {
-	return '0' <= c && c <= '9' || 'A' <= c && c <= 'F' || 'a' <= c && c <= 'f'
-}
-
 func stripForwardingHeaders(h http.Header) {
 	h.Del("Forwarded")
 	h.Del("X-Real-Ip")
@@ -645,102 +524,6 @@ func rewriteProxyRequest(pr *httputil.ProxyRequest) {
 	if ip, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
 		pr.Out.Header.Set("X-Forwarded-For", ip)
 	}
-}
-
-func applyResolvedDestination(req *http.Request, dest *url.URL) {
-	path, rawPath := joinProxyPath(dest, req)
-	targetQuery := dest.RawQuery
-
-	req.URL.Scheme = endpoint.TransportScheme(dest.Scheme)
-	req.URL.Host = dest.Host
-	req.Host = dest.Host
-	req.URL.Path = path
-	req.URL.RawPath = rawPath
-
-	if targetQuery == "" || req.URL.RawQuery == "" {
-		req.URL.RawQuery = targetQuery + req.URL.RawQuery
-	} else {
-		req.URL.RawQuery = targetQuery + "&" + req.URL.RawQuery
-	}
-	if _, ok := req.Header["User-Agent"]; !ok {
-		req.Header.Set("User-Agent", "")
-	}
-
-}
-
-func matchWildcardHost(pattern, host string) bool {
-	if pattern == "" {
-		return strings.EqualFold(pattern, host)
-	}
-	pattern = strings.ToLower(pattern)
-	host = strings.ToLower(host)
-	if !strings.Contains(pattern, "*") {
-		return host == pattern
-	}
-
-	segments := strings.Split(pattern, "*")
-	if !strings.HasPrefix(host, segments[0]) {
-		return false
-	}
-	host = host[len(segments[0]):]
-	for i := 1; i < len(segments); i++ {
-		segment := segments[i]
-		last := i == len(segments)-1
-		if last {
-			if segment == "" {
-				return true
-			}
-			if !strings.HasSuffix(host, segment) {
-				return false
-			}
-			if strings.HasPrefix(pattern, "*") && len(host) == len(segment) {
-				return false
-			}
-			break
-		}
-		pos := strings.Index(host, segment)
-		if pos < 0 {
-			return false
-		}
-		host = host[pos+len(segment):]
-	}
-	return true
-}
-
-func joinProxyPath(target *url.URL, req *http.Request) (string, string) {
-	if target.RawPath == "" && req.URL.RawPath == "" {
-		return singleJoiningSlash(target.Path, req.URL.Path), ""
-	}
-
-	tgtEscaped := target.EscapedPath()
-	reqEscaped := req.URL.EscapedPath()
-
-	tgtHasSlash := strings.HasSuffix(tgtEscaped, "/")
-	reqHasSlash := strings.HasPrefix(reqEscaped, "/")
-
-	switch {
-	case tgtHasSlash && reqHasSlash:
-		return target.Path + req.URL.Path[1:], tgtEscaped + reqEscaped[1:]
-	case !tgtHasSlash && !reqHasSlash:
-		return target.Path + "/" + req.URL.Path, tgtEscaped + "/" + reqEscaped
-	default:
-		return target.Path + req.URL.Path, tgtEscaped + reqEscaped
-	}
-}
-
-func singleJoiningSlash(a, b string) string {
-	aslash := strings.HasSuffix(a, "/")
-	bslash := strings.HasPrefix(b, "/")
-	switch {
-	case aslash && bslash:
-		return a + b[1:]
-	case !aslash && !bslash:
-		if a == "" || b == "" {
-			return a + b
-		}
-		return a + "/" + b
-	}
-	return a + b
 }
 
 // AddIntegration validates and stores a new integration.
