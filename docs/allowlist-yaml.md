@@ -127,4 +127,4 @@ A request passes if **any** rule (or capability‑expanded rule) matches.
 
 * **One capability ≈ one business use‑case** (e.g. `post_as`).
 * Prefer **uppercase** HTTP methods (`GET`, `POST`) for consistency.
-* Log level `debug` will print which rule matched; helpful in staging.
+* To check a rule, send permitted and denied test requests with synthetic data. Inspect the [response markers and metrics](observability.md).

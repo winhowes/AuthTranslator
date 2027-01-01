@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	jose "github.com/golang-jwt/jwt/v5"
@@ -2100,5 +2102,82 @@ func TestPackagedPolicy(t *testing.T) {
 	}
 	if sent != 1 {
 		t.Fatalf("sent %d requests upstream, want one", sent)
+	}
+}
+
+func TestRequestLogPrivacy(t *testing.T) {
+	i := &Integration{
+		Name: "private-paths", Destination: "https://example.org",
+		OutgoingAuth: []AuthPluginConfig{{Type: "find_replace", Params: map[string]any{
+			"path": true, "find_secret": "dangerousLiteral:private-in", "replace_secret": "dangerousLiteral:private-out",
+		}}},
+	}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	blocked := CallRule{Path: "/private-blocked", Methods: map[string]RequestConstraint{"GET": {}}}
+	if err := SetDenylist(i.Name, []DenylistCaller{{ID: "*", Rules: []CallRule{blocked}}}); err != nil {
+		t.Fatal(err)
+	}
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body io.ReadCloser = http.NoBody
+		switch r.URL.Path {
+		case "/private-out":
+		case "/stream":
+			body = io.NopCloser(iotest.ErrReader(fmt.Errorf("upstream private-error")))
+		default:
+			t.Fatal("unexpected upstream path")
+		}
+		return &http.Response{Request: r, StatusCode: 200, Body: body, Header: make(http.Header)}, nil
+	})
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			var output, standard strings.Builder
+			old, oldWriter := logger, log.Writer()
+			t.Cleanup(func() {
+				logger = old
+				log.SetOutput(oldWriter)
+			})
+			log.SetOutput(&standard)
+			opts := &slog.HandlerOptions{Level: slog.LevelDebug}
+			logger = slog.New(slog.NewTextHandler(&output, opts))
+			if format == "json" {
+				logger = slog.New(slog.NewJSONHandler(&output, opts))
+			}
+			for _, tc := range []struct {
+				path string
+				want int
+			}{
+				{"/private-in?token=private-query", 200},
+				{"/private-blocked", 403},
+				{"/stream", 200},
+			} {
+				req := httptest.NewRequest("GET", "http://"+i.Name+tc.path, nil)
+				req.Header.Set("Authorization", "Bearer private-header")
+				w := httptest.NewRecorder()
+				proxyHandler(w, req)
+				if w.Code != tc.want {
+					t.Errorf("got %d, want %d", w.Code, tc.want)
+				}
+			}
+			unknown := httptest.NewRecorder()
+			proxyHandler(unknown, httptest.NewRequest("GET", "http://private-host/", nil))
+			if unknown.Code != http.StatusNotFound {
+				t.Fatal("unexpected unknown route status")
+			}
+			log.SetOutput(oldWriter)
+			logs := output.String() + standard.String()
+			for _, marker := range []string{"private-in", "private-out", "private-query", "private-header", "private-blocked", "private-error", "private-host"} {
+				if strings.Contains(logs, marker) {
+					t.Errorf("recorded %s in %s log", marker, format)
+				}
+			}
+			for _, event := range []string{i.Name, "request denied by denylist", "upstream proxy error"} {
+				if !strings.Contains(output.String(), event) {
+					t.Errorf("missing event %q", event)
+				}
+			}
+		})
 	}
 }

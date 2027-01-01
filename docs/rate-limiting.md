@@ -83,7 +83,7 @@ When a request is throttled the proxy sets a `Retry‑After` header with the num
 * **Structured log** when a request is throttled:
 
   ```json
-  {"level":"WARN","msg":"rate‑limit exceeded","caller_id":"bot‑123","integration":"slack","limit":800,"window":"60s"}
+  {"level":"WARN","msg":"integration exceeded rate limit","integration":"slack"}
   ```
 * Prometheus: `authtranslator_rate_limit_events_total{integration="slack"}`
 
