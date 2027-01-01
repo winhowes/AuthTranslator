@@ -11,19 +11,6 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-// Keep the configured scheme for wildcard and upgrade checks. net/http uses
-// the corresponding HTTP transport for the opening handshake.
-func transportScheme(scheme string) string {
-	switch scheme {
-	case "ws":
-		return "http"
-	case "wss":
-		return "https"
-	default:
-		return scheme
-	}
-}
-
 // An HTTP/1.1 Upgrade must never negotiate HTTP/2, including on mixed HTTPS
 // integrations that also proxy gRPC. Clone once and retain TLS/mTLS settings.
 func newWebSocketProxy(proxy *httputil.ReverseProxy, tr *http.Transport) *httputil.ReverseProxy {

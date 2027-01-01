@@ -4,7 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/cmd/integrations/plugins"
 	"github.com/winhowes/AuthTranslator/internal/configfile"
+	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
 var file = flag.String("file", "config.yaml", "config file")
@@ -75,7 +75,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if !namePattern.MatchString(integ.Name) {
+	if endpoint.IntegrationName(integ.Name) == "" {
 		fmt.Fprintln(os.Stderr, "invalid integration name")
 		os.Exit(1)
 	}
@@ -85,8 +85,6 @@ func main() {
 		addIntegration(integ)
 	}
 }
-
-var namePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 func addIntegration(i plugins.Integration) {
 	i.Name = strings.ToLower(i.Name)
@@ -180,7 +178,7 @@ func updateIntegration(i plugins.Integration) {
 }
 
 func deleteIntegration(name string) bool {
-	name = strings.ToLower(name)
+	name = endpoint.IntegrationName(name)
 	list, err := readConfig()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -222,8 +220,8 @@ func readConfig() ([]plugins.Integration, error) {
 	}
 	names := make(map[string]bool, len(cfg.Integrations))
 	for _, entry := range cfg.Integrations {
-		name := strings.ToLower(entry.Name)
-		if !namePattern.MatchString(entry.Name) || names[name] {
+		name := endpoint.IntegrationName(entry.Name)
+		if name == "" || names[name] {
 			return nil, fmt.Errorf("invalid or duplicate integration name")
 		}
 		names[name] = true

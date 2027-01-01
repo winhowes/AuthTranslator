@@ -11,6 +11,7 @@ import (
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
+	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
 // Build an unpublished snapshot. A generator can depend on its parameters
@@ -18,11 +19,11 @@ import (
 func compileAllowlists(entries []AllowlistEntry) (map[string]map[string]CallerConfig, error) {
 	result := make(map[string]map[string]CallerConfig, len(entries))
 	for i, e := range entries {
-		name := strings.ToLower(e.Integration)
-		if name == "" {
+		if e.Integration == "" {
 			return nil, fmt.Errorf("allowlist entry %d missing integration", i)
 		}
-		if !nameRegexp.MatchString(name) || e.Callers == nil {
+		name := endpoint.IntegrationName(e.Integration)
+		if name == "" || e.Callers == nil {
 			return nil, fmt.Errorf("allowlist entry %d requires a valid integration and a callers list", i)
 		}
 		if _, dup := result[name]; dup {

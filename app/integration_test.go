@@ -1516,3 +1516,39 @@ func BenchmarkQueryValidation(b *testing.B) {
 		})
 	}
 }
+
+func TestIntegrationNameIsValidatedBeforeLowercasing(t *testing.T) {
+	const valid = "route-key"
+	const lookalike = "route-Key"
+	i := Integration{Name: lookalike, Destination: "https://example.test"}
+	if validateConfig(&Config{Integrations: []Integration{i}}) == nil || prepareIntegration(&i) == nil {
+		t.Fatal("accepted non-ASCII route")
+	}
+	if _, err := compileAllowlists([]AllowlistEntry{{Integration: lookalike, Callers: []CallerConfig{}}}); err == nil {
+		t.Fatal("accepted non-ASCII allowlist key")
+	}
+	if _, err := compileDenylists([]DenylistEntry{{Integration: lookalike, Callers: []DenylistCaller{}}}); err == nil {
+		t.Fatal("accepted non-ASCII denylist key")
+	}
+	i.Name = valid
+	if err := AddIntegration(&i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(valid) })
+	if configForRequest(lookalike).integration != nil || configForRequest("route-Key").integration != &i {
+		t.Fatal("ambiguous route lookup")
+	}
+	if err := SetAllowlist(lookalike, nil); err == nil {
+		t.Fatal("set an allowlist on the wrong route")
+	}
+	if err := SetDenylist(lookalike, nil); err == nil {
+		t.Fatal("set a denylist on the wrong route")
+	}
+	DeleteIntegration(lookalike)
+	if _, ok := GetIntegration(valid); !ok {
+		t.Fatal("deleted the wrong route")
+	}
+	if _, ok := GetIntegration(lookalike); ok {
+		t.Fatal("returned the wrong route")
+	}
+}

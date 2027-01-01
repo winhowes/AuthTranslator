@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
 var allowlists = struct {
@@ -38,13 +39,17 @@ func splitPath(p string) []string {
 // SetAllowlist registers the caller allowlist for an integration. It returns an
 // error if duplicate caller IDs or rules are detected.
 func SetAllowlist(name string, callers []CallerConfig) error {
-	m, err := compileAllowlist(strings.ToLower(name), callers, true)
+	name = endpoint.IntegrationName(name)
+	if name == "" {
+		return fmt.Errorf("invalid integration name")
+	}
+	m, err := compileAllowlist(name, callers, true)
 	if err != nil {
 		return err
 	}
 
 	allowlists.Lock()
-	allowlists.m[strings.ToLower(name)] = m
+	allowlists.m[name] = m
 	allowlists.Unlock()
 	return nil
 }
@@ -52,7 +57,7 @@ func SetAllowlist(name string, callers []CallerConfig) error {
 // GetAllowlist retrieves the allowlist for an integration.
 func GetAllowlist(name string) []CallerConfig {
 	allowlists.RLock()
-	m := allowlists.m[strings.ToLower(name)]
+	m := allowlists.m[endpoint.IntegrationName(name)]
 	res := make([]CallerConfig, 0, len(m))
 	for _, c := range m {
 		res = append(res, c)
@@ -454,7 +459,7 @@ func findConstraint(i *Integration, callerID, pth, method string) (RequestConstr
 
 func findMatchingConstraint(i *Integration, callerID, pth, method string, r *http.Request) (RequestConstraint, bool, string) {
 	allowlists.RLock()
-	callers := allowlists.m[strings.ToLower(i.Name)]
+	callers := allowlists.m[endpoint.IntegrationName(i.Name)]
 	allowlists.RUnlock()
 	return (&requestCheck{r: r}).allowed(i.Name, callers, callerID, pth, method)
 }

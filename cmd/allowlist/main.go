@@ -11,8 +11,10 @@ import (
 
 	yaml "go.yaml.in/yaml/v4"
 
+	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/cmd/allowlist/plugins"
 	"github.com/winhowes/AuthTranslator/internal/configfile"
+	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
 var (
@@ -74,6 +76,18 @@ func listCaps() {
 	}
 }
 
+func validTarget(integration, caller string) bool {
+	if integration == "" {
+		fmt.Fprintln(os.Stderr, "invalid -integration, use letters A-Z or a-z, digits, dots, hyphens and underscores")
+		return false
+	}
+	if caller != "*" && !authplugins.ValidCallerID(caller) {
+		fmt.Fprintln(os.Stderr, "invalid -caller, remove surrounding spaces and control characters")
+		return false
+	}
+	return true
+}
+
 func addEntry(args []string) bool {
 	fs := flag.NewFlagSet("add", flag.ExitOnError)
 	fs.Usage = func() {
@@ -90,13 +104,16 @@ func addEntry(args []string) bool {
 		fs.Usage()
 		return false
 	}
+	wantName := endpoint.IntegrationName(*integ)
+	if !validTarget(wantName, *caller) {
+		return false
+	}
 	params, err := parseParams(*paramList)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return false
 	}
 
-	wantName := strings.ToLower(*integ)
 	grant := plugins.CapabilityConfig{Name: plugins.CapabilityName(wantName, *capName), Params: params}
 	if err := plugins.ValidateCapability(wantName, grant); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -111,7 +128,7 @@ func addEntry(args []string) bool {
 	// find integration
 	var entry *plugins.AllowlistEntry
 	for i := range entries {
-		if strings.ToLower(entries[i].Integration) == wantName {
+		if strings.EqualFold(entries[i].Integration, wantName) {
 			entry = &entries[i]
 			break
 		}
@@ -161,6 +178,22 @@ func readEntries(create bool) ([]plugins.AllowlistEntry, error) {
 	var entries []plugins.AllowlistEntry
 	if err := configfile.Read(*file, &entries, create); err != nil {
 		return nil, err
+	}
+	names := make(map[string]bool, len(entries))
+	for i, entry := range entries {
+		name := endpoint.IntegrationName(entry.Integration)
+		if name == "" || names[name] || entry.Callers == nil {
+			return nil, fmt.Errorf("entry %d needs a unique, valid integration name and a callers list", i)
+		}
+		names[name] = true
+		seen := make(map[string]bool, len(entry.Callers))
+		for _, caller := range entry.Callers {
+			id := callerID(caller)
+			if seen[id] || (id != "*" && !authplugins.ValidCallerID(id)) {
+				return nil, fmt.Errorf("invalid or duplicate caller in %s", name)
+			}
+			seen[id] = true
+		}
 	}
 	return entries, nil
 }
@@ -295,6 +328,10 @@ func removeEntry(args []string) bool {
 		fs.Usage()
 		return false
 	}
+	wantName := endpoint.IntegrationName(*integ)
+	if !validTarget(wantName, *caller) {
+		return false
+	}
 
 	entries, err := readEntries(false)
 	if err != nil {
@@ -304,7 +341,7 @@ func removeEntry(args []string) bool {
 
 	for ei := range entries {
 		entry := &entries[ei]
-		if !strings.EqualFold(entry.Integration, *integ) {
+		if !strings.EqualFold(entry.Integration, wantName) {
 			continue
 		}
 		for ci := range entry.Callers {
@@ -313,10 +350,9 @@ func removeEntry(args []string) bool {
 				continue
 			}
 			prev := len(c.Capabilities)
-			integration := strings.ToLower(*integ)
-			name := plugins.CapabilityName(integration, *capName)
+			name := plugins.CapabilityName(wantName, *capName)
 			c.Capabilities = slices.DeleteFunc(c.Capabilities, func(cap plugins.CapabilityConfig) bool {
-				return plugins.CapabilityName(integration, cap.Name) == name
+				return plugins.CapabilityName(wantName, cap.Name) == name
 			})
 			if len(c.Capabilities) == prev {
 				return true
@@ -333,7 +369,7 @@ func removeEntry(args []string) bool {
 					entry.Callers = slices.Delete(entry.Callers, ci, ci+1)
 				}
 			}
-			entry.Integration = integration
+			entry.Integration = wantName
 			saveEntries(entries)
 			return true
 		}
