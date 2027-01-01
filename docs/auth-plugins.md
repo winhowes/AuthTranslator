@@ -139,7 +139,7 @@ Each request gets a new signed JWT with an issued-at time (`iat`), expiration (`
 | Parameter | Behavior |
 | --- | --- |
 | `algorithm` | HS256 by default. Pin the same algorithm in the verifier. |
-| `secrets` | A nonempty list of [secret references](secret-backends.md). A random entry signs each token. All configured keys must be trusted by the recipient. |
+| `secrets` | A nonempty list of [secret references](secret-backends.md). The proxy [selects an available key](config-yaml.md#multiple-secrets). The recipient must trust each key. |
 | `key_id` | Optional `kid` header. Use one key per ID if the recipient selects a single key by ID. |
 | `issuer`, `subject`, `audience` | Optional `iss`, `sub`, and `aud`. Outbound audiences accept one string or a list. |
 | `subject_from_caller` | Uses the authenticated caller ID. Fails if no caller was identified. Mutually exclusive with `subject`. |

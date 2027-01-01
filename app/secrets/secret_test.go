@@ -212,3 +212,60 @@ func TestLoadRandomSecretRandError(t *testing.T) {
 		t.Fatal("expected error from rand failure")
 	}
 }
+
+type rotationSource struct {
+	seen      []string
+	succeedAt int
+	cancel    context.CancelFunc
+}
+
+func (*rotationSource) Prefix() string { return "test-rotation" }
+
+func (p *rotationSource) Load(_ context.Context, id string) (string, error) {
+	p.seen = append(p.seen, id)
+	if p.cancel != nil {
+		p.cancel()
+	}
+	if len(p.seen) == p.succeedAt {
+		return "active", nil
+	}
+	if len(p.seen) == 1 {
+		return "", nil
+	}
+	return "unusable", errors.New("unavailable")
+}
+
+func TestLoadRandomSecretRotation(t *testing.T) {
+	refs := []string{"test-rotation:old", "test-rotation:next", "test-rotation:active"}
+	for _, succeedAt := range []int{1, 2, 3, 0} {
+		secrets.ClearCache()
+		p := &rotationSource{succeedAt: succeedAt}
+		secrets.Register(p)
+		got, err := secrets.LoadRandomSecret(t.Context(), refs)
+		if succeedAt > 0 {
+			if err != nil || got != "active" || len(p.seen) != succeedAt {
+				t.Fatalf("failed on attempt %d: %v %v", succeedAt, p.seen, err)
+			}
+		} else if err == nil || got != "" || len(p.seen) != len(refs) {
+			t.Fatal("did not exhaust the alternatives safely")
+		}
+		seen := map[string]bool{}
+		for _, id := range p.seen {
+			if seen[id] {
+				t.Fatalf("retried a failed reference %s", id)
+			}
+			seen[id] = true
+		}
+	}
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := &rotationSource{cancel: cancel, succeedAt: 2}
+	secrets.Register(p)
+	for range 2 {
+		if value, err := secrets.LoadRandomSecret(ctx, refs); !errors.Is(err, context.Canceled) || value != "" || len(p.seen) != 1 {
+			t.Fatal("attempted another reference for a canceled caller", err)
+		}
+	}
+}
