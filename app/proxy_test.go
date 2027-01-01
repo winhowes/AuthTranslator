@@ -1536,7 +1536,7 @@ func TestDelegatedOAuthExample(t *testing.T) {
 	}
 	seen := map[any]bool{}
 	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if _, ok := authplugins.VerifiedToken(r.Context()); ok {
+		if _, ok := authplugins.VerifiedToken(r.Context(), metrics.Caller(r.Context())); ok {
 			t.Error("inbound credential retained at handoff")
 		}
 		who := metrics.Caller(r.Context())
@@ -1987,5 +1987,68 @@ func TestErrorMarkersOnInterimResponsesAndTrailers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTokenExchangeMatchesPolicyCaller(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	t.Setenv("EXCHANGE_CALLER_KEY", key)
+	t.Setenv("EXCHANGE_BASIC", "alice:credential")
+	var exchanges, hits atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		exchanges.Add(1)
+		if r.PostFormValue("subject_token") == "" {
+			t.Error("missing verified token")
+		}
+		io.WriteString(w, `{"access_token":"exchanged","token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token"}`)
+	}))
+	defer issuer.Close()
+	i := &Integration{
+		Name: "mixed-delegation", Destination: "https://api.example",
+		IncomingAuth: []AuthPluginConfig{
+			{Type: "jwt", Params: map[string]any{"header": "X-Caller", "algorithm": "HS256", "secrets": []string{"env:EXCHANGE_CALLER_KEY"}}},
+			{Type: "basic", Params: map[string]any{"secrets": []string{"env:EXCHANGE_BASIC"}}},
+		},
+		OutgoingAuth: []AuthPluginConfig{
+			{Type: "oauth2", Params: map[string]any{"token_url": issuer.URL, "grant_type": "token_exchange", "subject_token_from_caller": true}},
+		},
+	}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	if err := SetAllowlist(i.Name, []CallerConfig{{ID: "alice", Rules: []CallRule{{Path: "/data", Methods: map[string]RequestConstraint{"GET": {}}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		if metrics.Caller(r.Context()) != "alice" || r.Header.Get("Authorization") != "Bearer exchanged" || r.Header.Get("X-Caller") != "" {
+			t.Error("unexpected upstream caller or credentials")
+		}
+		return &http.Response{Request: r, StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	for _, tc := range []struct {
+		sub    string
+		status int
+	}{{"bob", 401}, {"", 401}, {"Alice", 401}, {"alice", 204}} {
+		claims := jose.MapClaims{"exp": time.Now().Add(time.Minute).Unix()}
+		if tc.sub != "" {
+			claims["sub"] = tc.sub
+		}
+		raw, err := jose.NewWithClaims(jose.SigningMethodHS256, claims).SignedString([]byte(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "http://mixed-delegation/data", nil)
+		r.Header.Set("X-Caller", "Bearer "+raw)
+		r.SetBasicAuth("alice", "credential")
+		rec := httptest.NewRecorder()
+		proxyHandler(rec, r)
+		if rec.Code != tc.status {
+			t.Errorf("token subject %q, policy caller alice: got %d, want %d", tc.sub, rec.Code, tc.status)
+		}
+	}
+	if exchanges.Load() != 1 || hits.Load() != 1 {
+		t.Errorf("got %d exchanges and %d upstream requests, want one each", exchanges.Load(), hits.Load())
 	}
 }

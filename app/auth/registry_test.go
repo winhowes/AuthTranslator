@@ -110,7 +110,7 @@ func TestBearerCredentialsAndVerifiedIdentity(t *testing.T) {
 	if v, ok := Credential(r, "X-Token", "Key "); !ok || v != "xyz" {
 		t.Fatal(v)
 	}
-	if _, ok := VerifiedToken(r.Context()); ok {
+	if _, ok := VerifiedToken(r.Context(), "alice"); ok {
 		t.Fatal("unverified caller token available")
 	}
 	config := new(int)
@@ -124,16 +124,25 @@ func TestBearerCredentialsAndVerifiedIdentity(t *testing.T) {
 	if id, ok := VerifiedSubject(r, config, "xyz"); !ok || id != "alice" {
 		t.Fatal(id)
 	}
-	if v, ok := VerifiedToken(r.Context()); !ok || v != "xyz" {
+	if v, ok := VerifiedToken(r.Context(), "alice"); !ok || v != "xyz" {
 		t.Fatal("verified token missing")
+	}
+	if _, ok := VerifiedToken(r.Context(), "other"); ok {
+		t.Fatal("credential released for a different caller")
 	}
 	saved := r.Context()
 	ClearVerifiedToken(r)
-	if _, ok := VerifiedToken(saved); ok {
+	if _, ok := VerifiedToken(saved, "alice"); ok {
 		t.Fatal("verified token retained in request context")
 	}
 	if _, ok := VerifiedSubject(r, config, "xyz"); ok {
 		t.Fatal("verified subject retained")
+	}
+	for _, subject := range []string{"", "*", " alice"} {
+		SetVerifiedToken(r, config, "xyz", subject)
+		if _, ok := VerifiedToken(r.Context(), subject); ok {
+			t.Fatal("credential released for an unidentified or invalid caller")
+		}
 	}
 }
 

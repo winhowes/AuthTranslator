@@ -105,10 +105,11 @@ func VerifiedSubject[T any](r *http.Request, params *T, token string) (string, b
 	return v.subject, true
 }
 
-// VerifiedToken returns the last verified bearer credential for token exchange.
-func VerifiedToken(ctx context.Context) (string, bool) {
+// VerifiedToken returns a bearer credential only for the caller whose policy
+// was checked. Another plugin in the chain may have supplied a different ID.
+func VerifiedToken(ctx context.Context, caller string) (string, bool) {
 	v := verified(ctx)
-	if v == nil || v.token == "" {
+	if v == nil || v.token == "" || v.subject != caller || !ValidCallerID(caller) {
 		return "", false
 	}
 	return v.token, true
