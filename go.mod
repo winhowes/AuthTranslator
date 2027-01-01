@@ -2,6 +2,8 @@ module github.com/winhowes/AuthTranslator
 
 go 1.26.12
 
+toolchain go1.27.5
+
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/fsnotify/fsnotify v1.10.1
