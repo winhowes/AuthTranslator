@@ -7,32 +7,30 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/go-json-experiment/json/jsontext"
 	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
-// Read each object member before inserting it into a map. Unmarshal into a
-// map would silently discard duplicate members and round large integer IDs.
+// jsontext checks duplicate names and Unicode before values can take part
+// in authorization. It reads directly from the buffered request body.
 func decodePolicyBody(body []byte) (map[string]any, bool) {
-	if !utf8.Valid(body) {
-		return nil, false
-	}
-	d := policyDecoder{Decoder: json.NewDecoder(bytes.NewReader(body)), remaining: 100_000}
-	d.UseNumber()
+	d := policyDecoder{Decoder: jsontext.NewDecoder(bytes.NewBuffer(body)), remaining: 100_000}
 	value, ok := d.value(0)
-	if !ok {
+	obj, object := value.(map[string]any)
+	if !ok || !object {
 		return nil, false
 	}
-	obj, object := value.(map[string]any)
-	_, err := d.Token()
-	return obj, object && err == io.EOF
+	if _, err := d.ReadToken(); err != io.EOF {
+		return nil, false
+	}
+	return obj, true
 }
 
 // Bound materialized values as well as bytes. Small JSON elements in a
 // wide array otherwise require far more memory than the original body.
 type policyDecoder struct {
-	*json.Decoder
+	*jsontext.Decoder
 	remaining int
 }
 
@@ -41,46 +39,47 @@ func (d *policyDecoder) value(depth int) (any, bool) {
 		return nil, false
 	}
 	d.remaining--
-	t, err := d.Token()
+	t, err := d.ReadToken()
 	if err != nil {
 		return nil, false
 	}
-	switch t {
-	case json.Delim('{'):
+	switch t.Kind() {
+	case '{':
 		obj := make(map[string]any)
-		for d.More() {
-			token, err := d.Token()
-			key, ok := token.(string)
-			if err != nil || !ok {
+		for d.PeekKind() != '}' {
+			token, err := d.ReadToken()
+			if err != nil {
 				return nil, false
 			}
-			if _, duplicate := obj[key]; duplicate {
-				return nil, false
-			}
+			key := token.String()
 			value, ok := d.value(depth + 1)
 			if !ok {
 				return nil, false
 			}
 			obj[key] = value
 		}
-		end, err := d.Token()
-		return obj, err == nil && end == json.Delim('}')
-	case json.Delim('['):
+		_, err := d.ReadToken()
+		return obj, err == nil
+	case '[':
 		var list []any
-		for d.More() {
+		for d.PeekKind() != ']' {
 			value, ok := d.value(depth + 1)
 			if !ok {
 				return nil, false
 			}
 			list = append(list, value)
 		}
-		end, err := d.Token()
-		return list, err == nil && end == json.Delim(']')
+		_, err := d.ReadToken()
+		return list, err == nil
+	case '0':
+		n := t.String()
+		return json.Number(n), configfile.NumberInRange(n)
+	case '"':
+		return t.String(), true
+	case 't', 'f':
+		return t.Bool(), true
 	default:
-		if n, ok := t.(json.Number); ok && !configfile.NumberInRange(string(n)) {
-			return nil, false
-		}
-		return t, true
+		return nil, t.Kind() == 'n'
 	}
 }
 
