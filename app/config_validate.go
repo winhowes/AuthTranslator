@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -44,30 +45,50 @@ func validateConfig(c *Config) error {
 				return fmt.Errorf("integration %s has invalid rate_limit_strategy", i.Name)
 			}
 		}
-		if i.IdleConnTimeout != "" {
-			d, err := time.ParseDuration(i.IdleConnTimeout)
-			if err != nil || d < 0 {
-				return fmt.Errorf("integration %s has invalid idle_conn_timeout", i.Name)
-			}
+		if err := i.applyTransportSettings(new(http.Transport), u.Scheme); err != nil {
+			return fmt.Errorf("integration %s: %w", i.Name, err)
 		}
-		if i.TLSHandshakeTimeout != "" {
-			d, err := time.ParseDuration(i.TLSHandshakeTimeout)
-			if err != nil || d < 0 {
-				return fmt.Errorf("integration %s has invalid tls_handshake_timeout", i.Name)
-			}
+	}
+	return nil
+}
+
+// Validate the same settings on file loads and programmatic updates.
+// This step performs no I/O and preserves unspecified transport defaults.
+func (i *Integration) applyTransportSettings(tr *http.Transport, scheme string) error {
+	if i.TLSCA != "" && transportScheme(scheme) != "https" {
+		return fmt.Errorf("tls_ca requires an HTTPS or WSS destination")
+	}
+	for _, timeout := range []struct {
+		name, value string
+		target      *time.Duration
+	}{
+		{"idle_conn_timeout", i.IdleConnTimeout, &tr.IdleConnTimeout},
+		{"tls_handshake_timeout", i.TLSHandshakeTimeout, &tr.TLSHandshakeTimeout},
+		{"response_header_timeout", i.ResponseHeaderTimeout, &tr.ResponseHeaderTimeout},
+	} {
+		if timeout.value == "" {
+			continue
 		}
-		if i.ResponseHeaderTimeout != "" {
-			d, err := time.ParseDuration(i.ResponseHeaderTimeout)
-			if err != nil || d < 0 {
-				return fmt.Errorf("integration %s has invalid response_header_timeout", i.Name)
-			}
+		d, err := time.ParseDuration(timeout.value)
+		if err != nil || d < 0 {
+			return fmt.Errorf("invalid %s", timeout.name)
 		}
-		if i.MaxIdleConns < 0 {
-			return fmt.Errorf("integration %s has invalid max_idle_conns", i.Name)
-		}
-		if i.MaxIdleConnsPerHost < 0 {
-			return fmt.Errorf("integration %s has invalid max_idle_conns_per_host", i.Name)
-		}
+		*timeout.target = d
+	}
+	if i.MaxIdleConns < 0 {
+		return fmt.Errorf("invalid max_idle_conns")
+	}
+	if i.MaxIdleConnsPerHost < 0 {
+		return fmt.Errorf("invalid max_idle_conns_per_host")
+	}
+	if i.MaxIdleConns > 0 {
+		tr.MaxIdleConns = i.MaxIdleConns
+	}
+	if i.MaxIdleConnsPerHost > 0 {
+		tr.MaxIdleConnsPerHost = i.MaxIdleConnsPerHost
+	}
+	if i.DisableKeepAlives {
+		tr.DisableKeepAlives = true
 	}
 	return nil
 }

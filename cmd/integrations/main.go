@@ -128,9 +128,9 @@ func updateIntegration(i plugins.Integration) {
 				fmt.Fprintln(os.Stderr, "update would replace a custom authentication chain, edit the configuration directly")
 				os.Exit(1)
 			}
-			// A TLS exception belongs only to the original destination.
+			// Custom trust roots belong only to their original destination.
 			if existing.Destination != i.Destination {
-				existing.TLSInsecureSkipVerify = false
+				existing.TLSCA = i.TLSCA
 			}
 			existing.Name, existing.Destination = i.Name, i.Destination
 			if len(i.IncomingAuth) != 0 {

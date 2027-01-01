@@ -33,6 +33,23 @@ Wildcard destinations such as `https://*.example.com` require a fixed domain aft
 
 The configured destination determines the base path and any fixed query parameters. Caller parameters may add new keys. Supplying a key already present in the destination is rejected. Dot segments and backslashes are rejected in proxy targets. For paths containing an escaped slash, an allow rule must match both before and after splitting the decoded slash. A deny rule blocks either interpretation. The original escaping is preserved upstream.
 
+## Upstream TLS
+
+HTTPS and WSS verify the server certificate and destination hostname. They use system roots by default. For a service with a private certificate authority, set `tls_ca` to a [secret reference](secret-backends.md) containing a PEM trust bundle.
+
+```yaml
+integrations:
+  - name: events
+    destination: wss://events.internal.example.com
+    tls_ca: file:/etc/authtranslator/events-ca.pem
+```
+
+The bundle replaces the system roots for this integration only. Include every CA the service needs. The same roots apply to HTTP/2, gRPC and WebSocket connections to this upstream. With outgoing `mtls`, configure the client certificate and key separately. The listener's `-client-ca` and OAuth provider trust are independent.
+
+Reload the configuration after rotating a bundle. A missing source or a bundle with no readable certificate aborts the reload. A valid bundle that does not trust the server causes the next TLS handshake to fail. Existing WebSocket connections stay open.
+
+**Migration.** Remove `tls_insecure_skip_verify`, even when set to `false`. The option is no longer accepted. Use `tls_ca` for a private CA and an HTTPS or WSS destination for sensitive traffic. Plain HTTP and WS provide no TLS protection.
+
 ## Multiple secrets
 
 Plugins such as `token` and `jwt` accept a list of `secrets`. Incoming plugins try the configured keys and can tolerate an unavailable entry. Outgoing static token and JWT plugins pick a secret at random on each request. [OAuth 2.0](oauth2.md) uses separate secret references for client authentication, refresh tokens and delegated grants.
@@ -41,7 +58,7 @@ This allows for seamless rotation during credential changes and can help distrib
 
 ## Request headers and trailers
 
-Request trailers are omitted from the upstream request because they arrive after header authentication and policy checks. Response trailers, including gRPC status, are preserved. A `Connection` field naming a routing, origin, WebSocket negotiation or body framing header is rejected with 400.
+Request trailers are omitted from the upstream request because they arrive after header authentication and policy checks. Response trailers, including gRPC status, are preserved except for [proxy-owned error fields](observability.md). A `Connection` field naming a routing, origin, WebSocket negotiation or body framing header is rejected with 400.
 
 ## WebSockets
 

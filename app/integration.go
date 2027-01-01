@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -200,7 +202,7 @@ type Integration struct {
 	IdleConnTimeout       string `json:"idle_conn_timeout,omitempty" yaml:"idle_conn_timeout,omitempty"`
 	TLSHandshakeTimeout   string `json:"tls_handshake_timeout,omitempty" yaml:"tls_handshake_timeout,omitempty"`
 	ResponseHeaderTimeout string `json:"response_header_timeout,omitempty" yaml:"response_header_timeout,omitempty"`
-	TLSInsecureSkipVerify bool   `json:"tls_insecure_skip_verify,omitempty" yaml:"tls_insecure_skip_verify,omitempty"`
+	TLSCA                 string `json:"tls_ca,omitempty" yaml:"tls_ca,omitempty"`
 	DisableKeepAlives     bool   `json:"disable_keep_alives,omitempty" yaml:"disable_keep_alives,omitempty"`
 	MaxIdleConns          int    `json:"max_idle_conns,omitempty" yaml:"max_idle_conns,omitempty"`
 	MaxIdleConnsPerHost   int    `json:"max_idle_conns_per_host,omitempty" yaml:"max_idle_conns_per_host,omitempty"`
@@ -335,7 +337,7 @@ func prepareIntegration(i *Integration) error {
 	written := make(map[string]bool)
 	bodySigned := false
 	for idx, a := range i.OutgoingAuth {
-		if a.Type == "mtls" && (transportScheme(u.Scheme) != "https" || i.TLSInsecureSkipVerify) {
+		if a.Type == "mtls" && transportScheme(u.Scheme) != "https" {
 			return errors.New("outgoing mtls requires HTTPS or WSS with server verification")
 		}
 		p := authplugins.GetOutgoing(a.Type)
@@ -385,46 +387,36 @@ func prepareIntegration(i *Integration) error {
 		}
 	}
 
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if existing, ok := i.proxy.Transport.(*http.Transport); ok {
-		tr = existing.Clone()
+	base := i.proxy.Transport
+	if base == nil {
+		base = http.DefaultTransport
 	}
-
-	if i.IdleConnTimeout != "" {
-		d, err := time.ParseDuration(i.IdleConnTimeout)
-		if err != nil || d < 0 {
-			return fmt.Errorf("invalid idle_conn_timeout: %w", err)
+	transport, ok := base.(*http.Transport)
+	if !ok || transport == nil {
+		return errors.New("integration requires an HTTP transport")
+	}
+	tr := transport.Clone()
+	if err := i.applyTransportSettings(tr, u.Scheme); err != nil {
+		return err
+	}
+	if tr.TLSClientConfig != nil && tr.TLSClientConfig.InsecureSkipVerify {
+		return errors.New("upstream TLS requires server certificate verification")
+	}
+	if i.TLSCA != "" {
+		// A replacement must read its own trust bundle, even when a request
+		// still uses a cached value from the previous configuration.
+		bundle, err := secrets.LoadFresh(context.Background(), i.TLSCA)
+		if err != nil {
+			return errors.New("cannot load upstream tls_ca")
 		}
-		tr.IdleConnTimeout = d
-	}
-	if i.TLSHandshakeTimeout != "" {
-		d, err := time.ParseDuration(i.TLSHandshakeTimeout)
-		if err != nil || d < 0 {
-			return fmt.Errorf("invalid tls_handshake_timeout: %w", err)
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM([]byte(bundle)) {
+			return errors.New("upstream tls_ca requires a PEM certificate bundle")
 		}
-		tr.TLSHandshakeTimeout = d
-	}
-	if i.ResponseHeaderTimeout != "" {
-		d, err := time.ParseDuration(i.ResponseHeaderTimeout)
-		if err != nil || d < 0 {
-			return fmt.Errorf("invalid response_header_timeout: %w", err)
-		}
-		tr.ResponseHeaderTimeout = d
-	}
-	if i.TLSInsecureSkipVerify {
 		if tr.TLSClientConfig == nil {
 			tr.TLSClientConfig = &tls.Config{}
 		}
-		tr.TLSClientConfig.InsecureSkipVerify = true
-	}
-	if i.DisableKeepAlives {
-		tr.DisableKeepAlives = true
-	}
-	if i.MaxIdleConns > 0 {
-		tr.MaxIdleConns = i.MaxIdleConns
-	}
-	if i.MaxIdleConnsPerHost > 0 {
-		tr.MaxIdleConnsPerHost = i.MaxIdleConnsPerHost
+		tr.TLSClientConfig.RootCAs = roots
 	}
 
 	i.proxy.Transport = tr

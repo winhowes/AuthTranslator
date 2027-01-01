@@ -209,20 +209,22 @@ func TestAuthenticatedWebSocket(t *testing.T) {
 					}
 				}
 			}))
+			var trust string
 			if scheme == "ws" {
 				upstream.Start()
 			} else {
 				upstream.EnableHTTP2 = true
 				upstream.StartTLS()
+				trust = upstreamCARef(t, upstream)
 			}
 			defer upstream.Close()
 			host := upstream.Listener.Addr().String()
 			name := "events-" + scheme
 			integ := &Integration{
 				Name: name, Destination: scheme + "://" + host + "/api?region=us",
-				TLSInsecureSkipVerify: true,
-				IncomingAuth:          []AuthPluginConfig{{Type: "token", Params: map[string]any{"header": "X-Client", "secrets": []string{"env:SOCKET_CALLER"}}}},
-				OutgoingAuth:          []AuthPluginConfig{{Type: "token", Params: map[string]any{"header": "Authorization", "prefix": "Bearer ", "secrets": []string{"env:SOCKET_SERVICE"}}}},
+				TLSCA:        trust,
+				IncomingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{"header": "X-Client", "secrets": []string{"env:SOCKET_CALLER"}}}},
+				OutgoingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{"header": "Authorization", "prefix": "Bearer ", "secrets": []string{"env:SOCKET_SERVICE"}}}},
 			}
 			if err := AddIntegration(integ); err != nil {
 				t.Fatal(err)
@@ -409,15 +411,13 @@ func TestSignedWebSocketExample(t *testing.T) {
 	}
 	i := &config.Integrations[0]
 	i.Destination = "wss://" + upstream.Listener.Addr().String() + "/v1"
+	i.TLSCA = upstreamCARef(t, upstream)
 	i.IncomingAuth[0].Params["secrets"] = keyRef("verify.pem", "PUBLIC KEY", publicDER)
 	i.OutgoingAuth[0].Params["secrets"] = keyRef("sign.pem", "PRIVATE KEY", privateDER)
 	if err := AddIntegration(i); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { DeleteIntegration(i.Name) })
-	roots := x509.NewCertPool()
-	roots.AddCert(upstream.Certificate())
-	i.webSocketProxy.Transport.(*http.Transport).TLSClientConfig.RootCAs = roots
 	proxy := httptest.NewServer(http.HandlerFunc(proxyHandler))
 	defer proxy.Close()
 	cfg, err := websocket.NewConfig("ws://"+proxy.Listener.Addr().String()+"/alerts", "https://app.example")

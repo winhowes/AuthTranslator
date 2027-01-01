@@ -61,7 +61,7 @@ go run ./cmd/integrations -file config.yaml delete slack
 | ---------- | ------------------------------------ | -------------------------- |
 | `-file`   | `config.yaml` | Path to the configuration file. |
 
-`update` preserves rate limits, timeouts and connection pool settings. Changing the destination clears `tls_insecure_skip_verify`. Each authentication chain supplied by the builder gets new parameters. A builder with only outbound credentials keeps the existing inbound checks. The command refuses to replace a different chain of plugin types. Edit custom chains directly.
+`update` preserves rate limits, timeouts and connection pool settings. The CLI preserves the `tls_ca` trust bundle for the same destination and clears it when switching destinations. Each authentication chain supplied by the builder gets new parameters. A builder with only outbound credentials keeps the existing inbound checks. The command refuses to replace a different chain of plugin types. Edit custom chains directly.
 
 ## 3  `allowlist` helper
 

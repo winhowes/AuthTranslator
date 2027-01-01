@@ -32,7 +32,6 @@ integrations:
           header: Authorization
           prefix: "Bearer "
     idle_conn_timeout: 10s
-    tls_insecure_skip_verify: false
     in_rate_limit:  100
     out_rate_limit: 800
     rate_limit_window: 1m
@@ -60,7 +59,7 @@ See [Secret Back-Ends](secret-backends.md) for all supported URI schemes.
 | `idle_conn_timeout` | duration    | `90s`        | How long idle connections stay pooled. |
 | `tls_handshake_timeout` | duration | `10s`        | Maximum time to wait for TLS handshakes. |
 | `response_header_timeout` | duration | `0`        | Time to wait for the first response header. |
-| `tls_insecure_skip_verify` | bool   | `false`     | Disable server certificate verification (dev only!). |
+| `tls_ca` | string | system roots | Optional [private CA bundle](config-yaml.md#upstream-tls) reference for HTTPS or WSS. |
 | `disable_keep_alives` | bool       | `false`      | Disable HTTP keep‑alive connections. |
 | `max_idle_conns` | int            | `100`        | Total idle connections to keep open. |
 | `max_idle_conns_per_host` | int     | `2`          | Idle connection limit per upstream host. |
