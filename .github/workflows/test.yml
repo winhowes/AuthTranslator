@@ -75,6 +75,27 @@ jobs:
           done
           docker logs "$proxy"
           exit 1
+      - name: Build Linux archives without publishing
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.7
+          args: release --snapshot --skip=docker
+      - name: Smoke test the packaged commands
+        run: |
+          for arch in amd64 arm64; do
+            dir="$RUNNER_TEMP/$arch"
+            mkdir "$dir"
+            tar -xzf dist/*_linux_"$arch".tar.gz -C "$dir"
+            cmp conf/README.md "$dir/README.md"
+            for tool in authtranslator integrations allowlist; do
+              test -x "$dir/$tool"
+            done
+          done
+          cd "$RUNNER_TEMP/amd64"
+          ./authtranslator -check -config conf/config.yaml -allowlist conf/allowlist.yaml -denylist conf/denylist.yaml
+          ./integrations slack -caller-token env:CALLER_TOKEN -caller-id bot -token env:SLACK_TOKEN
+          ./allowlist add -integration slack -caller bot -capability post_channels -params 'channels=["C123"]'
+          ./authtranslator -check
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:

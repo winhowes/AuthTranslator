@@ -14,7 +14,7 @@ Use Go 1.26.12 or newer. The [toolchain directive](https://go.dev/doc/toolchain)
 
 ## Run a proxy
 
-Pick one command. Both listen on loopback and leave the upstream credential empty so the sample can’t post to Slack.
+For Linux archives with CLI tools, follow the [binary quickstart](../conf/README.md). For source or Docker, choose one command below. Both listen on loopback and leave the upstream credential empty so the sample can’t post to Slack.
 
 ### From source
 
@@ -58,5 +58,3 @@ Omit `X-Auth` to see `401`. With the default [routing settings](runtime.md#integ
 1. [Generate a route](cli.md) or copy an [example](../examples/). Replace the demo values with separate caller and upstream [secret references](secret-backends.md). Give the caller only its own credential.
 2. Grant the [actions and resources](capabilities.md) it needs. The sample wildcard grant allows posting as `AuthTranslator`. For Slack, narrow it to channel IDs and check the [API permissions](https://docs.slack.dev/reference/methods/chat.postMessage/).
 3. [Check the files](runtime.md#check-configuration-before-starting) and use [TLS](runtime.md#tls-listeners) before sending real credentials. [Reload](runtime.md#hot-reload) after file changes. Restart after changing process environment variables.
-
-Using a release archive? Its [`conf/`](../conf/) example expects `IN_CREDENTIALS` in the form `sample:<password>` and a separate `OUT_TOKEN`. Replace the placeholder destination and use the three packaged files together. The allowed request is `GET /search?q=example`.

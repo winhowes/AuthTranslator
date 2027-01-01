@@ -8,7 +8,8 @@ release:
     name: AuthTranslator
 
 builds:
-  - id: authtranslator
+  - &linux
+    id: authtranslator
     main: ./app
     binary: authtranslator
     ldflags: -s -w -X main.version={{ .Version }}
@@ -19,19 +20,31 @@ builds:
     goarch:
       - amd64
       - arm64
+  - <<: *linux
+    id: integrations
+    main: ./cmd/integrations
+    binary: integrations
+    ldflags: -s -w
+  - <<: *linux
+    id: allowlist
+    main: ./cmd/allowlist
+    binary: allowlist
+    ldflags: -s -w
 
 archives:
   - id: default
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
-      - README.md
+      - src: conf/README.md
+        strip_parent: true
       - conf/config.yaml
       - conf/allowlist.yaml
       - conf/denylist.yaml
 
 dockers:
   - id: authtranslator_amd64
+    ids: [authtranslator]
     goarch: amd64
     image_templates:
       - ghcr.io/winhowes/authtranslator:{{ .Tag }}-amd64
@@ -41,6 +54,7 @@ dockers:
       - --platform=linux/amd64
 
   - id: authtranslator_arm64
+    ids: [authtranslator]
     goarch: arm64
     image_templates:
       - ghcr.io/winhowes/authtranslator:{{ .Tag }}-arm64
