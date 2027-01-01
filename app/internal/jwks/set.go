@@ -20,7 +20,7 @@ import (
 type Set struct {
 	endpoint  string
 	algorithm string
-	client    *http.Client
+	client    func() (*http.Client, error)
 
 	mu       sync.RWMutex
 	keys     map[string]crypto.PublicKey
@@ -32,7 +32,17 @@ type Set struct {
 // New does no I/O. The endpoint and algorithm come from trusted configuration,
 // never an unverified token header or claim.
 func New(endpoint, algorithm string) *Set {
-	return &Set{endpoint: endpoint, algorithm: algorithm, client: &http.Client{Timeout: 5 * time.Second}}
+	return NewWithClient(endpoint, algorithm, nil)
+}
+
+// NewWithClient prepares the provider client on refresh, never on a
+// cached key lookup. A nil factory uses system trust.
+func NewWithClient(endpoint, algorithm string, client func() (*http.Client, error)) *Set {
+	if client == nil {
+		standard := &http.Client{Timeout: credentials.ProviderTimeout}
+		client = func() (*http.Client, error) { return standard, nil }
+	}
+	return &Set{endpoint: endpoint, algorithm: algorithm, client: client}
 }
 
 type keyRefresh struct {
@@ -47,12 +57,16 @@ const missCooldown = 30 * time.Second
 var errUnknownKey = errors.New("unknown signing key")
 
 func (s *Set) fetchKeys(ctx context.Context) (map[string]crypto.PublicKey, time.Time, error) {
+	client, err := s.client()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
 	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint, nil)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	body, headers, err := credentials.Request(s.client, req)
+	body, headers, err := credentials.Request(client, req)
 	if err != nil {
 		return nil, time.Time{}, err
 	}

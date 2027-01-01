@@ -23,13 +23,13 @@ type providerOption struct {
 	secret      bool
 }
 
-var introspectionOptions = []providerOption{
+var providerOptions = []providerOption{
 	{"caller-client-id", "introspection client ID", false},
 	{"caller-client-secret", "introspection secret reference, e.g. env:CHECK_SECRET", true},
 	{"caller-client-auth", "client authentication method (default basic)", false},
-	{"caller-tls-ca", "introspection CA bundle reference", true},
-	{"caller-tls-cert", "introspection client certificate reference", true},
-	{"caller-tls-key", "introspection client key reference", true},
+	{"caller-tls-ca", "provider CA bundle reference", true},
+	{"caller-tls-cert", "provider client certificate reference", true},
+	{"caller-tls-key", "provider client key reference", true},
 }
 
 func (f *presetFlags) callerFlags() {
@@ -43,7 +43,7 @@ func (f *presetFlags) callerFlags() {
 	f.secret("caller-jwt-key", "JWT verification key reference, e.g. file:/keys/issuer.pem")
 	f.String("caller-jwks-url", "", "issuer's public key set URL")
 	f.String("caller-introspection-url", "", "OAuth token introspection endpoint")
-	for _, opt := range introspectionOptions {
+	for _, opt := range providerOptions {
 		if opt.secret {
 			f.secret(opt.name, opt.usage)
 		} else {
@@ -152,10 +152,15 @@ func (f *presetFlags) configureCaller(values map[string]string) error {
 	if _, set := values["caller-algorithm"]; set && !hasJWT {
 		return errors.New("-caller-algorithm requires -caller-jwt-key or -caller-jwks-url")
 	}
-	for _, opt := range introspectionOptions {
+	for _, opt := range providerOptions {
 		if value, set := values[opt.name]; set {
 			if !introspect {
-				return fmt.Errorf("-%s requires -caller-introspection-url", opt.name)
+				if !strings.HasPrefix(opt.name, "caller-tls-") {
+					return fmt.Errorf("-%s requires -caller-introspection-url", opt.name)
+				}
+				if source != "caller-jwks-url" {
+					return fmt.Errorf("-%s requires -caller-introspection-url or -caller-jwks-url", opt.name)
+				}
 			}
 			params[strings.ReplaceAll(strings.TrimPrefix(opt.name, "caller-"), "-", "_")] = value
 		}

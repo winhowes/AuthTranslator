@@ -67,6 +67,7 @@ incoming_auth:
 
 For automatic rotation, replace `secrets` with `jwks_url: https://identity.example.com/.well-known/jwks.json`. Set the provider’s [public key set](https://www.rfc-editor.org/rfc/rfc7517#section-5) URL, asymmetric `algorithm`, `issuer` and `audience`. See the [CLI example](oauth2.md#delegate-a-verified-caller).
 
+- For a private endpoint, set [provider TLS](oauth2.md#private-cas-and-mutual-tls) in this step. These credentials apply only to key retrieval.
 - For tokens issued [without `aud`](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-the-access-token.html), keep `issuer`, omit `audience` and pin `required_claims: {client_id: my-app, token_use: access}`. This mode rejects tokens with `aud`. Require API-specific scopes too.
 - Each verifier fetches on first use over HTTPS or loopback HTTP. Redirects are rejected. A token without `kid` needs exactly one eligible key.
 - Publish a new `kid` for each rotation. An unknown ID can trigger one early refresh every 30 seconds. A successful refresh replaces the set, including when empty.

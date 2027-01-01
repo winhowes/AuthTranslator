@@ -117,7 +117,7 @@ Use [secret references](secret-backends.md) for `client_secret` and signing keys
 
 ### Private CAs and mutual TLS
 
-Set these [secret references](secret-backends.md) inside the OAuth plugin’s `params` for its token or introspection endpoint. Use the issuer’s [mTLS endpoint](https://www.rfc-editor.org/rfc/rfc8705.html#section-5) if it has one.
+Set these [secret references](secret-backends.md) separately on each provider step. For OAuth use the issuer’s [mTLS endpoint](https://www.rfc-editor.org/rfc/rfc8705.html#section-5) if available. For [JWT key retrieval](auth-plugins.md#rotating-provider-keys), use only the `tls_*` fields.
 
 ```yaml
 client_id: reports-reader

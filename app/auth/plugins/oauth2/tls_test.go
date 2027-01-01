@@ -148,8 +148,8 @@ func TestMutualTLSAtBothOAuthEndpoints(t *testing.T) {
 				t.Fatal("token request failed", err)
 			}
 		}
-		a, _ := token.tlsClient()
-		b, _ := verify.tlsClient()
+		a, _ := token.TLSClient()
+		b, _ := verify.TLSClient()
 		if a == b || a.Transport == b.Transport || a.Transport == HTTPClient.Transport {
 			t.Fatal("shared TLS transport")
 		}

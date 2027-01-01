@@ -497,6 +497,8 @@ func TestIntrospectionCallerFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"-caller-introspection-url", endpoint},
 		{"-caller-client-id", "rs"},
+		{"-caller-jwt-key", "env:PUB", "-caller-algorithm", "RS256", "-caller-tls-ca", "env:CA"},
+		{"-caller-jwks-url", "https://id.example/keys", "-caller-algorithm", "RS256", "-caller-client-secret", "env:SECRET"},
 		{"-caller-token", "env:T", "-caller-client-secret", "env:C"},
 		{"-caller-introspection-url", endpoint, "-caller-algorithm", "RS256"},
 		{"-caller-introspection-url", endpoint, "-caller-client-id", "checker", "-caller-client-secret", "PRIVATE"},
@@ -528,7 +530,7 @@ func TestPresetHelp(t *testing.T) {
 		if strings.Contains(help, "PRIVATE") || strings.Contains(help, "optional, choose one") == hook {
 			t.Fatal("incorrect defaults or disclosed input")
 		}
-		for _, section := range []string{"Route", "Upstream authentication", "Caller authentication", "Introspection client", "JWT and introspection checks", "Browser WebSockets"} {
+		for _, section := range []string{"Route", "Upstream authentication", "Caller authentication", "Introspection client", "Provider TLS (JWKS or introspection)", "JWT and introspection checks", "Browser WebSockets"} {
 			if !strings.Contains(help, "\n"+section) {
 				t.Errorf("missing help section %s", section)
 			}

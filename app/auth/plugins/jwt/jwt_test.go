@@ -811,6 +811,11 @@ func TestJWTCertificateBinding(t *testing.T) {
 }
 
 func TestIssuerKeySetOptions(t *testing.T) {
+	if _, err := (&JWTAuth{}).ParseParams(map[string]any{
+		"algorithm": "RS256", "secrets": []string{"env:KEY"}, "tls_ca": "env:CA",
+	}); err == nil || !strings.Contains(err.Error(), "jwks_url") {
+		t.Fatal("accepted unused TLS options on a local key")
+	}
 	plugin := JWTAuth{}
 	create := func(overrides map[string]any) error {
 		params := map[string]any{"jwks_url": "https://id.example/keys", "algorithm": "RS256", "issuer": "id", "audience": "api"}
@@ -827,6 +832,7 @@ func TestIssuerKeySetOptions(t *testing.T) {
 	}
 	for _, params := range []map[string]any{
 		{"caller_claim": ""}, {"algorithm": "HS256"}, {"issuer": " "}, {"audience": ""}, {"secrets": []string{"env:KEY"}}, {"secrets": []string{}}, {"jwks_url": nil},
+		{"tls_ca": "env:CA", "jwks_url": "http://localhost/keyset"}, {"tls_cert": "env:CERT"},
 	} {
 		if err := create(params); err == nil {
 			t.Fatal("accepted ambiguous source or unbound provider", params)
@@ -844,24 +850,45 @@ func TestJWTWithPublishedKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	identity := httptest.NewTLSServer(nil)
+	defer identity.Close()
+	client := identity.TLS.Certificates[0]
+	material, err := x509.MarshalPKCS8PrivateKey(client.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KEYS_CERT", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: client.Certificate[0]})))
+	t.Setenv("KEYS_KEY", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: material})))
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if len(r.TLS.PeerCertificates) != 1 || !r.TLS.PeerCertificates[0].Equal(identity.Certificate()) {
+			t.Error("wrong client certificate for key retrieval")
+		}
 		if r.Method != "GET" || r.URL.RequestURI() != "/trusted" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 			t.Error("unexpected key request")
 		}
 		w.Header().Set("Cache-Control", "max-age=300")
 		fmt.Fprintf(w, `{"keys":[{"kty":"RSA","kid":"current","use":"sig","key_ops":["verify"],"n":%q,"e":"AQAB"}]}`, base64.RawURLEncoding.EncodeToString(key.N.Bytes()))
 	}))
+	server.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	server.StartTLS()
 	defer server.Close()
+	t.Setenv("KEYS_CA", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})))
 	p := JWTAuth{}
 	cfg, err := p.ParseParams(map[string]any{
 		"jwks_url": server.URL + "/trusted", "issuer": "id", "audience": "app", "algorithm": "RS256",
+		"tls_ca": "env:KEYS_CA", "tls_cert": "env:KEYS_CERT", "tls_key": "env:KEYS_KEY",
 		"websocket_cookie": "sid", "websocket_origins": []string{"https://app.example"},
 	})
 	if err != nil || calls.Load() != 0 {
 		t.Fatal("configuration should be offline", err)
 	}
+	provider := cfg.(authplugins.ProviderConfig)
+	if err := provider.PrepareProvider(); err != nil || calls.Load() != 0 {
+		t.Fatal("loading TLS material should not contact the provider", err)
+	}
+	defer provider.CloseIdleConnections()
 	sign := func(kid any, issuer, aud string) string {
 		t.Helper()
 		token := jose.NewWithClaims(jose.SigningMethodRS256, jose.MapClaims{"sub": "user", "iss": issuer, "aud": aud, "exp": time.Now().Add(time.Hour).Unix()})

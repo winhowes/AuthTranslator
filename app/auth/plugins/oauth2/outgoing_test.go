@@ -1608,7 +1608,7 @@ func TestOAuthLifetimeExcludesLocalPreparation(t *testing.T) {
 				}
 				cfg := raw.(*oauth2Params)
 				if setup == "tls" {
-					cfg.tlsClient = sync.OnceValues(func() (*http.Client, error) {
+					cfg.TLSClient = sync.OnceValues(func() (*http.Client, error) {
 						time.Sleep(2 * time.Second)
 						return HTTPClient, nil
 					})
@@ -1640,7 +1640,7 @@ func TestOAuthRefreshCanceledDuringPreparation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := raw.(*oauth2Params)
-	cfg.tlsClient = func() (*http.Client, error) {
+	cfg.TLSClient = func() (*http.Client, error) {
 		cancel()
 		return HTTPClient, nil
 	}

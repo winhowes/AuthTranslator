@@ -63,6 +63,7 @@ Put `-file PATH` **before** the command to select another file. The default is `
 For signed webhooks use `-signing-secret` on Slack or `-webhook-secret` on GitHub and GitHub Enterprise. Other presets allow upstream credentials alone, for example behind an authenticated gateway.
 
 - **Header** defaults to `Authorization: Bearer`. Set `-caller-header X-Auth` for raw values. Override with `-caller-prefix 'Token '` or `-caller-prefix=`.
+- **Key sets and introspection** support [private provider TLS](oauth2.md#private-cas-and-mutual-tls). Use `-caller-tls-ca` for a CA bundle and `-caller-tls-cert` with `-caller-tls-key` for mTLS.
 - **Browsers** can use `-websocket-cookie NAME -websocket-origin URL` for [WebSocket sessions](config-yaml.md#browser-sessions).
 - **JWT and introspection** share `-caller-issuer`, `-caller-audience` and [claim checks](oauth2.md#caller-and-scope-checks). Use `-caller-claim client_id` to identify a service. Repeat `-caller-require token_use=access` and `-caller-scope orders.read` for additional requirements. Set `-caller-scope-claim scp` to read another field.
 
@@ -87,7 +88,7 @@ go run ./cmd/integrations update slack \
 
 `update` creates a missing route or replaces its destination and outgoing options. Repeat custom options to keep them. It preserves rate limits, timeouts and pool settings, clears `tls_ca` on destination changes and rejects a different plugin chain.
 
-Omitted caller checks stay in place. A new credential replaces its key source. When setting `-caller-introspection-url`, supply the client credentials and provider TLS options again. Repeat `-caller-scope` or `-caller-require` for the full set when changing either list. Changing the header resets the prefix unless `-caller-prefix` is supplied. See [overlapping keys](config-yaml.md#multiple-secrets).
+Omitted caller checks stay in place. A new credential replaces its key source. When setting `-caller-jwks-url` or `-caller-introspection-url`, repeat any provider TLS and client credentials you need. Repeat `-caller-scope` or `-caller-require` for the full set when changing either list. Changing the header resets the prefix unless `-caller-prefix` is supplied. See [overlapping keys](config-yaml.md#multiple-secrets).
 
 Use `go run ./cmd/integrations delete slack` to remove a route. Remove its policy entries too.
 
