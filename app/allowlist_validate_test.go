@@ -12,7 +12,7 @@ import (
 
 func TestValidateAllowlistEntriesDuplicateIntegration(t *testing.T) {
 	entries := []AllowlistEntry{{Integration: "a", Callers: []CallerConfig{}}, {Integration: "a", Callers: []CallerConfig{}}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for duplicate integration")
 	}
 }
@@ -22,7 +22,7 @@ func TestValidateAllowlistEntriesUnknownCapability(t *testing.T) {
 		Integration: "slack",
 		Callers:     []CallerConfig{{ID: "c", Capabilities: []integrationplugins.CapabilityConfig{{Name: "bogus"}}}},
 	}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for unknown capability")
 	}
 }
@@ -32,7 +32,7 @@ func TestValidateAllowlistEntriesInvalidRule(t *testing.T) {
 		Integration: "test",
 		Callers:     []CallerConfig{{ID: "c", Rules: []CallRule{{Path: "/x", Methods: map[string]RequestConstraint{}}}}},
 	}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for empty methods")
 	}
 }
@@ -42,14 +42,14 @@ func TestValidateAllowlistEntriesDuplicateCaller(t *testing.T) {
 		Integration: "test",
 		Callers:     []CallerConfig{{ID: "a"}, {ID: "a"}},
 	}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for duplicate caller")
 	}
 }
 
 func TestValidateAllowlistEntriesMissingIntegration(t *testing.T) {
 	entries := []AllowlistEntry{{Integration: ""}}
-	err := validateAllowlistEntries(entries)
+	_, err := compileAllowlists(entries)
 	if err == nil || !strings.Contains(err.Error(), "missing integration") {
 		t.Fatalf("expected missing integration error, got %v", err)
 	}
@@ -60,7 +60,7 @@ func TestValidateAllowlistEntriesNoRulesOrCapabilities(t *testing.T) {
 		Integration: "test",
 		Callers:     []CallerConfig{{ID: "c"}},
 	}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for caller with no rules or capabilities")
 	}
 }
@@ -70,7 +70,7 @@ func TestValidateAllowlistEntriesMissingPath(t *testing.T) {
 		Integration: "test",
 		Callers:     []CallerConfig{{ID: "c", Rules: []CallRule{{Path: " ", Methods: map[string]RequestConstraint{"GET": {}}}}}},
 	}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for missing path")
 	}
 }
@@ -80,7 +80,7 @@ func TestValidateAllowlistEntriesWhitespaceMethod(t *testing.T) {
 		Integration: "test",
 		Callers:     []CallerConfig{{ID: "c", Rules: []CallRule{{Path: "/x", Methods: map[string]RequestConstraint{"  ": {}}}}}},
 	}}
-	err := validateAllowlistEntries(entries)
+	_, err := compileAllowlists(entries)
 	if err == nil || !strings.Contains(err.Error(), "invalid method") {
 		t.Fatalf("expected invalid method error, got %v", err)
 	}
@@ -91,7 +91,7 @@ func TestValidateAllowlistEntriesMethodCaseIgnored(t *testing.T) {
 		Integration: "test",
 		Callers:     []CallerConfig{{ID: "c", Rules: []CallRule{{Path: "/x", Methods: map[string]RequestConstraint{"get": {}}}}}},
 	}}
-	if err := validateAllowlistEntries(entries); err != nil {
+	if _, err := compileAllowlists(entries); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -101,7 +101,7 @@ func TestValidateAllowlistEntriesMethodWhitespaceTrimmed(t *testing.T) {
 		Integration: "test",
 		Callers:     []CallerConfig{{ID: "c", Rules: []CallRule{{Path: "/x", Methods: map[string]RequestConstraint{" get ": {}}}}}},
 	}}
-	if err := validateAllowlistEntries(entries); err != nil {
+	if _, err := compileAllowlists(entries); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -117,7 +117,7 @@ func TestValidateAllowlistEntriesMethodWhitespaceDuplicate(t *testing.T) {
 			}},
 		}},
 	}}
-	err := validateAllowlistEntries(entries)
+	_, err := compileAllowlists(entries)
 	if err == nil || !strings.Contains(err.Error(), "duplicate rule") {
 		t.Fatalf("expected duplicate rule error, got %v", err)
 	}
@@ -134,7 +134,7 @@ func TestValidateAllowlistEntriesCapabilityParamErrors(t *testing.T) {
 			}},
 		}},
 	}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for unknown capability param")
 	}
 
@@ -148,7 +148,7 @@ func TestValidateAllowlistEntriesCapabilityParamErrors(t *testing.T) {
 			}},
 		}},
 	}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for invalid capability params")
 	}
 }
@@ -164,7 +164,7 @@ func TestValidateAllowlistEntriesDuplicateRule(t *testing.T) {
 			},
 		}},
 	}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for duplicate rule")
 	}
 }
@@ -180,7 +180,7 @@ func TestValidateAllowlistEntriesAllowsSameRouteDifferentConstraints(t *testing.
 			},
 		}},
 	}}
-	if err := validateAllowlistEntries(entries); err != nil {
+	if _, err := compileAllowlists(entries); err != nil {
 		t.Fatalf("unexpected error for distinct constraints: %v", err)
 	}
 }
@@ -196,7 +196,7 @@ func TestValidateAllowlistEntriesAllowsComposableCapabilities(t *testing.T) {
 			}},
 		}},
 	}}
-	if err := validateAllowlistEntries(entries); err != nil {
+	if _, err := compileAllowlists(entries); err != nil {
 		t.Fatalf("unexpected slack capability error: %v", err)
 	}
 
@@ -210,7 +210,7 @@ func TestValidateAllowlistEntriesAllowsComposableCapabilities(t *testing.T) {
 			},
 		}},
 	}}
-	if err := validateAllowlistEntries(entries); err != nil {
+	if _, err := compileAllowlists(entries); err != nil {
 		t.Fatalf("unexpected monday capability error: %v", err)
 	}
 }
@@ -226,7 +226,7 @@ func TestValidateAllowlistEntriesDuplicateNormalizedPath(t *testing.T) {
 			},
 		}},
 	}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for duplicate rule with equivalent paths")
 	}
 }
@@ -239,7 +239,7 @@ func TestValidateAllowlistEntriesDuplicateWildcardCaller(t *testing.T) {
 			{ID: "", Rules: []CallRule{{Path: "/b", Methods: map[string]RequestConstraint{"POST": {}}}}},
 		},
 	}}
-	if err := validateAllowlistEntries(entries); err == nil {
+	if _, err := compileAllowlists(entries); err == nil {
 		t.Fatal("expected error for duplicate caller id")
 	}
 }
@@ -284,7 +284,7 @@ func TestValidateAllowlistEntriesDoesNotModifyInput(t *testing.T) {
 		t.Fatalf("json unmarshal: %v", err)
 	}
 
-	if err := validateAllowlistEntries(entries); err != nil {
+	if _, err := compileAllowlists(entries); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !reflect.DeepEqual(entries, original) {
@@ -302,7 +302,7 @@ func TestValidateAllowlistEntriesGlobalCapability(t *testing.T) {
 			}},
 		}},
 	}}
-	if err := validateAllowlistEntries(entries); err != nil {
+	if _, err := compileAllowlists(entries); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -334,40 +334,32 @@ func TestValidateAllowlistEntriesCapabilityWithoutGenerator(t *testing.T) {
 			Capabilities: []integrationplugins.CapabilityConfig{{Name: "cap"}},
 		}},
 	}}
-	err := validateAllowlistEntries(entries)
+	_, err := compileAllowlists(entries)
 	if err == nil || !strings.Contains(err.Error(), "has no rule generator") {
 		t.Fatalf("expected no rule generator error, got %v", err)
 	}
 }
 
-func TestCopyAllowlistCallersSkipsEmptyMethod(t *testing.T) {
-	callers := []CallerConfig{{
-		ID: "c",
-		Rules: []CallRule{{
-			Path: "/x",
-			Methods: map[string]RequestConstraint{
-				"   ":   {},
-				" get ": {},
-			},
-		}},
-		Capabilities: []integrationplugins.CapabilityConfig{{Name: "cap"}},
-	}}
-
-	copyCallers := copyAllowlistCallers(callers)
-	if len(copyCallers) != 1 || len(copyCallers[0].Rules) != 1 {
-		t.Fatalf("unexpected copy structure: %#v", copyCallers)
+func TestCompiledCallerOwnsMethodMap(t *testing.T) {
+	raw := map[string]RequestConstraint{"   ": {}, " get ": {}}
+	rules := []CallRule{{Path: "/x", Methods: raw}}
+	compiled, err := compileRules("c", rules, true)
+	if err != nil || len(compiled) != 1 || len(compiled[0].Methods) != 1 {
+		t.Fatal("unexpected compiled caller", err)
 	}
-
-	methods := copyCallers[0].Rules[0].Methods
-	if len(methods) != 1 {
-		t.Fatalf("expected only non-empty method retained, got %#v", methods)
+	if len(raw) != 2 || len(rules[0].Segments) != 0 {
+		t.Fatal("changed the original rule")
 	}
-	if _, ok := methods["GET"]; !ok {
-		t.Fatalf("expected GET method to remain after trimming, got %#v", methods)
+	clear(raw)
+	if _, ok := compiled[0].Methods["GET"]; !ok {
+		t.Fatal("expected independent normalized method")
 	}
+}
 
-	if len(copyCallers[0].Capabilities) != 1 || copyCallers[0].Capabilities[0].Name != "cap" {
-		t.Fatalf("expected capabilities to be copied: %#v", copyCallers[0].Capabilities)
+func TestMalformedInMemoryCapabilityFailsClosed(t *testing.T) {
+	c := map[string]CallerConfig{"*": {Capabilities: []integrationplugins.CapabilityConfig{{Name: "unknown"}}}}
+	if _, ok, reason := (&requestCheck{}).allowed("invalid", c, "alice", "/", "GET"); ok || reason != "invalid capability" {
+		t.Fatal("failed to validate a directly installed capability")
 	}
 }
 
@@ -382,7 +374,7 @@ func TestValidateAllowlistRejectsAmbiguousEntries(t *testing.T) {
 			},
 		}}}}},
 	} {
-		if err := validateAllowlistEntries([]AllowlistEntry{e}); err == nil {
+		if _, err := compileAllowlists([]AllowlistEntry{e}); err == nil {
 			t.Fatalf("accepted ambiguous policy %+v", e)
 		}
 	}
@@ -399,10 +391,10 @@ func TestPolicySyntaxSharedByAllowlistsAndDenylists(t *testing.T) {
 		{"*", "GET", map[string][]string{"X-Test": {"a\r\nb"}}},
 	} {
 		rules := []CallRule{{Path: "/", Methods: map[string]RequestConstraint{tc.method: {Headers: tc.headers}}}}
-		if err := validateAllowlistEntry("valid", []CallerConfig{{ID: tc.id, Rules: rules}}); err == nil {
+		if _, err := buildAllowlist("valid", []CallerConfig{{ID: tc.id, Rules: rules}}); err == nil {
 			t.Errorf("accepted %+v in allowlist", tc)
 		}
-		if err := validateDenylistCallers("valid", []DenylistCaller{{ID: tc.id, Rules: rules}}); err == nil {
+		if _, err := buildDenylist("valid", []DenylistCaller{{ID: tc.id, Rules: rules}}); err == nil {
 			t.Errorf("accepted %+v in denylist", tc)
 		}
 	}
@@ -420,7 +412,7 @@ func TestCapabilityResourceChecks(t *testing.T) {
 	} {
 		cap := integrationplugins.CapabilityConfig{Name: tc.grant, Params: map[string]any{tc.param: tc.value}}
 		entry := AllowlistEntry{Integration: tc.name, Callers: []CallerConfig{{ID: "test", Capabilities: []integrationplugins.CapabilityConfig{cap}}}}
-		if err := validateAllowlistEntries([]AllowlistEntry{entry}); err == nil {
+		if _, err := compileAllowlists([]AllowlistEntry{entry}); err == nil {
 			t.Errorf("accepted an ambiguous %s scope", tc.name)
 		}
 	}

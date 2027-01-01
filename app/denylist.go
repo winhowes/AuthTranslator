@@ -12,41 +12,19 @@ var denylists = struct {
 	m map[string]map[string][]CallRule
 }{m: make(map[string]map[string][]CallRule)}
 
-func validateDenylistCallers(name string, callers []DenylistCaller) error {
-	seen := make(map[string]struct{})
+func buildDenylist(name string, callers []DenylistCaller) (map[string][]CallRule, error) {
+	processed := make(map[string][]CallRule, len(callers))
 	for ci, c := range callers {
 		id := c.ID
 		if id == "" {
 			id = "*"
 		}
-		if _, dup := seen[id]; dup {
-			return fmt.Errorf("duplicate caller id %q in denylist %s (index %d)", id, name, ci)
+		if _, dup := processed[id]; dup {
+			return nil, fmt.Errorf("duplicate caller id %q in denylist %s (index %d)", id, name, ci)
 		}
-		seen[id] = struct{}{}
-		if err := validatePolicyRules(id, c.Rules); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func buildDenylist(name string, callers []DenylistCaller) (map[string][]CallRule, error) {
-	name = strings.ToLower(name)
-	if err := validateDenylistCallers(name, callers); err != nil {
-		return nil, err
-	}
-
-	processed := make(map[string][]CallRule, len(callers))
-	for _, caller := range callers {
-		id := caller.ID
-		if id == "" {
-			id = "*"
-		}
-		rules := make([]CallRule, len(caller.Rules))
-		for i := range caller.Rules {
-			r := caller.Rules[i]
-			normalizeRule(&r)
-			rules[i] = r
+		rules, err := compileRules(id, c.Rules, false)
+		if err != nil {
+			return nil, err
 		}
 		processed[id] = rules
 	}

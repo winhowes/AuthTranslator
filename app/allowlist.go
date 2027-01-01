@@ -16,7 +16,6 @@ import (
 	"sync"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
-	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
 )
 
 var allowlists = struct {
@@ -36,82 +35,10 @@ func splitPath(p string) []string {
 	return strings.Split(clean, "/")
 }
 
-func normalizeRule(r *CallRule) {
-	r.Segments = splitPath(r.Path)
-	methods := make(map[string]RequestConstraint, len(r.Methods))
-	for mth, cons := range r.Methods {
-		method := strings.TrimSpace(mth)
-		if method == "" {
-			continue
-		}
-		methods[strings.ToUpper(method)] = cons
-	}
-	r.Methods = methods
-}
-
-// validateAllowlist ensures callers and rules are unique after capability
-// expansion. The ID "" is treated as "*".
-func validateAllowlist(name string, callers []CallerConfig) error {
-	seenIDs := make(map[string]struct{})
-	for ci, c := range callers {
-		id := c.ID
-		if id == "" {
-			id = "*"
-		}
-		if _, dup := seenIDs[id]; dup {
-			return fmt.Errorf("duplicate caller id %q in allowlist %s", id, name)
-		}
-		seenIDs[id] = struct{}{}
-
-		// Track exact rule duplicates while allowing same route+method
-		// combinations with distinct request constraints.
-		ruleSeen := make(map[string]map[string][]RequestConstraint)
-		for ri, r := range c.Rules {
-			if ruleSeen[r.Path] == nil {
-				ruleSeen[r.Path] = make(map[string][]RequestConstraint)
-			}
-			for m, cons := range r.Methods {
-				if hasMatchingConstraint(ruleSeen[r.Path][m], cons) {
-					return fmt.Errorf("duplicate rule for caller %q path %q method %s (index %d rule %d)", id, r.Path, m, ci, ri)
-				}
-				ruleSeen[r.Path][m] = append(ruleSeen[r.Path][m], cons)
-			}
-		}
-	}
-	return nil
-}
-
-func buildAllowlist(name string, callers []CallerConfig) (map[string]CallerConfig, error) {
-	name = strings.ToLower(name)
-	// Expanding capabilities and normalizing rules must not mutate callers
-	// already in use by another policy snapshot.
-	callers = slices.Clone(callers)
-	for i := range callers {
-		callers[i].Rules = slices.Clone(callers[i].Rules)
-	}
-	callers = integrationplugins.ExpandCapabilities(name, callers)
-	if err := validateAllowlist(name, callers); err != nil {
-		return nil, err
-	}
-
-	m := make(map[string]CallerConfig, len(callers))
-	for _, c := range callers {
-		for ri := range c.Rules {
-			normalizeRule(&c.Rules[ri])
-		}
-		id := c.ID
-		if id == "" {
-			id = "*"
-		}
-		m[id] = c
-	}
-	return m, nil
-}
-
 // SetAllowlist registers the caller allowlist for an integration. It returns an
 // error if duplicate caller IDs or rules are detected.
 func SetAllowlist(name string, callers []CallerConfig) error {
-	m, err := buildAllowlist(name, callers)
+	m, err := compileAllowlist(strings.ToLower(name), callers, true)
 	if err != nil {
 		return err
 	}
@@ -542,10 +469,17 @@ func (check *requestCheck) allowed(integration string, callers map[string]Caller
 		}
 	}
 	if len(c.Capabilities) > 0 {
-		c = integrationplugins.ExpandCapabilities(integration, copyAllowlistCallers([]CallerConfig{c}))[0]
-		for ri := range c.Rules {
-			normalizeRule(&c.Rules[ri])
+		// Callers directly installed by an embedding application may
+		// still contain capabilities. Apply the same checks here.
+		id := c.ID
+		if id == "" {
+			id = "*"
 		}
+		rules, err := compileCaller(integration, id, c, true)
+		if err != nil {
+			return RequestConstraint{}, false, "invalid capability"
+		}
+		c.Rules = rules
 	}
 	segments := check.path(pth)
 	method = strings.ToUpper(method)

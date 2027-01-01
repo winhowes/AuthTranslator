@@ -4,14 +4,18 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
 )
@@ -24,7 +28,7 @@ func resetDenylistState() {
 
 // A reload changes process-wide flags. Restore the values even on failure
 // so tests can run in any order or be repeated in the same process.
-func preserveReloadPaths(t *testing.T) {
+func preserveReloadPaths(t testing.TB) {
 	t.Helper()
 	cfg, al, dl := *configFile, *allowlistFile, *denylistFile
 	t.Cleanup(func() {
@@ -1630,5 +1634,99 @@ func TestSlackExample(t *testing.T) {
 	}
 	if sent != 1 {
 		t.Fatalf("sent %d requests upstream, want one", sent)
+	}
+}
+
+// Hold all inputs local so the benchmark includes parsing, validation and
+// publication of the same policy snapshot on every reload.
+func installReloadFixture(t testing.TB, callers, denied string) {
+	t.Helper()
+	preserveReloadPaths(t)
+	t.Cleanup(func() {
+		if i, ok := GetIntegration("ordersbench"); ok {
+			i.stop()
+		}
+	})
+	dir := t.TempDir()
+	write := func(file, data string) string {
+		path := filepath.Join(dir, file)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	*configFile = write("config.yaml", "integrations: [{name: ordersbench, destination: https://orders.example}]\n")
+	*allowlistFile = write("allowlist.yaml", "- integration: ordersbench\n  callers:\n"+callers)
+	*denylistFile = write("denylist.yaml", denied)
+}
+
+func BenchmarkReloadPolicies(b *testing.B) {
+	old := logger
+	logger = slog.New(slog.DiscardHandler)
+	b.Cleanup(func() { logger = old })
+	for _, kind := range []string{"body", "capabilities", "allow-and-deny"} {
+		b.Run(kind, func(b *testing.B) {
+			var policy strings.Builder
+			for i := range 1000 {
+				fmt.Fprintf(&policy, "  - id: service-%d\n", i)
+				switch kind {
+				case "body":
+					fmt.Fprintf(&policy, "    rules:\n      - path: /orders\n        methods: {POST: {body: {id: %d, price: 1.01, meta: [null, {kind: widget}]}}}\n", i)
+				case "capabilities":
+					policy.WriteString("    capabilities: [{name: dangerously_allow_full_access}]\n")
+				default:
+					policy.WriteString("    rules:\n      - path: /orders\n        methods: {GET: {}}\n")
+				}
+			}
+			denied := "[]\n"
+			if kind == "allow-and-deny" {
+				denied = "- integration: ordersbench\n  callers:\n" + strings.ReplaceAll(policy.String(), "/orders", "/private")
+			}
+			installReloadFixture(b, policy.String(), denied)
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := reload(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestReloadGeneratesCapabilityOnce(t *testing.T) {
+	reg := integrationplugins.AllCapabilities()
+	t.Cleanup(func() { delete(reg, "ordersbench") })
+	var calls int
+	methods := map[string]RequestConstraint{" get ": {}}
+	integrationplugins.RegisterCapability("ordersbench", "lookup", integrationplugins.CapabilitySpec{
+		Generate: func(map[string]any) ([]CallRule, error) {
+			calls++
+			return []CallRule{{Path: "/orders", Methods: methods}}, nil
+		},
+	})
+	installReloadFixture(t, "  - id: service\n    capabilities: [{name: lookup}]\n", "[]\n")
+	if err := reload(); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("generated one capability %d times on one reload", calls)
+	}
+	rules := GetAllowlist("ordersbench")[0].Rules
+	if len(rules) != 1 || rules[0].Path != "/orders" || len(rules[0].Segments) != 1 {
+		t.Fatal("published a different rule")
+	}
+	if _, ok := rules[0].Methods["GET"]; !ok {
+		t.Fatal("unnormalized method")
+	}
+	// A generated rule must pass the same checks as a handwritten one.
+	// Even with another successful candidate, keep the active set intact.
+	before := configForRequest("ordersbench")
+	methods = map[string]RequestConstraint{"get": {}, "GET": {Query: map[string][]string{"tier": {"public"}}}}
+	if err := reload(); err == nil || !strings.Contains(err.Error(), "duplicate rule") || calls != 2 {
+		t.Fatalf("accepted ambiguous generated methods or ran generator more than once: calls=%d err=%v", calls, err)
+	}
+	after := configForRequest("ordersbench")
+	if before.integration != after.integration || !reflect.DeepEqual(before.allow, after.allow) {
+		t.Fatal("an invalid capability changed the active snapshot")
 	}
 }

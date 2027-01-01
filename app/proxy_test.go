@@ -2251,7 +2251,7 @@ func TestPresetCapabilityRoutes(t *testing.T) {
 			if calls != 1 {
 				t.Errorf("upstream got %d requests, want one", calls)
 			}
-			if err := validateAllowlistEntry(i.Name, callers); err != nil {
+			if _, err := buildAllowlist(i.Name, callers); err != nil {
 				t.Error(err)
 			}
 		})
