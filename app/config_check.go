@@ -69,9 +69,7 @@ func (c *preparedConfig) describeRoute(report *strings.Builder, name string) {
 	var authenticates, identifies bool
 	for _, step := range route.IncomingAuth {
 		p := authplugins.GetIncoming(step.Type)
-		_, identifier := p.(authplugins.Identifier)
-		_, combined := p.(authplugins.CallerAuthenticator)
-		identifies = identifies || identifier || combined
+		identifies = identifies || authplugins.CanIdentify(p, step.parsed)
 		authenticates = authenticates || step.Type != "passthrough"
 	}
 	if !authenticates {

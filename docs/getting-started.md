@@ -51,7 +51,7 @@ go test -count=1 -run '^TestSlackExample$' ./app
 ## Connect a real integration
 
 - Replace `local-caller` with a private caller credential. Supply the proxy with an independent `SLACK_TOKEN` via a [secret backend](secret-backends.md). Give callers only their caller credential. If you previously shared a Slack token with callers, replace it.
-- The `token` plugin authenticates a shared credential without assigning a caller ID. The sample [allowlist](../examples/allowlist.yaml) uses `id: "*"` and limits the `post_as` capability to `username: AuthTranslator`. Use an [identifying plugin](auth-plugins.md) for per-caller policies.
+- The sample `token` plugin leaves the caller anonymous. For one named service, [set `caller_id`](auth-plugins.md#inbound-token) and use the same ID in its policies. The sample [allowlist](../examples/allowlist.yaml) uses `id: "*"` and limits the `post_as` capability to `username: AuthTranslator`. Use an [identifying plugin](auth-plugins.md) for per-caller policies.
 - Before enabling real posts, restrict the permitted channels, configure the required [Slack permissions](https://docs.slack.dev/reference/methods/chat.postMessage/) and protect the listener with TLS. Keep the demo credentials out of that configuration.
 - Change files together and send `SIGHUP`, or use [file watching](runtime.md#hot-reload). Restart after changing process environment variables.
 

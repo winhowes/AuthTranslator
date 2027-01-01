@@ -22,10 +22,26 @@ type Identifier interface {
 	Identify(r *http.Request, params interface{}) (string, bool)
 }
 
+// FixedCaller assigns a label to a verified credential, for example a
+// service token and its rotation keys. An empty label keeps it anonymous.
+type FixedCaller interface {
+	FixedCallerID() string
+}
+
 // CallerAuthenticator verifies a credential and returns the caller in a
 // single step. A successful result always requires an identified caller.
 type CallerAuthenticator interface {
 	AuthenticateCaller(context.Context, *http.Request, any) (string, bool)
+}
+
+// CanIdentify reports whether this step can supply a policy caller.
+func CanIdentify(p IncomingAuthPlugin, cfg any) bool {
+	switch p.(type) {
+	case Identifier, CallerAuthenticator:
+		return true
+	}
+	fixed, ok := cfg.(FixedCaller)
+	return ok && fixed.FixedCallerID() != ""
 }
 
 // AuthenticateRequest obtains the caller before credentials are stripped.
@@ -34,23 +50,31 @@ func AuthenticateRequest(p IncomingAuthPlugin, r *http.Request, cfg any) (string
 	if p == nil {
 		return "", false
 	}
-	var id string
-	var ok bool
-	if combined, supports := p.(CallerAuthenticator); supports {
-		if id, ok = combined.AuthenticateCaller(r.Context(), r, cfg); !ok {
+	if combined, ok := p.(CallerAuthenticator); ok {
+		id, verified := combined.AuthenticateCaller(r.Context(), r, cfg)
+		if !verified || !ValidCallerID(id) {
 			return "", false
+		}
+		return id, true
+	}
+	if !p.Authenticate(r.Context(), r, cfg) {
+		return "", false
+	}
+
+	// A plugin-derived identity takes precedence over a fixed label.
+	var id string
+	if provider, ok := p.(Identifier); ok {
+		var found bool
+		if id, found = provider.Identify(r, cfg); !found {
+			return "", true
+		}
+	} else if fixed, ok := cfg.(FixedCaller); ok {
+		id = fixed.FixedCallerID()
+		if id == "" {
+			return "", true
 		}
 	} else {
-		if !p.Authenticate(r.Context(), r, cfg) {
-			return "", false
-		}
-		provider, identifies := p.(Identifier)
-		if !identifies {
-			return "", true
-		}
-		if id, ok = provider.Identify(r, cfg); !ok {
-			return "", true
-		}
+		return "", true
 	}
 	if !ValidCallerID(id) {
 		return "", false

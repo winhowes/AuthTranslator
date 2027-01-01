@@ -40,25 +40,34 @@ func BearerHeader(header, prefix *string, params map[string]any) error {
 	return nil
 }
 
-// Credential rejects ambiguous credentials instead of silently using the
-// first field. Standard Basic and Bearer schemes are case-insensitive.
-func Credential(r *http.Request, header, prefix string) (string, bool) {
-	values := r.Header.Values(header)
+// ParseHeaderCredential extracts exactly one field without changing opaque credentials.
+// Basic and Bearer use a case-insensitive scheme and one or more spaces.
+// Other prefixes are exact, including whitespace.
+func ParseHeaderCredential(values []string, prefix string) (string, bool) {
 	if len(values) != 1 {
 		return "", false
 	}
 	v := values[0]
+	// Most requests use the configured spelling and a single separator.
+	value, match := strings.CutPrefix(v, prefix)
+	if match && !strings.HasPrefix(value, " ") {
+		return value, true
+	}
 	standard := strings.EqualFold(prefix, "Bearer ") || strings.EqualFold(prefix, "Basic ")
 	if standard && len(v) >= len(prefix) && strings.EqualFold(v[:len(prefix)], prefix) {
-		v = strings.TrimLeft(v[len(prefix):], " ")
-	} else {
-		var ok bool
-		if v, ok = strings.CutPrefix(v, prefix); !ok {
-			return "", false
-		}
+		return strings.TrimLeft(v[len(prefix):], " "), true
 	}
+	if !match {
+		return "", false
+	}
+	return value, true
+}
+
+// Credential accepts a single, nonempty token without whitespace.
+func Credential(r *http.Request, header, prefix string) (string, bool) {
+	v, ok := ParseHeaderCredential(r.Header.Values(header), prefix)
 	// IndexByte uses optimized byte scans for long bearer credentials.
-	return v, v != "" && strings.IndexByte(v, ' ') < 0 && strings.IndexByte(v, '\t') < 0 &&
+	return v, ok && v != "" && strings.IndexByte(v, ' ') < 0 && strings.IndexByte(v, '\t') < 0 &&
 		strings.IndexByte(v, '\r') < 0 && strings.IndexByte(v, '\n') < 0
 }
 
