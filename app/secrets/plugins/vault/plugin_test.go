@@ -164,7 +164,7 @@ func TestVaultLoadRequestError(t *testing.T) {
 
 func TestVaultLoadValueField(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"data":{"value":"secret"}}`)
+		fmt.Fprint(w, `{"data":{"value":"secret","Value":"other"}}`)
 	}))
 	defer ts.Close()
 	restore := setVaultTestClient(ts)

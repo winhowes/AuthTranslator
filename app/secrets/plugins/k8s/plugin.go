@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-json-experiment/json"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
@@ -114,16 +114,16 @@ func (k8sPlugin) Load(ctx context.Context, id string) (string, error) {
 		return "", err
 	}
 	var out struct {
-		Data map[string]string `json:"data"`
+		Data map[string]*string `json:"data"`
 	}
 	if json.Unmarshal(data, &out) != nil {
 		return "", fmt.Errorf("invalid Kubernetes response")
 	}
-	valB64, ok := out.Data[key]
-	if !ok {
+	valB64 := out.Data[key]
+	if valB64 == nil {
 		return "", fmt.Errorf("key not found in Kubernetes Secret")
 	}
-	val, err := base64.StdEncoding.DecodeString(valB64)
+	val, err := base64.StdEncoding.DecodeString(*valB64)
 	if err != nil {
 		return "", fmt.Errorf("invalid Kubernetes secret data")
 	}

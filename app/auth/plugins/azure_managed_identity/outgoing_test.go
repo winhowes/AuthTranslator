@@ -2,11 +2,11 @@ package azuremanagedidentity
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -266,7 +266,7 @@ func TestParseExpiryLifetime(t *testing.T) {
 	start := time.Unix(100, 0)
 	for _, tc := range []struct {
 		absolute string
-		relative json.Number
+		relative string
 		want     int64
 	}{
 		{"", "", 0},
@@ -493,6 +493,45 @@ func TestManagedIdentityLifetimeAndInvalidation(t *testing.T) {
 	}
 }
 
+func TestManagedIdentityEndpointQuery(t *testing.T) {
+	old := HTTPClient
+	defer func() { HTTPClient = old }()
+	const endpoint = "https://local.example/token?route=a%2Bb&route=b%26c&Resource=old&api-version=old&clientid=old&client_id=old&object_id=old"
+	const resource = "api://a/b?scope=a+b&k=v"
+	t.Setenv("IDENTITY_HEADER", "modern")
+	t.Setenv("MSI_SECRET", "legacy")
+	for _, tc := range []struct{ env, header, secret, api, param string }{
+		{"IDENTITY_ENDPOINT", "X-Identity-Header", "modern", "2019-08-01", "client_id"},
+		{"MSI_ENDPOINT", "Secret", "legacy", "2017-09-01", "clientid"},
+	} {
+		t.Setenv("IDENTITY_ENDPOINT", "")
+		t.Setenv(tc.env, endpoint)
+		HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			want := url.Values{"route": {"a+b", "b&c"}, "resource": {resource}, "api-version": {tc.api}, tc.param: {"selected"}}
+			if r.URL.Path != "/token" || r.URL.Query().Encode() != want.Encode() || r.Header.Get(tc.header) != tc.secret {
+				t.Errorf("incorrect %s request %q", tc.env, r.URL)
+			}
+			body := `{"access_token":"opaque","ACCESS_TOKEN":"other","token_type":"beAreR","expires_in":"3600"}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+		if got, exp, err := fetchToken(t.Context(), resource, "selected"); err != nil || got != "opaque" || !exp.After(time.Now()) {
+			t.Errorf("%s returned wrong token or expiry: %v", tc.env, err)
+		}
+	}
+	t.Setenv("IDENTITY_ENDPOINT", "https://local.example/token?mi_res_id=selected")
+	if req, err := metadataRequest(t.Context(), resource, ""); err != nil || req.URL.Query().Get("mi_res_id") != "selected" {
+		t.Errorf("lost the endpoint's default identity selector: %v", err)
+	}
+	t.Setenv("IDENTITY_ENDPOINT", "https://local.example/token?key=%never-log-this")
+	HTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("sent credentials with a malformed endpoint query")
+		return nil, nil
+	})}
+	if _, _, err := fetchToken(t.Context(), resource, ""); err == nil || strings.Contains(err.Error(), "never-log") {
+		t.Fatalf("missing or unsafe metadata error: %v", err)
+	}
+}
+
 func TestManagedIdentityProviderFailures(t *testing.T) {
 	t.Setenv("IDENTITY_ENDPOINT", "https://provider.example/identity")
 	t.Setenv("IDENTITY_HEADER", "never-log-me")
@@ -510,9 +549,15 @@ func TestManagedIdentityProviderFailures(t *testing.T) {
 		{http.StatusTemporaryRedirect, "never-log-me"},
 		{http.StatusForbidden, "never-log-me"},
 		{http.StatusOK, `{"access_token":"secret"}`},
+		{http.StatusOK, `{"access_token":"secret","expires_in":60,"token_type":"PoP"}`},
+		{http.StatusOK, `{"access_token":"secret","expires_in":60,"token_type":null}`},
+		{http.StatusOK, `{"access_token":"secret","expires_in":60,"error":"rejected"}`},
+		{http.StatusOK, `{"access_token":"secret","expires_in":60,"access_\u0074oken":"other"}`},
+		{http.StatusOK, `{"access_token":"secret\ud800","expires_in":60}`},
 		{http.StatusOK, `{"access_token":"secret","expires_in":0}`},
 		{http.StatusOK, `{"access_token":"secret","expires_in":9223372036854775807}`},
 		{http.StatusOK, `{"access_token":"secret","expires_on":"unknown"}`},
+		{http.StatusOK, `{"access_token":"secret","expires_in":{},"expires_on":4102444800}`},
 		{http.StatusOK, `{"access_token":"secret","expires_on":"1"}`},
 		{http.StatusOK, `{"access_token":"secret\r\nbad","expires_in":60}`},
 		{http.StatusOK, `{"access_token":"secret","expires_in":60}{}`},

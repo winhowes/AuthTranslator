@@ -74,7 +74,7 @@ func TestGCPKMSLoad(t *testing.T) {
 			if !strings.Contains(string(body), "cipher") {
 				t.Errorf("missing ciphertext in body")
 			}
-			json.NewEncoder(w).Encode(map[string]string{"plaintext": plaintext})
+			fmt.Fprintf(w, `{"plaintext":%q,"Plaintext":"d3Jvbmc="}`, plaintext)
 		default:
 			http.NotFound(w, r)
 		}

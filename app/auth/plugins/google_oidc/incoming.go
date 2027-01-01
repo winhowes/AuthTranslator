@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rsa"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -14,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-json-experiment/json"
 	jose "github.com/golang-jwt/jwt/v5"
 	"github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
@@ -98,7 +98,7 @@ func fetchKeys(ctx context.Context) (map[string]*rsa.PublicKey, time.Time, error
 		} `json:"keys"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, errors.New("invalid Google signing key response")
 	}
 	keys := make(map[string]*rsa.PublicKey)
 	for _, k := range data.Keys {

@@ -109,10 +109,12 @@ The proxy treats the entire value as opaque until the chosen back‑end returns 
 
 ## Network-backed secrets
 
+Vault, Azure, Kubernetes and Google Cloud replies must use well-formed JSON with unique, case-sensitive field names. For example, a Vault field named `Value` cannot override `value`.
+
 Network lookups honor request cancellation, reject redirects, and omit response bodies and credentials from provider errors. Metadata requests use direct connections in line with the [Azure](https://learn.microsoft.com/en-us/azure/virtual-machines/instance-metadata-service) and [Google Cloud](https://docs.cloud.google.com/compute/docs/troubleshooting/troubleshoot-metadata-server) guidance.
 
 - Use a direct HTTPS `VAULT_ADDR` or loopback HTTP. A base path in the address is preserved.
-- The Azure backend uses the [public Azure Key Vault endpoint](https://learn.microsoft.com/en-us/azure/key-vault/general/about-keys-secrets-certificates). Use `https://<vault>.vault.azure.net/secrets/<name>` with an optional version segment. Do not include userinfo, query parameters or fragments.
+- The Azure backend uses the [public Azure Key Vault endpoint](https://learn.microsoft.com/en-us/azure/key-vault/general/about-keys-secrets-certificates). Use `https://<vault>.vault.azure.net/secrets/<name>` with an optional version segment. The plugin supplies the [Key Vault API version](https://github.com/Azure/azure-sdk-for-go/blob/main/sdk/security/keyvault/azsecrets/client.go#L178-L216) (`2026-04-01`). Do not include userinfo, query parameters or fragments.
 - Kubernetes reads use the mounted service-account token and CA. Rotating the CA replaces the connection pool. The client allows up to 2 MiB for the JSON representation of a [1 MiB Secret](https://kubernetes.io/docs/concepts/configuration/secret/). Other provider responses are limited to 1 MiB.
 
 ## Caching & refresh
