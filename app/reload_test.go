@@ -1321,7 +1321,14 @@ func TestReloadPolicySnapshot(t *testing.T) {
 	t.Setenv("SNAPSHOT_SECRET", "second")
 	write("config", strings.Replace(route, "example.com", "example.org", 1))
 	write("allow", "[]")
-	for _, invalid := range []string{"", "# interrupted write", "null", "-", "[null]", "[{integration: snapshot, callers: [null]}]", "[]\n---\n[]", "[]\n---\n[", "[{integration: snapshot}]", "[{integration: old, callers: []}]", "[{integration: 'snapshot ', callers: []}]"} {
+	for _, invalid := range []string{
+		"", "# interrupted write", "null", "-", "[null]", "[{integration: snapshot, callers: [null]}]",
+		"[]\n---\n[]", "[]\n---\n[", "[{integration: snapshot}]", "[{integration: old, callers: []}]",
+		"[{integration: 'snapshot ', callers: []}]",
+		strings.Replace(policy, `"GET":{}`, `"GET":{"query":{"params":[null]}}`, 1),
+		strings.Replace(policy, `"GET":{}`, `"GET":{"headers":{"body":null}}`, 1),
+		strings.Replace(policy, `"GET":{}`, `"GET":{"body":null}`, 1),
+	} {
 		write("deny", invalid)
 		if err := reload(); err == nil {
 			t.Fatalf("accepted invalid denylist %q", invalid)

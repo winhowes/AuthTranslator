@@ -196,3 +196,45 @@ func TestExplicitEmptyRulesOverrideWildcard(t *testing.T) {
 		t.Fatal("wildcard access was lost for an unrelated caller")
 	}
 }
+
+func TestPolicyFieldsNamedBodyAndParams(t *testing.T) {
+	makeFile := func(methods string) string {
+		file := writeTempFile(t, "- integration: test\n  callers:\n  - id: service\n    rules:\n    - path: /\n      methods: "+methods+"\n")
+		t.Cleanup(func() { os.Remove(file) })
+		return file
+	}
+	for _, methods := range []string{
+		"{GET: {headers: {body: [null]}}}",
+		"{GET: {query: {params: [~]}}}",
+		"{GET: {query: {body: null}}}",
+		"{GET: {headers: {params: null}}}",
+		"{GET: {body: null}}",
+		"{params: null}",
+		"{body: {query: {x: [null]}}}",
+		"{GET: {body: {source: &spec {params: [null]}}, headers: {<<: *spec}}}",
+		"{GET: {body: {source: &spec {params: [null]}}, query: {<<: [*spec]}}}",
+		"{GET: {body: {source: &queryKey query}, *queryKey: {params: [null]}}}",
+		"{GET: {!!binary cXVlcnk=: {body: [null]}}}",
+	} {
+		f := makeFile(methods)
+		if _, err := loadAllowlists(f); err == nil {
+			t.Errorf("allowlist accepted %s", methods)
+		}
+		if _, err := loadDenylists(f); err == nil {
+			t.Errorf("denylist accepted %s", methods)
+		}
+	}
+	for _, methods := range []string{
+		"{GET: {body: {body: null, params: [null]}, headers: {body: []}, query: {params: [ok]}}}",
+		"{body: {body: {id: null}}, params: {headers: {params: [ok]}}}",
+		"{query: {body: {nullable: null}}, headers: {body: {data: [null]}}}",
+	} {
+		f := makeFile(methods)
+		if _, err := loadAllowlists(f); err != nil {
+			t.Errorf("allowlist rejected %s: %v", methods, err)
+		}
+		if _, err := loadDenylists(f); err != nil {
+			t.Errorf("denylist rejected %s: %v", methods, err)
+		}
+	}
+}
