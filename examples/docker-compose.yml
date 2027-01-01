@@ -1,31 +1,25 @@
-version: "3.9"
 services:
   authtranslator:
     image: ghcr.io/winhowes/authtranslator:latest
-    container_name: authtranslator
     ports:
-      - "8080:8080"               # → host http://localhost:8080
+      - "127.0.0.1:8080:8080"
     environment:
-      # Secret URIs resolve env: …
-      SLACK_TOKEN: "xoxb-REPLACE"
-      # Optional: enable Redis-backed rate limits
+      CALLER_TOKEN: "${CALLER_TOKEN:?Set a separate caller token}"
+      SLACK_TOKEN: "${SLACK_TOKEN:?Set the upstream token}"
     volumes:
-      - ./conf:/conf:ro            # bind-mount configs for hot reload
-    command: |
-      -config /conf/config.yaml \
-      -allowlist /conf/allowlist.yaml \
-      -denylist /conf/denylist.yaml \
-      -redis-addr redis://redis:6379/0 \
-      -watch                       # reload on file change
+      # Mount the directory containing the example policies for atomic reloads.
+      - ./:/conf:ro
+    command:
+      - -config=/conf/config.yaml
+      - -allowlist=/conf/allowlist.yaml
+      - -denylist=/conf/denylist.yaml
+      - -redis-addr=redis://redis:6379/0
+      - -watch
     depends_on:
       - redis
 
   redis:
     image: redis:7-alpine
-    container_name: redis
-    restart: unless-stopped
-    expose:
-      - "6379"
     volumes:
       - redis-data:/data
 

@@ -1,101 +1,43 @@
-# Running with Docker Compose
+# Run locally with Docker Compose
 
-This guide shows how to spin up **AuthTranslator** together with a Redis instance (optional) using a single `docker‑compose.yml` file. It’s perfect for local integration tests or a small‑scale staging environment.
+The [example Compose file](../examples/docker-compose.yml) runs AuthTranslator with Redis. It publishes the proxy on `127.0.0.1:8080` and keeps the Redis port internal. The proxy watches the example directory mounted read-only at `/conf`.
 
-> **Prerequisites**  Docker ≥ 24 and Compose v2 (`docker compose …`).
+## Start and verify
 
----
-
-## 1  Example `docker‑compose.yml`
-
-A ready-made Compose file lives at [`../examples/docker-compose.yml`](../examples/docker-compose.yml).
-
-```yaml
-version: "3.9"
-services:
-  authtranslator:
-    image: ghcr.io/winhowes/authtranslator:latest
-    container_name: authtranslator
-    ports:
-      - "8080:8080"               # → host http://localhost:8080
-    environment:
-      # Secret URIs resolve env: …
-      SLACK_TOKEN: "xoxb‑REPLACE"
-      # Optional: enable Redis-backed rate limits
-    volumes:
-      - ./conf:/conf:ro            # bind‑mount configs for hot reload
-    command: |
-      -config /conf/config.yaml \
-      -allowlist /conf/allowlist.yaml \
-      -denylist /conf/denylist.yaml \
-      -redis-addr redis://redis:6379/0 \
-      -watch                       # reload on file change
-    depends_on:
-      - redis
-
-  redis:
-    image: redis:7-alpine
-    container_name: redis
-    restart: unless-stopped
-    expose:
-      - "6379"
-    volumes:
-      - redis-data:/data
-
-volumes:
-  redis-data:
-```
-
-**Folder layout** (repo root):
-
-```
-conf/
-  ├── config.yaml      # integrations
-  ├── allowlist.yaml   # caller permissions
-  └── denylist.yaml    # hard blocks
-docker-compose.yml
-```
-
-The bind mount makes it easy to tweak YAML in your editor and have the container reload automatically.
-
----
-
-## 2  Bringing the stack up
+Use Docker with Compose v2 or later. From the repository root, run the following commands in one shell. These values are disposable. The blocked request stays local.
 
 ```bash
-# Start in detached mode
-docker compose up -d
-
-# View logs
-docker compose logs -f authtranslator
+(
+  export CALLER_TOKEN=local-caller SLACK_TOKEN=unused-upstream
+  docker compose -f examples/docker-compose.yml config --quiet &&
+  docker compose -f examples/docker-compose.yml up -d &&
+  docker compose -f examples/docker-compose.yml ps
+)
 ```
 
-Navigate to:
-
-* Health: [http://localhost:8080/\_at\_internal/healthz](http://localhost:8080/_at_internal/healthz)
-* Metrics: [http://localhost:8080/\_at\_internal/metrics](http://localhost:8080/_at_internal/metrics)
-
-Docker will keep hitting the health URL above using the image's `HEALTHCHECK`. The `authtranslator` service shows as `healthy` once the endpoint responds with `200 OK`.
-
----
-
-## 3  Customising
-
-| Task                    | How                                                                                           |
-| ----------------------- | --------------------------------------------------------------------------------------------- |
-| Change the exposed port | Edit `ports:` → `- "9000:8080"`.                                                              |
-| Disable Redis           | Remove the `redis` service and drop the `-redis-addr` flag. The proxy falls back to in‑memory limits. |
-| Add extra env secrets   | Append under `environment:` (`STRIPE_KEY=…`).                                                 |
-| Mount PEM certificates  | Add another entry under `volumes:` and reference with `file:/` secret URIs.                   |
-
----
-
-## 4  Tearing down
+Once the proxy is ready, expect `200` for health and `403` for the denied channel.
 
 ```bash
-docker compose down -v   # removes containers and named volume
+curl -i http://127.0.0.1:8080/_at_internal/healthz
+curl -i -H 'Host: slack' -H 'X-Auth: local-caller' \
+  -H 'Content-Type: application/json' \
+  --data '{"channel":"bad-channel","username":"AuthTranslator","text":"test"}' \
+  http://127.0.0.1:8080/api/chat.postMessage
 ```
 
----
+Use the same temporary environment to inspect startup and reload errors or stop the stack. Redis data stays in the named volume.
 
-*Last updated*: 2024-05-01
+```bash
+(
+  export CALLER_TOKEN=local-caller SLACK_TOKEN=unused-upstream
+  docker compose -f examples/docker-compose.yml logs authtranslator
+  docker compose -f examples/docker-compose.yml down
+)
+```
+
+## Configuration
+
+- Compose [requires both variables](https://docs.docker.com/reference/compose-file/interpolation/). Only the proxy needs the upstream credential. Use two different private values before connecting a real integration and keep secrets outside the mounted directory. Use [`config --quiet`](https://docs.docker.com/reference/cli/docker/compose/config/) to validate without printing resolved credentials.
+- Edit `examples/config.yaml`, `examples/allowlist.yaml` and `examples/denylist.yaml` to change local policy. The [directory mount](https://docs.docker.com/reference/compose-file/services/#volumes) lets `-watch` detect file replacements. Recreate the container to pick up environment changes.
+- To use in-memory limits, remove the `redis` service, its volume, the `depends_on` entry and the `-redis-addr` argument. See [rate limiting](rate-limiting.md) for shared counters.
+- For production setup, see the [credential and policy checklist](getting-started.md#connect-a-real-integration).

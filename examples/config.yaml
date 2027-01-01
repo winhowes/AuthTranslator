@@ -8,7 +8,7 @@ integrations:
       - type: token
         params:
           secrets:
-            - env:SLACK_TOKEN
+            - env:CALLER_TOKEN
           header: X-Auth
     outgoing_auth:
       - type: token

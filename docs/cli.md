@@ -5,7 +5,7 @@ AuthTranslator ships with two small helper binaries under **`cmd/`**:
 | Binary         | Purpose                                       | Typical usage                                     |
 | -------------- | --------------------------------------------- | ------------------------------------------------- |
 | `integrations` | Modify or inspect *config.yaml*. | `go run ./cmd/integrations -file config.yaml slack -token env:SLACK_TOKEN -signing-secret env:SLACK_SIGNING` |
-| `allowlist`    | Modify or inspect *allowlist.yaml*.           | `go run ./cmd/allowlist add -integration slack -caller bot -capability post_as` |
+| `allowlist`    | Modify or inspect *allowlist.yaml*.           | `go run ./cmd/allowlist add -integration slack -caller bot -capability post_as -params username=AuthTranslator` |
 These helpers complement the [Configuration Reference](configuration-overview.md) and [Allowlist Configuration](allowlist-yaml.md) docs.
 
 Put `-file` **before** the command. Both helpers reject unexpected positional arguments. Use a regular file in a trusted directory. A missing file can be created by an add or update. To start with an empty document, use `integrations: []` for integrations or `[]` for the allowlist.
@@ -19,8 +19,7 @@ The helpers accept one YAML document up to 16 MiB. They reject malformed or empt
 You can run directly with `go run`, but for faster iteration:
 
 ```bash
-go install ./cmd/integrations@latest
-go install ./cmd/allowlist@latest
+go install ./cmd/integrations ./cmd/allowlist
 ```
 
 Make sure `$GOBIN` is on your `PATH`.
@@ -87,7 +86,7 @@ go run ./cmd/allowlist list
 
 # Grant a caller permission
 go run ./cmd/allowlist add -integration slack \
-  -caller bot-123 -capability post_as
+  -caller bot-123 -capability post_as -params username=AuthTranslator
 
 # Revoke that permission
 go run ./cmd/allowlist remove -integration slack \

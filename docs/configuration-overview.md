@@ -24,6 +24,13 @@ For command-line tooling, see the [Command-Line Helpers](cli.md) guide.
 integrations:
   - name: slack
     destination: https://slack.com
+    incoming_auth:
+      - type: jwt
+        params:
+          algorithm: RS256
+          secrets: [file:/run/secrets/public.pem]
+          issuer: https://auth.example.com
+          audience: slack-proxy
     outgoing_auth:
       - type: token
         params:
@@ -98,6 +105,8 @@ Two ways to authorise a caller:
       # easiest: assign a capability
       capabilities:
         - name: post_as
+          params:
+            username: AuthTranslator
 
     - id: service‑42
       # granular example
@@ -113,13 +122,12 @@ Two ways to authorise a caller:
                 channel: [C12345678]           # workspace channel IDs (exact match)
               body:
                 text: "Hello world"            # match the whole value exactly
-                # format detection uses Content-Type; other types skip body matching
+                # The proxy requires a supported Content-Type for body checks.
               headers:
                 X-Custom-Trace: [abc123]
 ```
 
-Values for `query`, `headers`, and `body` are compared using **exact string equality**.
-Regular expressions are not supported.
+The JWT subject (`sub`) selects the caller. Query and header values use exact string comparison. JSON body rules preserve types and support nested subsets. See [policy matching](allowlist-yaml.md).
 
 ### Entry fields
 
@@ -155,7 +163,7 @@ authorised to use it.
 Denylists complement allowlists by describing requests that must never be forwarded. Each entry targets an integration and groups `CallRule` objects (the same schema as allowlist rules) per caller ID—just like the allowlist. Provide specific IDs for callers you want to block or use `"*"`/omit the field for a wildcard block. The proxy checks these rules before the allowlist. A match returns **403 Forbidden**. Additional field values cannot cancel a match. When a rule reaches a query or body check that cannot be evaluated, the request is blocked.
 
 ```yaml
-- integration: example
+- integration: slack
   callers:
     - id: employee-app
       rules:
@@ -176,8 +184,8 @@ Denylists complement allowlists by describing requests that must never be forwar
 ```
 
 * Only the provided fields must match; extra headers/query/body keys are ignored.
-* JSON/form bodies are parsed using `Content-Type`. Unknown types cause the rule to be skipped (no deny).
-* Duplicate path/method combinations fail validation during reload, mirroring the allowlist behaviour.
+* A deny rule that reaches a body check blocks unsupported content types and unreadable bodies.
+* Rules for the same path and method can have different constraints. Duplicate rules fail validation.
 
 ### Top‑level keys
 
@@ -208,7 +216,7 @@ validate:
         @yq eval -o=json denylist.yaml | jsonschema -i - schemas/denylist.schema.json
 ```
 
-CI fails fast on typos so you never ship an invalid proxy.
+The schemas check structure. Run the proxy with the intended files to check the plugins and their parameters together.
 
 ---
 

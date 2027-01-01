@@ -37,6 +37,11 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Run tests and require full statement coverage
         run: make coverage
+      - name: Validate the local Compose example
+        env:
+          CALLER_TOKEN: local-caller
+          SLACK_TOKEN: unused-upstream
+        run: docker compose -f examples/docker-compose.yml config --quiet
       - name: Smoke test the local release image
         run: |
           CGO_ENABLED=0 go build -trimpath -o authtranslator ./app
