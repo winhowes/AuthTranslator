@@ -57,7 +57,7 @@ The [Go module](go.mod) selects Go 1.27.5. Install [golangci-lint v2](https://go
 make test     # Unit and integration tests
 make race     # Shuffled race tests including example plugins
 make ci       # Formatting, vet, lint, module checks and 100% statement coverage
-make docker   # Build the image
+make docker   # Build a local Linux image tagged authtranslator:latest
 ```
 
 See [Contributing](CONTRIBUTING.md) for development guidelines and [Security](SECURITY.md) for private reports.
