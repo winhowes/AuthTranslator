@@ -30,8 +30,17 @@ race:
 tidy:
 	go mod tidy
 
+# Use the release Dockerfile with a fresh Linux binary. Isolate the context
+# from local credentials, coverage profiles and any existing host binary.
+docker: export IMAGE ?= authtranslator:latest
 docker:
-	docker build -t authtranslator .
+	@set -eu; \
+	image_dir=$$(mktemp -d); \
+	trap 'rm -rf "$$image_dir"' EXIT; \
+	cp Dockerfile "$$image_dir/"; \
+	arch=$$(go env GOARCH); \
+	CGO_ENABLED=0 GOOS=linux go build -trimpath -o "$$image_dir/authtranslator" ./app; \
+	docker build --platform "linux/$$arch" -t "$$IMAGE" "$$image_dir"
 
 precommit: fmt vet lint
 

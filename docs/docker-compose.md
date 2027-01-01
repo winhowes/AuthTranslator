@@ -4,7 +4,9 @@ The [example Compose file](../examples/docker-compose.yml) runs AuthTranslator w
 
 ## Start and verify
 
-Use Docker with Compose v2 or later. From the repository root, run the following commands in one shell. These values are disposable. The blocked request stays local.
+Use Docker with Compose v2 or later. By default Compose uses the published image. To try this checkout, run `make docker` and `export AUTHTRANSLATOR_IMAGE=authtranslator:latest` first.
+
+Run these commands from the repository root. The blocked request stays local.
 
 ```bash
 (

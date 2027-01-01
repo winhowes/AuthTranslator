@@ -28,10 +28,12 @@ CALLER_TOKEN=local-caller SLACK_TOKEN='' go run ./app \
 
 ### Docker
 
+Run `make docker` to build this checkout. For Docker alone, substitute `ghcr.io/winhowes/authtranslator:latest` for the local tag to use the published release.
+
 ```sh
 docker run --rm -p 127.0.0.1:8080:8080 \
   -e CALLER_TOKEN=local-caller -e SLACK_TOKEN= \
-  -v "$PWD/examples:/conf:ro" ghcr.io/winhowes/authtranslator:latest \
+  -v "$PWD/examples:/conf:ro" authtranslator:latest \
   -config /conf/config.yaml \
   -allowlist /conf/allowlist.yaml \
   -denylist /conf/denylist.yaml
