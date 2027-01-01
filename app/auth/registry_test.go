@@ -464,3 +464,16 @@ func TestConcurrentJWTVerifier(t *testing.T) {
 	}
 	workers.Wait()
 }
+
+func TestIncomingFieldsStrip(t *testing.T) {
+	r := &http.Request{Header: http.Header{
+		"Authorization": {"first", "second"},
+		"X-Signature":   {"third"},
+		"X-Keep":        {"present"},
+	}}
+	fields := IncomingFields{Headers: []string{"authorization", "X-SIGNATURE", "X-Missing"}}
+	fields.Strip(r)
+	if len(r.Header) != 1 || r.Header.Get("X-Keep") != "present" {
+		t.Fatal("stripping did not remove exactly the declared fields")
+	}
+}

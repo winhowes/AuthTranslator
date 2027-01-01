@@ -25,6 +25,10 @@ type signatureParams struct {
 
 type HMACSignatureAuth struct{}
 
+func (p *signatureParams) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{Headers: []string{p.Header}}
+}
+
 func (h *HMACSignatureAuth) Name() string             { return "hmac_signature" }
 func (h *HMACSignatureAuth) RequiredParams() []string { return []string{"secrets"} }
 func (h *HMACSignatureAuth) OptionalParams() []string { return []string{"header", "prefix", "algo"} }
@@ -88,7 +92,7 @@ func (h *HMACSignatureAuth) StripAuth(r *http.Request, params interface{}) {
 	if !ok || cfg == nil {
 		return
 	}
-	r.Header.Del(cfg.Header)
+	cfg.IncomingFields().Strip(r)
 }
 
 func init() { authplugins.RegisterIncoming(&HMACSignatureAuth{}) }

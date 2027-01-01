@@ -26,6 +26,10 @@ type slackSigParams struct {
 
 type SlackSignatureAuth struct{}
 
+func (p *slackSigParams) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{Headers: []string{p.SigHeader, p.TimestampHeader}}
+}
+
 func (s *SlackSignatureAuth) Name() string { return "slack_signature" }
 
 func (s *SlackSignatureAuth) RequiredParams() []string { return []string{"secrets"} }
@@ -86,8 +90,7 @@ func (s *SlackSignatureAuth) StripAuth(r *http.Request, p interface{}) {
 	if !ok || cfg == nil {
 		return
 	}
-	r.Header.Del(cfg.SigHeader)
-	r.Header.Del(cfg.TimestampHeader)
+	cfg.IncomingFields().Strip(r)
 }
 
 func abs(i int64) int64 {

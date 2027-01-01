@@ -2398,7 +2398,7 @@ func TestMainCheckConfiguration(t *testing.T) {
         params: {header: X-Token, secrets: [env:PRIVATE_REFERENCE]}
     outgoing_auth:
       - type: jwt
-        params: {algorithm: HS256, secrets: [env:PRIVATE_SIGNING_KEY]}
+        params: {algorithm: HS256, subject_from_caller: true, secrets: [env:PRIVATE_SIGNING_KEY]}
   - name: blocked
     destination: http://localhost:8999
   - name: identified
@@ -2441,6 +2441,7 @@ func TestMainCheckConfiguration(t *testing.T) {
 		"public incoming=passthrough outgoing=none allowlist=off denylist=1",
 		"public has no incoming authentication",
 		"events cannot match named callers",
+		"events outgoing_auth[0] (jwt) needs a caller ID",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in %s", want, out)
@@ -2467,5 +2468,50 @@ func TestMainCheckConfiguration(t *testing.T) {
 	out, err = run(bad, "", "")
 	if err == nil || !strings.Contains(out, "events") || !strings.Contains(out, "outgoing_auth[0]") || !strings.Contains(out, "env:NAME") || strings.Contains(out, "never-print-this") || strings.Contains(out, "Configuration valid") {
 		t.Fatalf("missing safe guidance in %q, %v", out, err)
+	}
+}
+
+func TestCheckAuthentication(t *testing.T) {
+	token := AuthPluginConfig{Type: "token", Params: map[string]any{"secrets": []string{"env:PRIVATE"}}}
+	named := AuthPluginConfig{Type: "token", Params: map[string]any{"secrets": []string{"env:PRIVATE"}, "caller_id": "private-caller"}}
+	privateHeader := AuthPluginConfig{Type: "token", Params: map[string]any{"header": "X-PRIVATE", "secrets": []string{"env:PRIVATE"}}}
+	verify := AuthPluginConfig{Type: "jwt", Params: map[string]any{"secrets": []string{"env:KEY"}, "algorithm": "HS256"}}
+	introspect := AuthPluginConfig{Type: "oauth2", Params: map[string]any{"introspection_url": "https://private.example/introspect", "client_id": "private", "client_secret": "env:PRIVATE"}}
+	google := AuthPluginConfig{Type: "google_oidc", Params: map[string]any{"audience": "private"}}
+	sign := AuthPluginConfig{Type: "jwt", Params: map[string]any{"secrets": []string{"env:KEY"}, "subject_from_caller": true, "header": "X-Assertion"}}
+	exchange := AuthPluginConfig{Type: "oauth2", Params: map[string]any{"token_url": "https://private.example/token", "grant_type": "token_exchange", "subject_token_from_caller": true}}
+	pass := AuthPluginConfig{Type: "passthrough"}
+	for _, tc := range []struct {
+		desc     string
+		in, out  []AuthPluginConfig
+		warnings []string
+	}{
+		{"anonymous token", []AuthPluginConfig{token}, []AuthPluginConfig{sign, exchange}, []string{"outgoing_auth[0] (jwt) needs a caller ID", "outgoing_auth[1] (oauth2) needs a verified caller token"}},
+		{"named token can sign", []AuthPluginConfig{named}, []AuthPluginConfig{sign, exchange}, []string{"outgoing_auth[1] (oauth2) needs a verified caller token"}},
+		{"same default", []AuthPluginConfig{token, verify}, []AuthPluginConfig{exchange}, []string{"incoming_auth[1] (jwt) needs a header removed by incoming_auth[0] (token)"}},
+		{"case insensitive", []AuthPluginConfig{privateHeader, {Type: "slack_signature", Params: map[string]any{"secrets": []string{"env:SIG"}, "ts_header": "x-private"}}}, nil, []string{"incoming_auth[1] (slack_signature) needs a header removed by incoming_auth[0] (token)"}},
+		{"passthrough", []AuthPluginConfig{pass}, []AuthPluginConfig{pass}, []string{"has no incoming authentication"}},
+		{"separate headers", []AuthPluginConfig{privateHeader, verify}, []AuthPluginConfig{exchange, sign}, nil},
+		{"introspection", []AuthPluginConfig{introspect}, []AuthPluginConfig{exchange, sign}, nil},
+		{"google", []AuthPluginConfig{google}, []AuthPluginConfig{exchange, sign}, nil},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			i := &Integration{Name: "api", Destination: "https://api.example.org", IncomingAuth: tc.in, OutgoingAuth: tc.out}
+			if err := prepareIntegration(i); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(i.stop)
+			var report strings.Builder
+			i.checkAuthentication(&report)
+			out := report.String()
+			if strings.Contains(strings.ToLower(out), "private") || strings.Contains(out, "env:") || strings.Count(out, "warning") != len(tc.warnings) {
+				t.Fatalf("unexpected warnings %q", out)
+			}
+			for _, w := range tc.warnings {
+				if !strings.Contains(out, w) {
+					t.Errorf("missing %q from %q", w, out)
+				}
+			}
+		})
 	}
 }

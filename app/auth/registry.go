@@ -82,6 +82,26 @@ func AuthenticateRequest(p IncomingAuthPlugin, r *http.Request, cfg any) (string
 	return id, true
 }
 
+// IncomingFields describes credentials removed after an incoming check.
+// ProvidesVerifiedToken means the step can supply a subject token for an
+// OAuth exchange. The verified subject must still match the request caller.
+type IncomingFields struct {
+	Headers               []string
+	ProvidesVerifiedToken bool
+}
+
+// Strip removes the same fields reported by the configuration checker.
+func (f IncomingFields) Strip(r *http.Request) {
+	for _, header := range f.Headers {
+		r.Header.Del(header)
+	}
+}
+
+// FieldReader lets parsed plugin parameters describe their inputs.
+type FieldReader interface {
+	IncomingFields() IncomingFields
+}
+
 // AuthStripper is optionally implemented by incoming auth plugins that wish to
 // remove authentication data from the request after it has been verified.
 // The proxy calls this after authentication and caller identification.
@@ -98,11 +118,13 @@ type OutgoingAuthPlugin interface {
 	OptionalParams() []string
 }
 
-// OutgoingFields describes a plugin's request mutations at configuration time.
+// OutgoingFields describes a plugin's mutations and caller dependencies.
 type OutgoingFields struct {
-	Headers     []string
-	ChangesBody bool
-	SignsBody   bool
+	Headers               []string
+	ChangesBody           bool
+	SignsBody             bool
+	RequiresCallerID      bool
+	RequiresVerifiedToken bool
 }
 
 // FieldWriter can be implemented by parsed outgoing parameters. The proxy

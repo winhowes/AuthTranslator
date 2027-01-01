@@ -465,3 +465,21 @@ func BenchmarkTokenAuth(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkStripToken(b *testing.B) {
+	p := &TokenAuth{}
+	cfg, err := p.ParseParams(map[string]any{"secrets": []string{"env:KEY"}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	r := &http.Request{Header: http.Header{"X-Keep": {"ok"}}}
+	values := []string{"Bearer token"}
+	b.ReportAllocs()
+	for b.Loop() {
+		r.Header["Authorization"] = values
+		p.StripAuth(r, cfg)
+	}
+	if len(r.Header) != 1 {
+		b.Fatal("unstripped header")
+	}
+}

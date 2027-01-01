@@ -29,6 +29,10 @@ type twilioSigParams struct {
 
 type TwilioSignatureAuth struct{}
 
+func (p *twilioSigParams) IncomingFields() authplugins.IncomingFields {
+	return authplugins.IncomingFields{Headers: []string{p.Header}}
+}
+
 func (t *TwilioSignatureAuth) Name() string             { return "twilio_signature" }
 func (t *TwilioSignatureAuth) RequiredParams() []string { return []string{"secrets"} }
 func (t *TwilioSignatureAuth) OptionalParams() []string {
@@ -187,7 +191,7 @@ func (t *TwilioSignatureAuth) StripAuth(r *http.Request, params interface{}) {
 	if !ok || cfg == nil {
 		return
 	}
-	r.Header.Del(cfg.Header)
+	cfg.IncomingFields().Strip(r)
 }
 
 func init() { authplugins.RegisterIncoming(&TwilioSignatureAuth{}) }

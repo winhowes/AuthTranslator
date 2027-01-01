@@ -21,7 +21,7 @@ type outParams struct {
 type JWTAuthOut struct{}
 
 func (p *outParams) OutgoingFields() authplugins.OutgoingFields {
-	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+	return authplugins.OutgoingFields{Headers: []string{p.Header}, RequiresCallerID: p.SubjectFromCaller}
 }
 
 func (j *JWTAuthOut) Name() string             { return "jwt" }
