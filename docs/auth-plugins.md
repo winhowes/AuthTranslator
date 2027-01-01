@@ -55,7 +55,9 @@ Use [OAuth 2.0](oauth2.md) to verify incoming tokens using introspection, acquir
 
 ### Inbound `mtls`
 
-Start the server with `-tls-cert`, `-tls-key` and `-client-ca`. The [TLS listener](runtime.md#tls-listeners) verifies certificates, and the plugin selects a caller from the verified leaf. The default `identity: common_name` uses the subject common name. Set `identity: uri` to require exactly one absolute URI subject alternative name with a host, no credentials, no query and no fragment.
+Start the server with `-tls-cert`, `-tls-key` and `-client-ca`. The [TLS listener](runtime.md#tls-listeners) verifies certificates, and the plugin selects a caller from the verified leaf. The default `identity: common_name` uses the subject common name. Set `identity: uri` to require exactly one absolute URI subject alternative name with a host, no credentials, no query and no fragment. The proxy checks the validity period of the full verified certificate chain on every HTTP request, including each WebSocket opening handshake. Established tunnels continue until closed.
+
+Both mTLS and Envoy use the same URI rules. [SPIFFE IDs](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md) require a lowercase trust domain without a port. Optional path segments can contain letters, digits, dots, underscores and dashes. Empty segments, relative segments (`.` or `..`) and percent escapes are invalid. Use canonical absolute URIs for other schemes, without escapes or relative path segments.
 
 ```yaml
 incoming_auth:
@@ -201,7 +203,7 @@ allowed by either `allowed_uris` or `allowed_uri_prefixes`.
 Supports both Envoy's legacy text XFCC and JSON XFCC header formats.
 
 Use this only when your edge Envoy/Gateway is trusted to sanitize and set the
-XFCC header. Use a complete trust domain and a trailing slash when limiting identities by namespace prefix. Failed authentication logs include the configured header name and number of values. Certificate data and rejected identities are omitted.
+XFCC header. Each entry in `allowed_uri_prefixes` must be a complete identity URI followed by a slash. For example, `spiffe://cluster.local/ns/team/` includes `spiffe://cluster.local/ns/team/sa/api` and excludes `spiffe://cluster.local/ns/team2/sa/api`. Use `allowed_uris` to match a single identity. Failed authentication logs include the configured header name and number of values. Certificate data and rejected identities are omitted.
 
 ### Inbound and outbound `url_path`
 
@@ -299,7 +301,7 @@ A minimal example lives in [`app/auth/plugins/example`](../app/auth/plugins/exam
 
 ### Caller identifiers
 
-Incoming plugins that want to feed the **allowlist** and **rate‑limiter** should satisfy the `auth.Identifier` interface:
+Incoming plugins that can authenticate without a caller ID may implement `authplugins.Identifier`. The proxy calls `Identify` only after successful authentication.
 
 ```go
 type Identifier interface {
@@ -307,7 +309,15 @@ type Identifier interface {
 }
 ```
 
-Return a *stable, non‑secret* string – e.g. the JWT `sub` or an mTLS SAN – so downstream components can safely key on it. The boolean result indicates whether an identifier was successfully derived.
+Plugins that require a verified caller can implement `authplugins.CallerAuthenticator` to authenticate and return the ID in one step.
+
+```go
+type CallerAuthenticator interface {
+    AuthenticateCaller(ctx context.Context, r *http.Request, params any) (string, bool)
+}
+```
+
+When this method exists it handles the entire check. It must verify the credential and return a stable, non-secret ID with `true` on success. A false result or invalid ID fails authentication. The proxy strips credentials after obtaining the ID. When several plugins identify the caller, the last verified ID determines policy and rate limiting.
 
 | Credential type | Suggested ID | Why                      |
 | --------------- | ------------ | ------------------------ |

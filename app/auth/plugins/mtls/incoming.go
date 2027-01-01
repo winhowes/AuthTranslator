@@ -2,6 +2,7 @@ package mtls
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"slices"
@@ -31,16 +32,27 @@ func (m *MTLSAuth) ParseParams(data map[string]interface{}) (interface{}, error)
 		return nil, errors.New("mTLS identity must be common_name or uri")
 	}
 	for _, name := range cfg.Subjects {
-		if !authplugins.ValidCallerID(name) {
+		if !cfg.validSubject(name) {
 			return nil, errors.New("invalid mTLS subject")
 		}
 	}
 	return cfg, nil
 }
 
+func (cfg *mtlsParams) validSubject(name string) bool {
+	if cfg.Identity == "uri" {
+		return authplugins.ValidIdentityURI(name)
+	}
+	return authplugins.ValidCallerID(name)
+}
+
 func (m *MTLSAuth) Authenticate(ctx context.Context, r *http.Request, p interface{}) bool {
-	_, ok := m.Identify(r, p)
+	_, ok := m.AuthenticateCaller(ctx, r, p)
 	return ok
+}
+
+func (m *MTLSAuth) AuthenticateCaller(_ context.Context, r *http.Request, p any) (string, bool) {
+	return m.Identify(r, p)
 }
 
 // Identify only trusts the verified leaf certificate. An arbitrary peer
@@ -48,30 +60,44 @@ func (m *MTLSAuth) Authenticate(ctx context.Context, r *http.Request, p interfac
 func (m *MTLSAuth) Identify(r *http.Request, p interface{}) (string, bool) {
 	cfg, ok := p.(*mtlsParams)
 	state := r.TLS
-	if !ok || cfg == nil || state == nil || len(state.PeerCertificates) == 0 || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+	if !ok || cfg == nil || state == nil || len(state.PeerCertificates) == 0 || state.PeerCertificates[0] == nil {
 		return "", false
 	}
-	peer, leaf := state.PeerCertificates[0], state.VerifiedChains[0][0]
-	if peer == nil || leaf == nil || peer != leaf && (len(leaf.Raw) == 0 || !leaf.Equal(peer)) {
-		return "", false
-	}
-	// HTTP/2 and HTTP/3 can reuse a connection beyond its handshake.
-	now := time.Now()
-	if now.Before(leaf.NotBefore) || !leaf.NotAfter.IsZero() && !now.Before(leaf.NotAfter) {
+	leaf := state.PeerCertificates[0]
+	if !hasCurrentChain(leaf, state.VerifiedChains, time.Now()) {
 		return "", false
 	}
 	name := leaf.Subject.CommonName
 	if cfg.Identity == "uri" {
 		// Do not select a principal based on the order of multiple SANs.
-		if len(leaf.URIs) != 1 || leaf.URIs[0] == nil || !leaf.URIs[0].IsAbs() || leaf.URIs[0].Host == "" || leaf.URIs[0].User != nil || leaf.URIs[0].RawQuery != "" || leaf.URIs[0].Fragment != "" {
+		if len(leaf.URIs) != 1 || leaf.URIs[0] == nil {
 			return "", false
 		}
 		name = leaf.URIs[0].String()
 	}
-	if !authplugins.ValidCallerID(name) || len(cfg.Subjects) > 0 && !slices.Contains(cfg.Subjects, name) {
+	if !cfg.validSubject(name) || len(cfg.Subjects) > 0 && !slices.Contains(cfg.Subjects, name) {
 		return "", false
 	}
 	return name, true
+}
+
+// HTTP/2 and HTTP/3 reuse connections beyond the initial handshake.
+// Require at least one verified path to the peer that is still current,
+// including its intermediates and trust anchor.
+func hasCurrentChain(peer *x509.Certificate, chains [][]*x509.Certificate, now time.Time) bool {
+chainsLoop:
+	for _, chain := range chains {
+		if len(chain) == 0 || chain[0] == nil || (chain[0] != peer && (len(peer.Raw) == 0 || !peer.Equal(chain[0]))) {
+			continue
+		}
+		for _, cert := range chain {
+			if cert == nil || now.Before(cert.NotBefore) || !cert.NotAfter.IsZero() && !now.Before(cert.NotAfter) {
+				continue chainsLoop
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func init() { authplugins.RegisterIncoming(&MTLSAuth{}) }

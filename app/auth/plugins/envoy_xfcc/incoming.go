@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -47,20 +46,21 @@ func (e *EnvoyXFCCAuth) ParseParams(m map[string]interface{}) (interface{}, erro
 		return nil, errors.New("invalid XFCC header")
 	}
 	for _, prefix := range cfg.AllowedURIPrefix {
-		if !authplugins.ValidCallerID(prefix) {
-			return nil, errors.New("invalid XFCC URI prefix")
+		base, slash := strings.CutSuffix(prefix, "/")
+		if !slash || !authplugins.ValidIdentityURI(base) {
+			return nil, errors.New("XFCC prefixes must be complete identity URIs followed by /")
 		}
 	}
 	cfg.ignored = make(map[string]bool, len(cfg.IgnoredURIs))
 	for _, uri := range cfg.IgnoredURIs {
-		if !validURI(uri) {
+		if !authplugins.ValidIdentityURI(uri) {
 			return nil, errors.New("invalid ignored XFCC URI")
 		}
 		cfg.ignored[uri] = true
 	}
 	cfg.allowed = make(map[string]bool, len(cfg.AllowedURIs))
 	for _, uri := range cfg.AllowedURIs {
-		if !validURI(uri) {
+		if !authplugins.ValidIdentityURI(uri) {
 			return nil, errors.New("invalid allowed XFCC URI")
 		}
 		cfg.allowed[uri] = true
@@ -69,16 +69,21 @@ func (e *EnvoyXFCCAuth) ParseParams(m map[string]interface{}) (interface{}, erro
 }
 
 func (e *EnvoyXFCCAuth) Authenticate(ctx context.Context, r *http.Request, p interface{}) bool {
+	_, ok := e.AuthenticateCaller(ctx, r, p)
+	return ok
+}
+
+func (e *EnvoyXFCCAuth) AuthenticateCaller(ctx context.Context, r *http.Request, p any) (string, bool) {
 	cfg, ok := p.(*inParams)
 	if !ok || cfg == nil {
 		logAuthFailure(ctx, r, "", "invalid_params")
-		return false
+		return "", false
 	}
-	if _, ok := extractCallerIdentityFromValues(r.Header.Values(cfg.Header), cfg); !ok {
+	identity, ok := extractCallerIdentityFromValues(r.Header.Values(cfg.Header), cfg)
+	if !ok {
 		logAuthFailure(ctx, r, cfg.Header, "authentication_failed")
-		return false
 	}
-	return true
+	return identity, ok
 }
 
 func (e *EnvoyXFCCAuth) Identify(r *http.Request, p interface{}) (string, bool) {
@@ -86,11 +91,7 @@ func (e *EnvoyXFCCAuth) Identify(r *http.Request, p interface{}) (string, bool) 
 	if !ok || cfg == nil {
 		return "", false
 	}
-	identity, ok := extractCallerIdentityFromValues(r.Header.Values(cfg.Header), cfg)
-	if !ok {
-		return "", false
-	}
-	return identity, true
+	return extractCallerIdentityFromValues(r.Header.Values(cfg.Header), cfg)
 }
 
 func (e *EnvoyXFCCAuth) StripAuth(r *http.Request, p interface{}) {
@@ -164,14 +165,15 @@ func extractCallerIdentity(raw string, cfg *inParams) (string, bool) {
 		}
 		elementURI := ""
 		for _, field := range fields {
-			kv := strings.SplitN(strings.TrimSpace(field), "=", 2)
-			if len(kv) != 2 || strings.TrimSpace(kv[0]) == "" {
+			key, value, found := strings.Cut(field, "=")
+			key = strings.TrimSpace(key)
+			if !found || key == "" {
 				return "", false
 			}
-			if !strings.EqualFold(strings.TrimSpace(kv[0]), "URI") {
+			if !strings.EqualFold(key, "URI") {
 				continue
 			}
-			uri, ok := decodeFieldValue(kv[1])
+			uri, ok := decodeFieldValue(value)
 			if !ok || uri == "" {
 				return "", false
 			}
@@ -186,7 +188,10 @@ func extractCallerIdentity(raw string, cfg *inParams) (string, bool) {
 		}
 		candidates = append(candidates, elementURI)
 	}
-	return selectIdentity(candidates, cfg)
+	// A text URI may be a small slice of a PEM certificate header.
+	// Do not retain the whole header on a long-lived connection.
+	id, ok := selectIdentity(candidates, cfg)
+	return strings.Clone(id), ok
 }
 
 func selectIdentity(candidates []string, cfg *inParams) (string, bool) {
@@ -200,7 +205,7 @@ func selectIdentity(candidates []string, cfg *inParams) (string, bool) {
 		}
 		selected = candidate
 	}
-	if !validURI(selected) {
+	if !authplugins.ValidIdentityURI(selected) {
 		return "", false
 	}
 	if !isAllowedIdentity(selected, cfg) {
@@ -391,14 +396,6 @@ func decodeFieldValue(v string) (string, bool) {
 		return "", false
 	}
 	return b.String(), true
-}
-
-func validURI(id string) bool {
-	if !authplugins.ValidCallerID(id) || strings.ContainsAny(id, " ?#") {
-		return false
-	}
-	u, err := url.Parse(id)
-	return err == nil && u.IsAbs() && u.Hostname() != "" && u.User == nil
 }
 
 func isAllowedIdentity(uri string, cfg *inParams) bool {

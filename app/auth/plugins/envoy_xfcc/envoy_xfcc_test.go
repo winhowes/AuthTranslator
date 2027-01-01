@@ -128,11 +128,11 @@ func TestEnvoyXFCCIdentifyExtractionFailure(t *testing.T) {
 
 func TestEnvoyXFCCMultipleNonIgnoredURIsFails(t *testing.T) {
 	p := EnvoyXFCCAuth{}
-	cfg, err := p.ParseParams(map[string]interface{}{"allowed_uri_prefixes": []string{"spiffe://"}})
+	cfg, err := p.ParseParams(map[string]interface{}{"allowed_uri_prefixes": []string{"spiffe://example/"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &http.Request{Header: http.Header{"X-Forwarded-Client-Cert": []string{"URI=spiffe://caller-a,URI=spiffe://caller-b"}}}
+	r := &http.Request{Header: http.Header{"X-Forwarded-Client-Cert": []string{"URI=spiffe://example/caller-a,URI=spiffe://example/caller-b"}}}
 	if p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected multiple caller identities to fail")
 	}
@@ -140,11 +140,11 @@ func TestEnvoyXFCCMultipleNonIgnoredURIsFails(t *testing.T) {
 
 func TestEnvoyXFCCMultipleURIFieldsInElementFails(t *testing.T) {
 	p := EnvoyXFCCAuth{}
-	cfg, err := p.ParseParams(map[string]interface{}{"allowed_uri_prefixes": []string{"spiffe://"}})
+	cfg, err := p.ParseParams(map[string]interface{}{"allowed_uri_prefixes": []string{"spiffe://example/"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &http.Request{Header: http.Header{"X-Forwarded-Client-Cert": []string{"URI=spiffe://caller-a;URI=spiffe://caller-b"}}}
+	r := &http.Request{Header: http.Header{"X-Forwarded-Client-Cert": []string{"URI=spiffe://example/caller-a;URI=spiffe://example/caller-b"}}}
 	if p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected multiple URI fields in one element to fail")
 	}
@@ -518,21 +518,72 @@ func TestEnvoyXFCCInvalidIdentity(t *testing.T) {
 	p := EnvoyXFCCAuth{}
 	for _, m := range []map[string]any{
 		{"header": "Bad Header"}, {"allowed_uri_prefixes": []string{""}}, {"allowed_uri_prefixes": []string{"*"}},
+		{"allowed_uri_prefixes": []string{"spiffe://"}}, {"allowed_uri_prefixes": []string{"spiffe://example"}},
+		{"allowed_uri_prefixes": []string{"spiffe://example/ns/team"}}, {"allowed_uri_prefixes": []string{"spiffe://example/ns/../"}},
+		{"allowed_uris": []string{"spiffe://example/a/../id"}}, {"ignored_uris": []string{"spiffe://example/a/./id"}},
 		{"allowed_uris": []string{"bogus"}}, {"ignored_uris": []string{"spiffe://user@foo"}},
 	} {
 		if _, err := p.ParseParams(m); err == nil {
 			t.Fatalf("accepted %v", m)
 		}
 	}
-	cfg, err := p.ParseParams(map[string]any{"allowed_uri_prefixes": []string{"spiffe://"}})
+	cfg, err := p.ParseParams(map[string]any{"allowed_uri_prefixes": []string{"spiffe://example/"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"URI=spiffe://user@other", "URI=spiffe://", "URI=spiffe://invalid/%zz", "URI=spiffe://invalid/\xff", `{"URI":"spiffe://example/a\u0000b"}`, `{"URI":"spiffe://example/a?role=admin"}`, `{"URI":"spiffe://example/with spaces"}`} {
+	for _, value := range []string{"URI=spiffe://user@other", "URI=spiffe://", "URI=spiffe://example/%zz", "URI=spiffe://example/\xff", `{"URI":"spiffe://example/a\u0000b"}`, `{"URI":"spiffe://example/a?role=admin"}`, `{"URI":"spiffe://example/with spaces"}`} {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set("X-Forwarded-Client-Cert", value)
 		if p.Authenticate(t.Context(), r, cfg) {
 			t.Fatalf("accepted invalid URI %q", value)
+		}
+	}
+}
+
+func BenchmarkXFCCAuthentication(b *testing.B) {
+	p := &EnvoyXFCCAuth{}
+	cfg, err := p.ParseParams(map[string]any{
+		"allowed_uri_prefixes": []string{"spiffe://cluster.local/ns/team/"},
+		"ignored_uris":         []string{"spiffe://cluster.local/ns/gateway/sa/envoy"},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, sample := range []struct{ name, value string }{
+		{"text", "By=spiffe://lb;URI=spiffe://cluster.local/ns/gateway/sa/envoy,By=spiffe://gw;URI=spiffe://cluster.local/ns/team/sa/api"},
+		{"json", `[{"By":"spiffe://lb","URI":"spiffe://cluster.local/ns/gateway/sa/envoy"},{"By":"spiffe://gw","URI":["spiffe://cluster.local/ns/team/sa/api"]}]`},
+	} {
+		b.Run(sample.name, func(b *testing.B) {
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Header.Set("X-Forwarded-Client-Cert", sample.value)
+			for b.Loop() {
+				id, ok := authplugins.AuthenticateRequest(p, r, cfg)
+				if !ok || id != "spiffe://cluster.local/ns/team/sa/api" {
+					b.Fatal("incorrect identity")
+				}
+			}
+		})
+	}
+}
+
+func TestEnvoyXFCCPrefixBoundary(t *testing.T) {
+	p := &EnvoyXFCCAuth{}
+	cfg, err := p.ParseParams(map[string]any{"allowed_uri_prefixes": []string{"spiffe://example/ns/team/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{
+		"spiffe://example/ns/team/svc", "spiffe://example.other/ns/team/svc", "spiffe://example/ns/teamX/svc",
+		"spiffe://example/ns/team/../ops", "spiffe://example/ns/team//svc", "spiffe://example/ns/team/%2fsvc",
+	} {
+		for _, header := range []string{"URI=" + id, `[{"URI":["` + id + `"]}]`} {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.Header.Set("X-Forwarded-Client-Cert", header)
+			got, ok := authplugins.AuthenticateRequest(p, r, cfg)
+			want := id == "spiffe://example/ns/team/svc"
+			if ok != want || ok && got != id || !ok && got != "" {
+				t.Errorf("header %q returned %q, %t", header, got, ok)
+			}
 		}
 	}
 }
