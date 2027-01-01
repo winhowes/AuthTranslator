@@ -1699,6 +1699,27 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
+// A TCP auto-assigned port can already have a UDP listener.
+// Probe both protocols on the same address before launching HTTP/3.
+func freeHTTP3Addr(t *testing.T) string {
+	t.Helper()
+	for range 32 {
+		tcp, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := tcp.Addr().String()
+		udp, err := net.ListenPacket("udp", addr)
+		tcp.Close()
+		if err == nil {
+			udp.Close()
+			return addr
+		}
+	}
+	t.Fatal("no available loopback port for both TCP and UDP")
+	return ""
+}
+
 func generateTLSFiles(t *testing.T) (string, string) {
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
@@ -1729,9 +1750,7 @@ func generateTLSFiles(t *testing.T) (string, string) {
 	return certFile, keyFile
 }
 
-// Wait for the helper to actually serve requests before sending signals.
-// Cold CI runs and race builds can take longer than a fixed sleep.
-func waitForHTTP(t *testing.T, cmd *exec.Cmd, addr string) {
+func cleanupMainCmd(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
 	// One cleanup owns shutdown and Wait, including early test failures.
 	// Allow the server's five-second shutdown grace period and race runtime.
@@ -1750,6 +1769,13 @@ func waitForHTTP(t *testing.T, cmd *exec.Cmd, addr string) {
 			t.Error("timed out stopping proxy")
 		}
 	})
+}
+
+// Wait for the helper to actually serve requests before sending signals.
+// Cold CI runs and race builds can take longer than a fixed sleep.
+func waitForHTTP(t *testing.T, cmd *exec.Cmd, addr string) {
+	t.Helper()
+	cleanupMainCmd(t, cmd)
 	client := http.Client{Timeout: 200 * time.Millisecond}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
 		if resp, err := client.Get("http://" + addr + "/_at_internal/healthz"); err == nil {
@@ -2010,6 +2036,34 @@ func TestMainMetricsFlagMismatch(t *testing.T) {
 	}
 }
 
+func testListenerRoots(t *testing.T, serverCert string) *x509.CertPool {
+	t.Helper()
+	pemBytes, err := os.ReadFile(serverCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		t.Fatal("unreadable server certificate")
+	}
+	return roots
+}
+
+func waitForListenerTLS(t *testing.T, addr string, roots *x509.CertPool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", addr, &tls.Config{RootCAs: roots})
+		if err == nil {
+			conn.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server readiness: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestMainHTTP3Enabled(t *testing.T) {
 	cfg := writeTempFile(t, `{"integrations":[{"name":"test","destination":"http://example.com"}]}`)
 	defer os.Remove(cfg)
@@ -2017,34 +2071,24 @@ func TestMainHTTP3Enabled(t *testing.T) {
 	defer os.Remove(al)
 	cert, key := generateTLSFiles(t)
 
-	addr := freeAddr(t)
+	addr := freeHTTP3Addr(t)
 	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", addr, "-tls-cert", cert, "-tls-key", key, "-enable-http3")
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start failed: %v", err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	defer func() {
-		cmd.Process.Signal(os.Interrupt)
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			cmd.Process.Kill()
-			<-done
-		}
-	}()
-
-	time.Sleep(200 * time.Millisecond)
-
-	rt := &http3.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	cleanupMainCmd(t, cmd)
+	roots := testListenerRoots(t, cert)
+	waitForListenerTLS(t, addr, roots)
+	rt := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}
 	defer rt.Close()
-	client := &http.Client{Transport: rt}
+	client := &http.Client{Transport: rt, Timeout: 5 * time.Second}
 	resp, err := client.Get("https://" + addr + "/_at_internal/healthz")
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ProtoMajor != 3 {
+		t.Fatalf("expected HTTP/3 200, got %s %d", resp.Proto, resp.StatusCode)
 	}
 }
 
@@ -2078,39 +2122,19 @@ func TestMainHTTP3NoTLS(t *testing.T) {
 	al := writeTempFile(t, `[]`)
 	defer os.Remove(al)
 
-	addr := freeAddr(t)
+	addr := freeHTTP3Addr(t)
 	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", addr, "-enable-http3")
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start failed: %v", err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	defer func() {
-		cmd.Process.Signal(os.Interrupt)
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			cmd.Process.Kill()
-			<-done
-		}
-	}()
-
-	time.Sleep(200 * time.Millisecond)
-
-	// HTTP/1 request should succeed
-	resp, err := httpClient.Get("http://" + addr + "/_at_internal/healthz")
-	if err != nil {
-		t.Fatalf("http1 request failed: %v", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected http1 200, got %d", resp.StatusCode)
-	}
+	waitForHTTP(t, cmd, addr)
 
 	// HTTP/3 request should fail since TLS is not enabled
 	rt := &http3.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	defer rt.Close()
-	client := &http.Client{Transport: rt}
-	if _, err := client.Get("https://" + addr + "/_at_internal/healthz"); err == nil {
+	client := &http.Client{Transport: rt, Timeout: time.Second}
+	if resp, err := client.Get("https://" + addr + "/_at_internal/healthz"); err == nil {
+		resp.Body.Close()
 		t.Fatal("expected http3 request to fail without TLS")
 	}
 }
@@ -2132,14 +2156,7 @@ func TestListenerTLSConfiguration(t *testing.T) {
 
 func TestMainMTLS(t *testing.T) {
 	serverCert, serverKey := generateTLSFiles(t)
-	pemBytes, err := os.ReadFile(serverCert)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(pemBytes) {
-		t.Fatal("unreadable server certificate")
-	}
+	roots := testListenerRoots(t, serverCert)
 	caPub, caKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -2200,7 +2217,7 @@ func TestMainMTLS(t *testing.T) {
       rules: [{path: /ok, methods: {GET: {}}}]
 `)
 	defer os.Remove(al)
-	addr := freeAddr(t)
+	addr := freeHTTP3Addr(t)
 	cmd := runMainCmd("-config", cfg, "-allowlist", al, "-addr", addr, "-tls-cert", serverCert, "-tls-key", serverKey, "-client-ca", bundle, "-enable-http3")
 	var output bytes.Buffer
 	cmd.Stdout = &output
@@ -2223,17 +2240,7 @@ func TestMainMTLS(t *testing.T) {
 			t.Error("timed out stopping server")
 		}
 	}()
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", addr, &tls.Config{RootCAs: roots})
-		if err == nil {
-			conn.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("server readiness: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForListenerTLS(t, addr, roots)
 
 	cases := []struct {
 		name  string

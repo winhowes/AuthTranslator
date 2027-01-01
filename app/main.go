@@ -1223,26 +1223,22 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	callerID := "*"
 	for _, cfg := range integ.IncomingAuth {
 		p := authplugins.GetIncoming(cfg.Type)
-		if p != nil {
-			if !p.Authenticate(r.Context(), r, cfg.parsed) {
-				logger.Warn("authentication failed", "host", host, "remote", r.RemoteAddr)
-				metrics.IncAuthFailure(integ.Name)
-				metrics.IncInternalResponse(integ.Name, http.StatusUnauthorized, internalReasonIncomingAuthFailure)
-				w.Header().Set("X-AT-Upstream-Error", "false")
-				w.Header().Set("X-AT-Error-Reason", "authentication failed")
-				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-				http.Error(w, fmt.Sprintf("Unauthorized: authentication failed for integration %s", integ.Name), http.StatusUnauthorized)
-				return
-			}
-			if idp, ok := p.(authplugins.Identifier); ok {
-				if id, ok := idp.Identify(r, cfg.parsed); ok {
-					callerID = id
-					rateKey = id
-				}
-			}
-			if stripper, ok := p.(authplugins.AuthStripper); ok {
-				stripper.StripAuth(r, cfg.parsed)
-			}
+		id, ok := authplugins.AuthenticateRequest(p, r, cfg.parsed)
+		if !ok {
+			logger.Warn("authentication failed", "host", host, "remote", r.RemoteAddr)
+			metrics.IncAuthFailure(integ.Name)
+			metrics.IncInternalResponse(integ.Name, http.StatusUnauthorized, internalReasonIncomingAuthFailure)
+			w.Header().Set("X-AT-Upstream-Error", "false")
+			w.Header().Set("X-AT-Error-Reason", "authentication failed")
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			http.Error(w, fmt.Sprintf("Unauthorized: authentication failed for integration %s", integ.Name), http.StatusUnauthorized)
+			return
+		}
+		if id != "" {
+			callerID, rateKey = id, id
+		}
+		if stripper, ok := p.(authplugins.AuthStripper); ok {
+			stripper.StripAuth(r, cfg.parsed)
 		}
 	}
 
@@ -1361,18 +1357,16 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 
 	for _, cfg := range integ.OutgoingAuth {
 		p := authplugins.GetOutgoing(cfg.Type)
-		if p != nil {
-			if err := p.AddAuth(r.Context(), r, cfg.parsed); err != nil {
-				// Provider and plugin errors can contain private reference data.
-				logger.Warn("outgoing auth failed", "integration", integ.Name, "plugin", cfg.Type)
-				metrics.IncAuthFailure(integ.Name)
-				metrics.IncInternalResponse(integ.Name, http.StatusUnauthorized, internalReasonOutgoingAuthFailure)
-				w.Header().Set("X-AT-Upstream-Error", "false")
-				w.Header().Set("X-AT-Error-Reason", "authentication failed")
-				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-				http.Error(w, fmt.Sprintf("Unauthorized: authentication failed for integration %s", integ.Name), http.StatusUnauthorized)
-				return
-			}
+		if p == nil || p.AddAuth(r.Context(), r, cfg.parsed) != nil {
+			// Provider and plugin errors can contain private reference data.
+			logger.Warn("outgoing auth failed", "integration", integ.Name, "plugin", cfg.Type)
+			metrics.IncAuthFailure(integ.Name)
+			metrics.IncInternalResponse(integ.Name, http.StatusUnauthorized, internalReasonOutgoingAuthFailure)
+			w.Header().Set("X-AT-Upstream-Error", "false")
+			w.Header().Set("X-AT-Error-Reason", "authentication failed")
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			http.Error(w, fmt.Sprintf("Unauthorized: authentication failed for integration %s", integ.Name), http.StatusUnauthorized)
+			return
 		}
 	}
 

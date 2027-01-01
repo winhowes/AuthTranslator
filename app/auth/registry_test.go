@@ -175,3 +175,66 @@ func TestValidOutgoingHeader(t *testing.T) {
 		}
 	}
 }
+
+type optionalCaller struct {
+	testIncoming
+	id         string
+	verified   bool
+	identified bool
+}
+
+func (p optionalCaller) Authenticate(context.Context, *http.Request, any) bool { return p.verified }
+func (p optionalCaller) Identify(*http.Request, any) (string, bool)            { return p.id, p.identified }
+
+type requiredCaller struct{ optionalCaller }
+
+func (p requiredCaller) AuthenticateCaller(ctx context.Context, r *http.Request, cfg any) (string, bool) {
+	return p.id, p.verified && ctx == r.Context() && cfg == "config"
+}
+
+func TestAuthenticateRequest(t *testing.T) {
+	r := &http.Request{}
+	for _, tt := range []struct {
+		name   string
+		plugin IncomingAuthPlugin
+		id     string
+		ok     bool
+	}{
+		{"missing", nil, "", false},
+		{"no identity", testIncoming{}, "", true},
+		{"unverified", optionalCaller{id: "admin", identified: true}, "", false},
+		{"optional absent", optionalCaller{verified: true, id: "ignore"}, "", true},
+		{"optional present", optionalCaller{verified: true, id: "alice", identified: true}, "alice", true},
+		{"optional invalid", optionalCaller{verified: true, id: "*", identified: true}, "", false},
+		{"combined", requiredCaller{optionalCaller{verified: true, id: "bob"}}, "bob", true},
+		{"combined absent", requiredCaller{optionalCaller{verified: true}}, "", false},
+		{"combined invalid", requiredCaller{optionalCaller{verified: true, id: "*"}}, "", false},
+		{"combined unverified", requiredCaller{optionalCaller{id: "admin"}}, "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if id, ok := AuthenticateRequest(tt.plugin, r, "config"); id != tt.id || ok != tt.ok {
+				t.Errorf("caller (%q, %t), want (%q, %t)", id, ok, tt.id, tt.ok)
+			}
+		})
+	}
+}
+
+func TestValidIdentityURI(t *testing.T) {
+	for _, s := range []string{"spiffe://trust_domain-1.example", "spiffe://example/Path_1/key-3.v2", "https://example.org:8443/id/test", "urn://example/service"} {
+		if !ValidIdentityURI(s) {
+			t.Errorf("rejected %q", s)
+		}
+	}
+	for _, s := range []string{
+		"", "*", "relative/path", "https:///name", "https://me@example.org", "https://example.org/id?", "https://example.org/id#",
+		"https://example.org/a/../b", "https://example.org/%2f", "https://example.org/a\\b", "https://example.org/a b",
+		"spiffe://", "spiffe:///a", "spiffe://USER", "SpIfFe://user:99", "spiffe://user:99", "spiffe://user@org",
+		"spiffe://ex%41mple/id", "spiffe://example/", "spiffe://example//a", "spiffe://example/a/", "spiffe://example/a/./b",
+		"spiffe://example/a/..", "spiffe://example/a/%2e", "spiffe://example/a?x", "spiffe://example/a#", "spiffe://example/a:b",
+		"spiffe://example/é", "spiffe://example/a\x00b", "spiffe://[::1]/a",
+	} {
+		if ValidIdentityURI(s) {
+			t.Errorf("accepted %q", s)
+		}
+	}
+}

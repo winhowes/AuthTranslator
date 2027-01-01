@@ -59,12 +59,6 @@ func Credential(r *http.Request, header, prefix string) (string, bool) {
 	return v, v != "" && !strings.ContainsAny(v, " \t\r\n")
 }
 
-// ValidCallerID excludes the wildcard used for an unidentified caller and
-// values that would be ambiguous in policy files, metrics or logs.
-func ValidCallerID(id string) bool {
-	return id != "" && id != "*" && utf8.ValidString(id) && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
-}
-
 // ValidPathSegment excludes relative paths, delimiters and controls from a
 // credential inserted as a single URL path segment.
 func ValidPathSegment(s string) bool {

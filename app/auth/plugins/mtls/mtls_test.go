@@ -631,3 +631,43 @@ func TestOutgoingCertificateIdentityField(t *testing.T) {
 		})
 	}
 }
+
+func TestMTLSCurrentVerifiedPaths(t *testing.T) {
+	p := &MTLSAuth{}
+	leaf := &x509.Certificate{Raw: []byte("leaf"), Subject: pkix.Name{CommonName: "client"}}
+	verified := *leaf
+	now := time.Now()
+	expired := &x509.Certificate{NotAfter: now.Add(-time.Minute)}
+	future := &x509.Certificate{NotBefore: now.Add(time.Minute)}
+	current := &x509.Certificate{NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour)}
+	state := &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}
+	r := &http.Request{TLS: state}
+	for _, invalid := range []*x509.Certificate{nil, expired, future} {
+		state.VerifiedChains = [][]*x509.Certificate{{&verified, invalid, current}, {&verified, current, invalid}}
+		if got, ok := p.AuthenticateCaller(t.Context(), r, &mtlsParams{}); ok || got != "" {
+			t.Fatal("accepted an incomplete or out-of-date certificate chain")
+		}
+		state.VerifiedChains = append(state.VerifiedChains, []*x509.Certificate{&verified, current})
+		if got, ok := p.AuthenticateCaller(t.Context(), r, &mtlsParams{}); !ok || got != "client" {
+			t.Fatal("failed to use alternative current path to the same peer")
+		}
+	}
+}
+
+func TestMTLSRejectsAmbiguousURIsWithoutSubjectList(t *testing.T) {
+	p := &MTLSAuth{}
+	for _, raw := range []string{"spiffe://example/ns/../other", "spiffe://example/a%2Fb", "spiffe://example:443/name", "https://example.org/id?", "https://me@example.org", "/relative"} {
+		if _, err := p.ParseParams(map[string]any{"identity": "uri", "subjects": []string{raw}}); err == nil {
+			t.Errorf("configured ambiguous URI %q", raw)
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := &x509.Certificate{URIs: []*url.URL{u}}
+		r := &http.Request{TLS: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}}
+		if got, ok := p.Identify(r, &mtlsParams{Identity: "uri"}); ok || got != "" {
+			t.Errorf("accepted %q as identity %q", raw, got)
+		}
+	}
+}

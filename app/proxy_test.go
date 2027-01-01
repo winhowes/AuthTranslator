@@ -1816,3 +1816,34 @@ func TestSignFinalBodyAndDropUntrustedMetadata(t *testing.T) {
 		t.Errorf("unexpected response: %d, %q, trailers %v, calls %d, err %v", res.StatusCode, data, res.Trailer, calls.Load(), err)
 	}
 }
+
+func TestProxyRejectsMissingAuthPlugins(t *testing.T) {
+	var hits atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	for _, side := range []string{"incoming", "outgoing"} {
+		t.Run(side, func(t *testing.T) {
+			integ := &Integration{Name: "missing-" + side, Destination: backend.URL}
+			if err := AddIntegration(integ); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { DeleteIntegration(integ.Name) })
+			// Simulate a registry mismatch after configuration was validated.
+			missing := []AuthPluginConfig{{Type: "unregistered"}}
+			if side == "incoming" {
+				integ.IncomingAuth = missing
+			} else {
+				integ.OutgoingAuth = missing
+			}
+			req := httptest.NewRequest(http.MethodGet, "http://"+integ.Name+"/", nil)
+			rr := httptest.NewRecorder()
+			proxyHandler(rr, req)
+			if rr.Code != http.StatusUnauthorized || hits.Load() != 0 {
+				t.Errorf("status=%d upstream calls=%d", rr.Code, hits.Load())
+			}
+		})
+	}
+}

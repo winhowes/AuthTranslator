@@ -22,9 +22,45 @@ type Identifier interface {
 	Identify(r *http.Request, params interface{}) (string, bool)
 }
 
+// CallerAuthenticator verifies a credential and returns the caller in a
+// single step. A successful result always requires an identified caller.
+type CallerAuthenticator interface {
+	AuthenticateCaller(context.Context, *http.Request, any) (string, bool)
+}
+
+// AuthenticateRequest obtains the caller before credentials are stripped.
+// Plugins without a mandatory identity can still authenticate anonymously.
+func AuthenticateRequest(p IncomingAuthPlugin, r *http.Request, cfg any) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	var id string
+	var ok bool
+	if combined, supports := p.(CallerAuthenticator); supports {
+		if id, ok = combined.AuthenticateCaller(r.Context(), r, cfg); !ok {
+			return "", false
+		}
+	} else {
+		if !p.Authenticate(r.Context(), r, cfg) {
+			return "", false
+		}
+		provider, identifies := p.(Identifier)
+		if !identifies {
+			return "", true
+		}
+		if id, ok = provider.Identify(r, cfg); !ok {
+			return "", true
+		}
+	}
+	if !ValidCallerID(id) {
+		return "", false
+	}
+	return id, true
+}
+
 // AuthStripper is optionally implemented by incoming auth plugins that wish to
 // remove authentication data from the request after it has been verified.
-// The proxy calls this after calling Identify.
+// The proxy calls this after authentication and caller identification.
 type AuthStripper interface {
 	StripAuth(r *http.Request, params interface{})
 }
