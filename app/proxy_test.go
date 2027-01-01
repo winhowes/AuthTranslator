@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	jose "github.com/golang-jwt/jwt/v5"
@@ -125,15 +126,13 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 type delayedMetricsPlugin struct{}
 
-const requestHookDelay = 100 * time.Millisecond
+const requestHookDelay = 125 * time.Millisecond
 
 func (*delayedMetricsPlugin) OnRequest(_ string, r *http.Request) {
 	if r.Host == "hook-latency" {
 		time.Sleep(requestHookDelay)
 	}
 }
-
-func (*delayedMetricsPlugin) OnResponse(string, string, *http.Request, *http.Response) {}
 
 func (*delayedMetricsPlugin) WriteProm(http.ResponseWriter) {}
 
@@ -312,46 +311,39 @@ func TestProxyHandlerLatencyMetricsForProxiedRequest(t *testing.T) {
 }
 
 func TestProxyHandlerPreProxyIncludesMetricsRequestHooks(t *testing.T) {
-	t.Cleanup(metrics.Register(&delayedMetricsPlugin{}))
-
-	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
-	denylists.Unlock()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusAccepted)
-	}))
-	defer srv.Close()
-
-	integ := Integration{Name: "hook-latency", Destination: srv.URL, InRateLimit: 1, OutRateLimit: 1}
-	if err := AddIntegration(&integ); err != nil {
-		t.Fatalf("failed to add integration: %v", err)
-	}
-	t.Cleanup(func() { DeleteIntegration(integ.Name) })
-
-	req := httptest.NewRequest(http.MethodGet, "http://hook-latency/test", nil)
-	req.Host = "hook-latency"
-	rr := httptest.NewRecorder()
-
-	beforePreProxy := promCounterValue(t, `authtranslator_pre_proxy_duration_seconds_sum{integration="hook-latency"}`)
-	beforeUpstream := promCounterValue(t, `authtranslator_upstream_roundtrip_duration_seconds_sum{integration="hook-latency"}`)
-
-	proxyHandler(rr, req)
-
-	if rr.Code != http.StatusAccepted {
-		t.Fatalf("expected status from host integration, got %d", rr.Code)
-	}
-
-	preProxyDelta := promCounterValue(t, `authtranslator_pre_proxy_duration_seconds_sum{integration="hook-latency"}`) - beforePreProxy
-	upstreamDelta := promCounterValue(t, `authtranslator_upstream_roundtrip_duration_seconds_sum{integration="hook-latency"}`) - beforeUpstream
-
-	minExpectedDelay := requestHookDelay.Seconds() * 0.75
-	if preProxyDelta < minExpectedDelay {
-		t.Fatalf("expected pre-proxy duration to include request hook delay, got %f", preProxyDelta)
-	}
-	if preProxyDelta-upstreamDelta < minExpectedDelay {
-		t.Fatalf("expected pre-proxy duration to include hook delay excluded from upstream roundtrip, got pre_proxy=%f upstream=%f", preProxyDelta, upstreamDelta)
-	}
+	// Use an intentionally slower upstream. Each metric should include
+	// exactly its own phase regardless of network or scheduler latency.
+	synctest.Test(t, func(t *testing.T) {
+		const upstreamDelay = 250 * time.Millisecond
+		t.Cleanup(metrics.Register(&delayedMetricsPlugin{}))
+		integ := &Integration{Name: "hook-latency", Destination: "https://service.example"}
+		if err := AddIntegration(integ); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { DeleteIntegration(integ.Name) })
+		integ.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(upstreamDelay)
+			return &http.Response{StatusCode: http.StatusAccepted, Request: r, Header: http.Header{}, Body: http.NoBody}, nil
+		})
+		sum := func(phase string) float64 {
+			return promCounterValue(t, `authtranslator_`+phase+`_duration_seconds_sum{integration="hook-latency"}`)
+		}
+		preProxy, upstream, total := sum("pre_proxy"), sum("upstream_roundtrip"), sum("end_to_end")
+		rr := httptest.NewRecorder()
+		proxyHandler(rr, httptest.NewRequest(http.MethodGet, "http://hook-latency/test", nil))
+		if rr.Code != http.StatusAccepted {
+			t.Fatalf("unexpected proxy status %d", rr.Code)
+		}
+		if got := sum("pre_proxy") - preProxy; got != requestHookDelay.Seconds() {
+			t.Errorf("pre-proxy duration %f", got)
+		}
+		if got := sum("upstream_roundtrip") - upstream; got != upstreamDelay.Seconds() {
+			t.Errorf("upstream duration %f", got)
+		}
+		if got := sum("end_to_end") - total; got != (upstreamDelay + requestHookDelay).Seconds() {
+			t.Errorf("end-to-end duration %f", got)
+		}
+	})
 }
 
 func TestProxyHandlerMetricsBodyReadPreservesUpstreamBody(t *testing.T) {
