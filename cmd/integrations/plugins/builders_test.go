@@ -1,6 +1,8 @@
 package plugins
 
 import (
+	"bytes"
+	"flag"
 	"reflect"
 	"strings"
 	"testing"
@@ -452,5 +454,89 @@ func TestCallerJWTConstraints(t *testing.T) {
 		if _, err := build(extra...); err == nil || strings.Contains(err.Error(), "PRIVATE") {
 			t.Error("missing or unredacted validation error")
 		}
+	}
+}
+
+func TestIntrospectionCallerFlags(t *testing.T) {
+	endpoint := "https://id.example/introspect"
+	check := []string{"-caller-introspection-url", endpoint, "-caller-client-id", "checker", "-caller-client-secret", "env:INTROSPECT"}
+	route, err := Get("slack")(append(check,
+		"-token", "env:SLACK", "-caller-claim", "client_id", "-caller-scope", "chat.post",
+		"-caller-audience", "bot", "-caller-require", "tenant=demo", "-caller-client-auth", "body",
+		"-caller-header", "X-Client", "-websocket-cookie", "sid", "-websocket-origin", "https://app.example",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"introspection_url": endpoint, "client_id": "checker", "client_secret": "env:INTROSPECT", "client_auth": "body",
+		"header": "X-Client", "prefix": "", "audience": "bot", "caller_claim": "client_id", "required_scopes": []string{"chat.post"},
+		"required_claims": map[string]string{"tenant": "demo"}, "websocket_cookie": "sid", "websocket_origins": []string{"https://app.example"},
+	}
+	if !reflect.DeepEqual(route.IncomingAuth, []AuthPluginConfig{{Type: "oauth2", Params: want}}) || ValidateCaller(route) != nil {
+		t.Fatalf("bad caller settings: %+v", route.IncomingAuth)
+	}
+	// Incoming and outgoing options address different providers. Parsing
+	// does not resolve the local certificate references.
+	route, err = Get("oauth2")([]string{
+		"-destination", "wss://api.example", "-token-url", "https://exchange.example/token", "-client-id", "actor", "-client-secret", "env:GRANT", "-scope", "service", "-exchange-caller",
+		"-caller-introspection-url", endpoint, "-caller-client-id", "rs", "-caller-tls-ca", "file:/provider.pem", "-caller-tls-key", "env:KEY", "-caller-tls-cert", "env:CERT",
+		"-caller-scope", "caller", "-caller-issuer", "identity", "-caller-header", "X-API", "-caller-prefix", "Bearer ",
+	})
+	if err != nil || ValidateCaller(route) != nil {
+		t.Fatal(err)
+	}
+	in, out := route.IncomingAuth[0].Params, route.OutgoingAuth[0].Params
+	want = map[string]any{
+		"introspection_url": endpoint, "client_id": "rs", "tls_ca": "file:/provider.pem", "tls_key": "env:KEY", "tls_cert": "env:CERT",
+		"issuer": "identity", "required_scopes": []string{"caller"}, "header": "X-API", "prefix": "Bearer ",
+	}
+	if !reflect.DeepEqual(in, want) || out["client_id"] != "actor" || out["client_secret"] != "env:GRANT" || out["scope"] != "service" || out["tls_cert"] != nil || out["subject_token_from_caller"] != true {
+		t.Fatal("mixed caller and grant settings")
+	}
+	for _, args := range [][]string{
+		{"-caller-introspection-url", endpoint},
+		{"-caller-client-id", "rs"},
+		{"-caller-token", "env:T", "-caller-client-secret", "env:C"},
+		{"-caller-introspection-url", endpoint, "-caller-algorithm", "RS256"},
+		{"-caller-introspection-url", endpoint, "-caller-client-id", "checker", "-caller-client-secret", "PRIVATE"},
+		{"-caller-introspection-url", endpoint, "-caller-client-id", "checker", "-caller-tls-cert", "env:C"},
+		{"-caller-introspection-url", "http://PRIVATE.example", "-caller-client-id", "checker", "-caller-client-secret", "env:S"},
+		{"-caller-introspection-url", endpoint, "-caller-jwks-url", "https://id.example/keys"},
+		{"-caller-introspection-url", endpoint, "-signing-secret", "env:HOOK"},
+	} {
+		if got, err := Get("slack")(append(args, "-token", "env:UP")); err == nil || got.Name != "" || strings.Contains(err.Error(), "PRIVATE") {
+			t.Fatal("missing or unredacted caller error", err)
+		}
+	}
+}
+
+func TestPresetHelp(t *testing.T) {
+	for _, hook := range []bool{false, true} {
+		f := newPresetFlags("reports")
+		f.apiToken()
+		f.Bool("exchange-caller", false, "delegate a token")
+		if hook {
+			f.webhook("signing-secret")
+		}
+		var buf bytes.Buffer
+		f.SetOutput(&buf)
+		if err := f.parse([]string{"-name", "PRIVATE", "-caller-client-secret", "env:PRIVATE", "-help"}); err != flag.ErrHelp {
+			t.Fatal(err)
+		}
+		help := buf.String()
+		if strings.Contains(help, "PRIVATE") || strings.Contains(help, "optional, choose one") == hook {
+			t.Fatal("incorrect defaults or disclosed input")
+		}
+		for _, section := range []string{"Route", "Upstream authentication", "Caller authentication", "Introspection client", "JWT and introspection checks", "Browser WebSockets"} {
+			if !strings.Contains(help, "\n"+section) {
+				t.Errorf("missing help section %s", section)
+			}
+		}
+		f.VisitAll(func(opt *flag.Flag) {
+			if strings.Count(help, "\n  -"+opt.Name+" ") != 1 {
+				t.Errorf("missing or duplicated flag %s", opt.Name)
+			}
+		})
 	}
 }

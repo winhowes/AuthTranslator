@@ -504,7 +504,7 @@ func TestMainUpdateBuilderError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error")
 	}
-	if !strings.Contains(string(out), "choose -caller-token, -caller-jwt-key or -caller-jwks-url for API calls or -signing-secret for signed webhooks") {
+	if !strings.Contains(string(out), "choose -caller-token, -caller-jwt-key, -caller-jwks-url or -caller-introspection-url for API calls or -signing-secret for signed webhooks") {
 		t.Fatalf("unexpected output: %s", out)
 	}
 }
@@ -586,7 +586,7 @@ func TestMainAddBuilderError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error")
 	}
-	if !strings.Contains(string(out), "choose -caller-token, -caller-jwt-key or -caller-jwks-url for API calls or -signing-secret for signed webhooks") {
+	if !strings.Contains(string(out), "choose -caller-token, -caller-jwt-key, -caller-jwks-url or -caller-introspection-url for API calls or -signing-secret for signed webhooks") {
 		t.Fatalf("unexpected output: %s", out)
 	}
 }
@@ -958,5 +958,48 @@ func TestCallerUpdatePreservesUnknownRequirements(t *testing.T) {
 	}
 	if _, err := os.Stat(*file); !os.IsNotExist(err) {
 		t.Fatal("wrote invalid route")
+	}
+}
+
+func TestUpdateIntrospectionProvider(t *testing.T) {
+	old := *file
+	*file = filepath.Join(t.TempDir(), "config.yaml")
+	t.Cleanup(func() { *file = old })
+	build := func(extra ...string) plugins.Integration {
+		t.Helper()
+		args := []string{"-name", "reports", "-destination", "https://api.example", "-token", "env:API"}
+		route, err := plugins.Get("token")(append(args, extra...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return route
+	}
+	route := build("-caller-introspection-url", "https://before.example/introspect", "-caller-client-id", "one",
+		"-caller-tls-cert", "env:OLD_CERT", "-caller-tls-key", "env:OLD_KEY", "-caller-tls-ca", "env:OLD_CA", "-caller-client-auth", "tls_client_auth",
+		"-caller-issuer", "identity", "-caller-audience", "api", "-caller-scope", "orders", "-caller-claim", "client_id",
+		"-caller-require", "tenant=demo", "-caller-header", "X-Client", "-caller-prefix", "Token ")
+	addIntegration(route)
+	updateIntegration(build("-caller-introspection-url", "https://after.example/introspect", "-caller-client-id", "two", "-caller-client-secret", "env:CHECK"))
+	updateIntegration(build())
+	list, err := readConfig()
+	if err != nil || len(list) != 1 || len(list[0].IncomingAuth) != 1 {
+		t.Fatal("invalid route", err)
+	}
+	want := map[string]any{
+		"introspection_url": "https://after.example/introspect", "client_id": "two", "client_secret": "env:CHECK",
+		"issuer": "identity", "audience": "api", "required_scopes": []any{"orders"}, "caller_claim": "client_id",
+		"required_claims": map[string]any{"tenant": "demo"}, "header": "X-Client", "prefix": "Token ",
+	}
+	if got := list[0].IncomingAuth[0]; got.Type != "oauth2" || !reflect.DeepEqual(got.Params, want) {
+		t.Fatalf("inherited provider credentials or lost checks: %+v", got)
+	}
+	// Reverse the switch. No body secret or legacy signed client assertion
+	// may accompany the new TLS credentials, even with mixed case fields.
+	want["Client_Assertion"] = map[string]any{"secrets": []string{"env:OLD"}}
+	next := build("-caller-introspection-url", "https://certs.example/introspect", "-caller-client-id", "three", "-caller-tls-cert", "env:CERT", "-caller-tls-key", "env:KEY")
+	preserveCallerOptions([]plugins.AuthPluginConfig{{Type: "oauth2", Params: want}}, next.IncomingAuth)
+	got := next.IncomingAuth[0].Params
+	if got["client_secret"] != nil || got["Client_Assertion"] != nil || got["client_id"] != "three" || got["tls_cert"] != "env:CERT" || got["issuer"] != "identity" || plugins.ValidateCaller(next) != nil {
+		t.Fatal("introspection client was not isolated")
 	}
 }
