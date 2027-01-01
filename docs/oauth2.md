@@ -83,7 +83,7 @@ Use these options for either endpoint. `client_secret` and all signing `secrets`
 | `body` | ID and secret in form fields. Default for outbound grants. |
 | `none` | Optional client ID with no secret. Only for providers that allow an unauthenticated grant. Unavailable for introspection and client credentials. |
 | `private_key_jwt` | Set `client_id` and `client_assertion` with an asymmetric `algorithm` and private key `secrets`. |
-| `client_secret_jwt` | Set `client_id` and `client_secret`. Signs with HS256 using at least 32 bytes of shared key material. |
+| `client_secret_jwt` | Set `client_id` and `client_secret`. Defaults to HS256. Set `client_assertion.algorithm` to HS384 or HS512 if required by the issuer. The minimum secret sizes are 32, 48 and 64 bytes respectively. |
 
 `assertion` and `client_assertion` accept [JWT signing options](auth-plugins.md#outbound-jwt), including `algorithm`, `key_id`, `ttl`, `audience` and static `claims`. The default assertion audience is the endpoint URL. Client assertions always use the client ID as both issuer and subject. Each assertion has a fresh token ID.
 

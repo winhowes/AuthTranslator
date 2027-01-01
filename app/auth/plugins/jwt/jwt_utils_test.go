@@ -51,20 +51,31 @@ func checkSignedToken(t *testing.T, raw, alg string, public any) (map[string]any
 		t.Fatalf("unexpected header: %v", header)
 	}
 	data := []byte(parts[0] + "." + parts[1])
-	hash := sha256.Sum256(data)
+	digest := crypto.SHA256
+	switch alg[2:] {
+	case "384":
+		digest = crypto.SHA384
+	case "512":
+		digest = crypto.SHA512
+	}
+	h := digest.New()
+	h.Write(data)
+	hash := h.Sum(nil)
 	sig := decoded[2]
 	valid := false
 	switch alg {
-	case "HS256":
-		mac := hmac.New(sha256.New, public.([]byte))
+	case "HS256", "HS384", "HS512":
+		mac := hmac.New(digest.New, public.([]byte))
 		mac.Write(data)
 		valid = hmac.Equal(mac.Sum(nil), sig)
-	case "RS256":
-		valid = rsa.VerifyPKCS1v15(public.(*rsa.PublicKey), crypto.SHA256, hash[:], sig) == nil
-	case "PS256":
-		valid = rsa.VerifyPSS(public.(*rsa.PublicKey), crypto.SHA256, hash[:], sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil
-	case "ES256":
-		valid = len(sig) == 64 && ecdsa.Verify(public.(*ecdsa.PublicKey), hash[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:]))
+	case "RS256", "RS384", "RS512":
+		valid = rsa.VerifyPKCS1v15(public.(*rsa.PublicKey), digest, hash, sig) == nil
+	case "PS256", "PS384", "PS512":
+		valid = rsa.VerifyPSS(public.(*rsa.PublicKey), digest, hash, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil
+	case "ES256", "ES384", "ES512":
+		key := public.(*ecdsa.PublicKey)
+		size := (key.Curve.Params().BitSize + 7) / 8
+		valid = len(sig) == size*2 && ecdsa.Verify(key, hash, new(big.Int).SetBytes(sig[:size]), new(big.Int).SetBytes(sig[size:]))
 	case "EdDSA":
 		valid = ed25519.Verify(public.(ed25519.PublicKey), data, sig)
 	}
@@ -83,9 +94,12 @@ func TestJWTAsymmetricSignatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	ecKey := func(curve elliptic.Curve) *ecdsa.PrivateKey {
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
 	}
 	_, edKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -95,9 +109,15 @@ func TestJWTAsymmetricSignatures(t *testing.T) {
 		alg string
 		key crypto.Signer
 	}{
-		{"RS256", rsaKey}, {"PS256", rsaKey}, {"ES256", ecKey}, {"EdDSA", edKey},
+		{"RS256", rsaKey}, {"RS384", rsaKey}, {"RS512", rsaKey},
+		{"PS256", rsaKey}, {"PS384", rsaKey}, {"PS512", rsaKey},
+		{"ES256", ecKey(elliptic.P256())}, {"ES384", ecKey(elliptic.P384())}, {"ES512", ecKey(elliptic.P521())},
+		{"EdDSA", edKey},
 	} {
 		t.Run(tc.alg, func(t *testing.T) {
+			if IsHMAC(tc.alg) {
+				t.Fatal("an asymmetric method cannot use a shared secret")
+			}
 			secrets.ClearCache()
 			t.Cleanup(secrets.ClearCache)
 			der, err := x509.MarshalPKCS8PrivateKey(tc.key)
@@ -111,6 +131,19 @@ func TestJWTAsymmetricSignatures(t *testing.T) {
 			pub, err := x509.MarshalPKIXPublicKey(tc.key.Public())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if strings.HasPrefix(tc.alg, "ES") {
+				for _, alg := range []string{"ES256", "ES384", "ES512"} {
+					if alg == tc.alg {
+						continue
+					}
+					if _, err := parsePEMKey(alg, priv, true); err == nil {
+						t.Fatalf("accepted %s signing key for %s", tc.alg, alg)
+					}
+					if _, err := parsePEMKey(alg, pemKey("PUBLIC KEY", pub), false); err == nil {
+						t.Fatalf("accepted %s verification key for %s", tc.alg, alg)
+					}
+				}
 			}
 			t.Setenv("JWT_SIGNING", priv)
 			t.Setenv("JWT_VERIFY", pemKey("PUBLIC KEY", pub))
@@ -152,6 +185,57 @@ func TestJWTAsymmetricSignatures(t *testing.T) {
 			r.Header.Set("Authorization", makeHS256Token("b", "alice", pemKey("PUBLIC KEY", pub), time.Now().Add(time.Minute).Unix()))
 			if in.Authenticate(t.Context(), r, verify) {
 				t.Fatal("accepted unconfigured algorithm")
+			}
+		})
+	}
+}
+
+func TestJWTHMACAlgorithms(t *testing.T) {
+	for alg, size := range map[string]int{"HS256": 32, "HS384": 48, "HS512": 64} {
+		t.Run(alg, func(t *testing.T) {
+			if !IsHMAC(alg) {
+				t.Fatal("a shared secret cannot be used as a private key")
+			}
+			const ref = "env:JWT_MAC_KEY"
+			secrets.ClearCache()
+			t.Cleanup(secrets.ClearCache)
+			key := strings.Repeat("k", size)
+			t.Setenv("JWT_MAC_KEY", key)
+			signer, err := NewSigner([]string{ref}, SigningOptions{Algorithm: alg, Subject: "client"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := signer.Sign(t.Context(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkSignedToken(t, raw, alg, []byte(key))
+			in := JWTAuth{}
+			cfg, err := in.ParseParams(map[string]any{"secrets": []string{ref}, "algorithm": alg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &http.Request{Header: http.Header{"Authorization": {"Bearer " + raw}}}
+			if !in.Authenticate(t.Context(), r, cfg) {
+				t.Fatal("valid HMAC rejected")
+			}
+			if alg != "HS256" {
+				other := makeHS256Token("api", "client", key, time.Now().Add(time.Hour).Unix())
+				r.Header.Set("Authorization", "Bearer "+other)
+				if in.Authenticate(t.Context(), r, cfg) {
+					t.Fatal("accepted a different digest using the same secret")
+				}
+			}
+			for _, invalid := range []string{key[:size-1], strings.Repeat(" ", size), pemKey("PUBLIC KEY", []byte(key))} {
+				secrets.ClearCache()
+				t.Setenv("JWT_MAC_KEY", invalid)
+				if _, err := signer.Sign(t.Context(), ""); err == nil {
+					t.Fatal("accepted invalid HMAC signing key")
+				}
+				var cache keyCache
+				if _, err := cache.get(alg, invalid, false, 1); err == nil {
+					t.Fatal("accepted invalid HMAC verification key")
+				}
 			}
 		})
 	}

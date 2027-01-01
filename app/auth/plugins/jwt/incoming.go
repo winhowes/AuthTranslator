@@ -44,7 +44,7 @@ func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
 		return nil, err
 	}
-	if !supported(p.Algorithm) {
+	if methods[p.Algorithm] == nil {
 		return nil, errors.New("an explicit supported JWT algorithm is required")
 	}
 	options := []jose.ParserOption{jose.WithValidMethods([]string{p.Algorithm}), jose.WithStrictDecoding(), jose.WithIssuedAt()}
