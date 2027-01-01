@@ -109,7 +109,9 @@ tls_key: file:/run/secrets/client.key
 tls_ca: file:/run/secrets/issuer-ca.pem
 ```
 
-`tls_ca` replaces system roots for this provider only. Omit it for a public CA. You can use it without a client certificate. TLS settings require HTTPS and load at startup, `-check` and reload. For certificate-bound access tokens, configure the same certificate separately on the [upstream mTLS step](auth-plugins.md#inbound-mtls).
+`tls_ca` replaces system roots for this provider only. Omit it for a public CA. You can use it without a client certificate. TLS settings require HTTPS and load at startup, `-check` and reload. An [HTTPS proxy](config-yaml.md#upstream-tls) uses system roots and receives no provider client certificate.
+
+For certificate-bound access tokens, configure the same certificate separately on the [upstream mTLS step](auth-plugins.md#inbound-mtls).
 
 ## Caching, rotation and failures
 
