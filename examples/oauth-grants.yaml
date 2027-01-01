@@ -17,8 +17,7 @@ integrations:
           client_auth: basic
           client_secret: env:REPORTS_CLIENT_SECRET
           scopes: [reports.read, reports.list]
-          extra_params:
-            resource: https://reports.example.com
+          resource: https://reports.example.com
 
   - name: calendar
     destination: https://calendar.example.com

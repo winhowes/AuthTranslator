@@ -1,8 +1,8 @@
 # OAuth 2.0
 
-Use `type: oauth2` to check a caller's access token, obtain a service token, or exchange a verified credential for one scoped to an upstream API. The proxy is a server-side OAuth client and resource server. Interactive sign-in, consent and authorization-code callbacks stay with your application.
+Choose `type: oauth2` for [service access](../examples/oauth-grants.yaml) or [caller delegation](../examples/delegated.yaml). Your application handles sign-in, consent and authorization-code callbacks.
 
-Start with [service grants](../examples/oauth-grants.yaml) or [caller delegation](../examples/delegated.yaml). Replace the sample endpoints, client IDs, issuer, audience and secret references. Restrict callers and routes before enabling an integration with a service credential.
+Use HTTPS for provider endpoints. Loopback HTTP works for local tests. Both directions default to `Authorization: Bearer <token>`. For raw credentials set `header` and `prefix: ""`.
 
 ## Verify incoming access tokens
 
@@ -19,11 +19,11 @@ incoming_auth:
       caller_claim: sub
 ```
 
-The proxy posts the bearer token and `token_type_hint=access_token` to an authenticated [introspection endpoint](https://www.rfc-editor.org/rfc/rfc7662). A response must have `active: true` and a nonempty string identity. Token and introspection responses must each contain one UTF-8 JSON object. Names are case-sensitive and must be unique within each object. Malformed Unicode escapes fail validation so the proxy never rewrites an identity. Use `caller_claim: client_id` if the issuer returns a service ID instead of a subject. When supplied, the token type must be bearer and `exp`, `nbf` and `iat` must be valid.
+The proxy [introspects](https://www.rfc-editor.org/rfc/rfc7662) once per request or WebSocket handshake, then removes the credential header. Established tunnels keep their original authorization.
 
-Set `issuer` and `audience` to the values issued for this proxy. When configured, each must be present and match. All configured `required_scopes` must be present as individual entries in the space-delimited `scope` response. The selected ID drives rate limiting and caller policies. The original header is stripped.
-
-Introspection occurs once per request, including each WebSocket handshake. No positive result is reused across requests. A provider failure or an inactive token returns 401. Policy denials return 403 before any outbound exchange. An established WebSocket is authorized for its lifetime.
+- Require `active: true` and a string ID in `caller_claim` (default `sub`). Use `client_id` for a service ID. The selected ID drives caller policy and rate limits.
+- Set `issuer` and `audience` to check both values. All `required_scopes` must appear as individual entries in `scope`. Supplied `exp`, `nbf`, `iat` and bearer token type must be valid.
+- An inactive token or failed introspection returns 401. Policy denial returns 403 before any exchange.
 
 ## Obtain an upstream token
 
@@ -47,16 +47,16 @@ outgoing_auth:
 | `jwt_bearer` | Present a signed [JWT bearer grant](https://www.rfc-editor.org/rfc/rfc7523). | `assertion` with `issuer`, `subject` and signing `secrets`. |
 | `token_exchange` | Exchange credentials using [OAuth token exchange](https://www.rfc-editor.org/rfc/rfc8693). | Exactly one of `subject_token` (secret reference) or `subject_token_from_caller: true`. |
 
-The full grant URNs work for JWT bearer and token exchange. Use `scope` as a space-separated string or `scopes` as a list.
+JWT bearer and exchange also accept full grant URNs. Set `scope` as a space-separated string or `scopes` as a list.
 
-For outbound token requests, set `audience` to a logical name and [`resource`](https://www.rfc-editor.org/rfc/rfc8707.html#section-2) to an absolute URI without a fragment. Either field is optional and accepts a string or a list. Each list item becomes a separate form field. Request only targets the token needs.
+Use `audience` for logical names and [`resource`](https://www.rfc-editor.org/rfc/rfc8707.html#section-2) for absolute URIs without fragments. Each accepts a string or a list of repeated form fields.
 
 ```yaml
 audience: [orders-api, reports-api]
 resource: ["https://orders.example.com/?tenant=42", "urn:example:reports"]
 ```
 
-Use `extra_params` for non-secret provider options. A provider-specific `extra_params.resource` still works if `resource` is unset. These options cannot override grant parameters or credentials.
+Use `extra_params` for non-secret provider options. They cannot override credentials or grant fields. `extra_params.resource` works only when `resource` is unset.
 
 ### Delegate a verified caller
 
@@ -76,17 +76,15 @@ outgoing_auth:
       scopes: [orders.read]
 ```
 
-With `subject_token_from_caller: true`, the proxy exchanges only the last bearer token verified by `oauth2`, `jwt` or `google_oidc`. Its verified caller ID must exactly match the caller used for policy and rate limits. A missing or different ID returns 403 before the proxy contacts the exchange endpoint. For introspection the ID is the configured `caller_claim`. For JWT and Google ID tokens it is `sub`.
+1. Authenticate the workload first, if needed. Verify the user's bearer token last with `oauth2`, `jwt` or `google_oidc`.
+2. Trust the exchange endpoint with the original token. The last verified token's ID must match the policy caller (`caller_claim` for introspection, `sub` for JWT or Google). A missing or different identity returns 403 before exchange. Caller-specific tokens are never shared or cached.
+3. If required, supply a [delegating actor](https://www.rfc-editor.org/rfc/rfc8693.html#section-2.1) via `actor_token: env:WORKLOAD_TOKEN`. This works with either subject source. Client authentication is separate.
 
-When combining workload authentication and user tokens, put the workload check first and the bearer verifier last to apply the user's policy. Use consistent caller IDs across identity providers. Only enable delegation to a provider trusted to receive the incoming credential. Set `subject_token_type` to the issuer's required URN for other inputs such as ID tokens. It defaults to the access-token URN. Caller-specific exchanges never share or cache access tokens.
-
-If the exchange service requires a [delegating actor](https://www.rfc-editor.org/rfc/rfc8693.html#section-2.1), set `actor_token` to a [secret reference](secret-backends.md) such as `env:WORKLOAD_TOKEN`. This works with either subject source. The proxy sends the actor credential to the exchange service alongside the subject and authenticates the client separately. The actor type defaults to `urn:ietf:params:oauth:token-type:access_token`. Set `actor_token_type` to another absolute URI for other representations.
-
-The exchange endpoint must return `token_type: Bearer` and an `issued_token_type` that matches the expected representation, as described in [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#section-2.2.1). By default AuthTranslator expects `urn:ietf:params:oauth:token-type:access_token`. Configure `requested_token_type` to request another bearer-compatible representation such as `urn:ietf:params:oauth:token-type:jwt`. All token type settings must be absolute URIs. The proxy rejects a refresh token as the requested output type.
+`subject_token_type`, `actor_token_type` and `requested_token_type` use absolute URIs and default to `urn:ietf:params:oauth:token-type:access_token`. For a JWT output, request `urn:ietf:params:oauth:token-type:jwt`. The response needs `token_type: Bearer` and a matching [`issued_token_type`](https://www.rfc-editor.org/rfc/rfc8693.html#section-2.2.1). Refresh tokens cannot be requested as bearer credentials.
 
 ## Client authentication
 
-Use these options for either endpoint. `client_secret` and all signing `secrets` are [references](secret-backends.md). A grant assertion and client assertion are separate signed tokens with different purposes.
+Use [secret references](secret-backends.md) for `client_secret` and signing keys. These methods apply to both endpoints.
 
 | `client_auth` | Details |
 | --- | --- |
@@ -96,13 +94,11 @@ Use these options for either endpoint. `client_secret` and all signing `secrets`
 | `private_key_jwt` | Set `client_id` and `client_assertion` with an asymmetric `algorithm` and private key `secrets`. |
 | `client_secret_jwt` | Set `client_id` and `client_secret`. Defaults to HS256. Set `client_assertion.algorithm` to HS384 or HS512 if required by the issuer. The minimum secret sizes are 32, 48 and 64 bytes respectively. |
 
-`assertion` and `client_assertion` accept [JWT signing options](auth-plugins.md#outbound-jwt), including `algorithm`, `key_id`, `ttl`, `audience` and static `claims`. The default assertion audience is the endpoint URL. Client assertions always use the client ID as both issuer and subject. Each assertion has a fresh token ID.
+`assertion` supplies a grant. `client_assertion` authenticates the client and uses `client_id` for both issuer and subject. Each accepts [JWT options](auth-plugins.md#outbound-jwt), defaults its audience to the endpoint URL and gets a fresh token ID.
 
 ## Caching, rotation and failures
 
-- Token and introspection URLs require HTTPS. Plain HTTP is accepted only on loopback for local development. Requests have a five-second default timeout, reject redirects and limit provider response bodies to 1 MiB. Provider errors omit response bodies and secrets.
-- The proxy expects a bearer access token. Both directions default to `Authorization` with `prefix: "Bearer "`. A custom `header` with `prefix: ""` sends or reads a raw token.
-- Service tokens are cached per configured plugin. A single caller refreshes while others wait or cancel. A provider timeout ends the shared attempt. Concurrent waiters do not each repeat the timed-out grant. Refresh starts on demand during the last 10% of the lifetime, capped at one minute before expiry. Missing `expires_in` defaults to 60 seconds. Invalid or expired lifetimes fail. When an access token fails validation or expires in transit, the proxy keeps any replacement refresh token from the successful grant for the next attempt.
-- If an early refresh fails, a still-valid cached token can be used until expiry. An upstream 401 retires the matching token. The next request obtains a new one. The proxy never retries the original request automatically.
-- A caller can cancel while waiting to refresh. Once the proxy submits a [rotating refresh grant](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14), it gives the issuer up to five seconds to return the replacement even if the caller disconnects. A canceled caller receives no credential. If the issuer retires the grant and its response never arrives, provision a fresh source token.
-- A returned refresh token replaces the preceding one **in memory**. Matching endpoint, client ID and refresh-token reference share the rotation state across overlapping reloads. Changing the source secret starts a new rotation. The proxy does not write rotated secrets back to storage or synchronize them across processes. For single-use refresh tokens, plan for restarts and use a separate grant per replica or a shared token service.
+- **Provider calls** time out after five seconds and reject redirects. Responses must be one UTF-8 JSON object up to 1 MiB with unique, case-sensitive names and valid Unicode. An outbound grant failure returns 502.
+- **Service tokens** are cached per plugin. Missing `expires_in` defaults to 60 seconds. One request refreshes on demand in the last 10% of the lifetime, capped at one minute. Others wait or cancel. A failed early refresh can use a still-valid token. An upstream 401 retires that token without replaying the request.
+- **Refresh tokens rotate in memory.** Matching endpoint, client ID and reference share rotation state across overlapping reloads. Changing the source secret starts a new rotation. Use a separate grant per replica or a shared token service. Plan for restarts because the proxy never writes replacements to storage.
+- **After submission**, a [rotating grant](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14) can finish even if the caller disconnects. The proxy keeps a returned replacement even if the access token fails validation. If the issuer retires the grant and the reply is lost, provision a fresh source token.

@@ -1,101 +1,48 @@
-# Auth Plugins
+# Authentication plugins
 
-AuthTranslator’s behaviour is extended by **plugins** – small Go packages that validate the *incoming* caller credential or inject the *outgoing* credential expected by an upstream service.
+Choose how callers prove their identity with `incoming_auth` and how the proxy authenticates upstream with `outgoing_auth`. Put the snippets below inside an [integration](config-yaml.md).
 
-* **Incoming plugins** run in order. Each must authenticate the request. The proxy returns 401 on failure. The last plugin that identifies a caller supplies the ID for rate limits and policy checks. A plugin can strip its credential before the next plugin runs.
-* **Policy checks** run after authentication and rate limiting. A denylist match or failed allowlist check returns 403.
-* **Outgoing plugins** run in order after these checks. They modify the upstream request. A missing delegation identity returns 403. Failure to prepare an upstream credential returns 502. Neither sends the request to the destination.
+| Goal | Start here |
+| --- | --- |
+| Swap a caller token for an API key | [Token and Basic auth](#inbound-token) |
+| Verify a signed token or sign one per request | [Inbound JWT](#inbound-jwt) · [Outbound JWT](#outbound-jwt) · [WebSocket example](../examples/signed-websocket.yaml) |
+| Verify, refresh or exchange OAuth tokens | [Introspection](oauth2.md#verify-incoming-access-tokens) · [Grants](oauth2.md#obtain-an-upstream-token) · [Delegation](oauth2.md#delegate-a-verified-caller) |
+| Authenticate a workload | [mTLS](#inbound-mtls) · [Envoy](#inbound-envoy_xfcc) · [Cloud identity](#cloud-identity) |
+| Verify a webhook or adapt a legacy API | [Signatures](#webhook-signatures) · [URL credentials](#url_path) · [Substitutions](#outbound-find_replace) |
 
-Use the documented lowercase option names in `params`. The built-in auth plugins also accept a single mixed-case spelling. Defining both `prefix` and `Prefix` in the same options object is ambiguous and fails validation. An explicitly empty prefix stays empty. Names inside JWT `claims` and OAuth `extra_params` remain case-sensitive.
+All incoming checks must pass. Each runs in order and can remove its credential before the next check. The last verified caller ID selects the policy and rate limit. Without an ID, the proxy uses wildcard policy and the peer address for rate limiting. `passthrough` skips authentication in its direction.
 
-Configure one outgoing writer per header. For example, a signed JWT and a service token need distinct output headers. Names are compared case-insensitively after applying defaults. The proxy rejects routing, framing, forwarding, WebSocket negotiation and internal headers as credential targets. A `find_replace` entry must run before any HMAC plugin that signs the body it changes. A conflicting chain fails to load, leaving the previous configuration active on reload.
+Outgoing steps run after rate limits and policy checks, once per HTTP request or WebSocket handshake. Give each header one writer. Routing, framing, forwarding, WebSocket negotiation and internal fields are reserved. Use lowercase option names. Two spellings of one option fail validation. Names inside `claims` and `extra_params` are case-sensitive.
 
-The proxy removes client-supplied `X-TLS-Client-CN` before policy checks and forwarding. Only outgoing `mtls` sets this header from its configured certificate when the common name is present. Upstreams should verify the certificate on the TLS connection.
-
-> **Tip** Any plugin can be swapped at runtime – just edit `config.yaml` and send `SIGHUP` (or run with `-watch`).
-
-> Need help sourcing credentials for a plugin? See the [Secret Back‑Ends](secret-backends.md) reference.
-
----
-
-## Built‑in plugins
-
-| Direction | Plugin             | Notes |
-|-----------|-------------------|---------------------------------------------------------------|
-| Inbound   | `basic`            | HTTP Basic authentication. Caller ID is the username. |
-| Inbound   | `github_signature` | Validates GitHub webhook signatures using a shared secret. |
-| Inbound   | `google_oidc`      | Validates Google ID tokens. |
-| Inbound   | `hmac_signature`   | Generic HMAC validation using a shared secret. |
-| Inbound   | `jwt`              | Verifies JWTs with provided keys. |
-| Inbound   | [`oauth2`](oauth2.md#verify-incoming-access-tokens) | Introspects bearer tokens and checks issuer, audience, time, scopes and caller identity. |
-| Inbound   | `mtls`             | Requires a trusted client certificate. |
-| Inbound   | `envoy_xfcc`       | Validates caller SPIFFE URI from Envoy `X-Forwarded-Client-Cert`. |
-| Inbound   | `slack_signature`  | Validates Slack request signatures. |
-| Inbound   | `twilio_signature`  | Validates Twilio webhook signatures. |
-| Inbound   | `token`            | Checks a token and optionally assigns a fixed caller ID. |
-| Inbound   | `url_path`         | Checks a token embedded in the request path. |
-| Inbound   | `passthrough`      | Accepts every request with no authentication. |
-| Outbound  | `basic`            | Adds HTTP Basic credentials to the upstream request. |
-| Outbound  | `google_oidc`      | Attaches a Google identity token from the metadata service. |
-| Outbound  | `gcp_token`        | Uses a metadata service access token. |
-| Outbound  | `azure_managed_identity` | Retrieves an Azure access token from the Instance Metadata Service. |
-| Outbound  | `hmac_signature`   | Computes an HMAC for the request. |
-| Outbound  | `jwt`              | Signs a fresh JWT for each request or WebSocket handshake. |
-| Outbound  | [`oauth2`](oauth2.md#obtain-an-upstream-token) | Obtains and refreshes service tokens or exchanges a verified caller credential. |
-| Outbound  | `mtls`             | Sends a client certificate and exposes the CN via header. |
-| Outbound  | `token`            | Adds a token header on outgoing requests. |
-| Outbound  | `passthrough`      | Does nothing; useful when upstream handles auth. |
-| Outbound  | `url_path`         | Appends a secret segment to the request path. |
-| Outbound  | `find_replace`     | Replaces placeholders only in selected request fields. |
----
-
-## Detailed examples
-
-### Inbound and outbound `oauth2`
-
-Use [OAuth 2.0](oauth2.md) to verify incoming tokens using introspection, acquire credentials with a client secret or signed assertion, rotate refresh tokens, or delegate a verified caller. Start with [service grants](../examples/oauth-grants.yaml) or the [delegated orders API](../examples/delegated.yaml).
-
-### Inbound `mtls`
-
-Start the server with `-tls-cert`, `-tls-key` and `-client-ca`. The [TLS listener](runtime.md#tls-listeners) verifies certificates, and the plugin selects a caller from the verified leaf. The default `identity: common_name` uses the subject common name. Set `identity: uri` to require exactly one absolute URI subject alternative name with a host, no credentials, no query and no fragment. The proxy checks the validity period of the full verified certificate chain on every HTTP request, including each WebSocket opening handshake. Established tunnels continue until closed.
-
-Both mTLS and Envoy use the same URI rules. [SPIFFE IDs](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md) require a lowercase trust domain without a port. Optional path segments can contain letters, digits, dots, underscores and dashes. Empty segments, relative segments (`.` or `..`) and percent escapes are invalid. Use canonical absolute URIs for other schemes, without escapes or relative path segments.
+## Inbound `token`
 
 ```yaml
 incoming_auth:
-  - type: mtls
+  - type: token
     params:
-      identity: uri
-      subjects: ["spiffe://example.org/services/reporting"]
+      secrets: [env:REPORTS_CALLER_TOKEN]
+      caller_id: report-worker
 ```
 
-Use `subjects` to restrict which identities can authenticate. If omitted, any verified client with a valid identity of the selected kind can authenticate. A missing or ambiguous identity fails authentication. Use the selected value as the allowlist caller ID. For outbound `mtls`, configure one client certificate and key and use an HTTPS or WSS destination with server verification enabled.
+Set `caller_id` to give the service a stable name for policy, limits and [JWT signing](../examples/service-token.yaml). All [secret references](secret-backends.md) in the list identify the same service. Omit `caller_id` to verify the token without assigning an identity. Static tokens and Basic credentials cannot serve as OAuth exchange subjects.
 
-### Inbound and outbound `basic`
+## Outbound `token`
 
-Store each credential as `username:password` in a secret. The inbound plugin accepts one credential field, matches the standard Basic scheme case-insensitively and returns the verified username as the caller ID. Colons in the password are preserved. A custom `header` and `prefix` can be configured. Basic credentials cannot be used as OAuth exchange tokens. Use TLS to protect the credential in transit.
+```yaml
+outgoing_auth:
+  - type: token
+    params:
+      secrets: [env:REPORTS_API_KEY]
+      header: X-Api-Key
+```
 
-### Metadata credentials
+Both `token` directions default to `Authorization: Bearer <token>`. Setting `header` explicitly sends the raw token, even for `Authorization`, unless you set `prefix` too. Use `token` for a pre-issued JWT.
 
-Outbound `gcp_token`, `google_oidc` and `azure_managed_identity` integrations fetch credentials directly from platform metadata services. Use `gcp_token` for a [Google access token](https://cloud.google.com/compute/docs/access/authenticate-workloads) using the default service account. Set `audience` for a Google ID token, or a `resource` and optional `client_id` for Azure. All three default to the `Authorization` header and `Bearer ` prefix. A custom `header` with `prefix: ""` sends just the token.
+For `basic`, store `username:password` in each secret. The username identifies the caller. Passwords may contain colons. The default is `Authorization: Basic <base64>`. Use TLS.
 
-Each configured plugin shares one in-flight refresh among its callers, including WebSocket handshakes. Reloading the configuration starts a new cache. A rejected credential is retired on a 401 without repeating the request. Short-lived tokens refresh during the last 10% of their remaining lifetime, capped at one minute. An early refresh failure can use a still-valid token until its original expiry.
+Incoming header credentials require one value. [Basic and Bearer](https://www.rfc-editor.org/rfc/rfc9110#section-11.1) accept mixed-case schemes and one or more spaces. Custom prefixes and credential bytes must match exactly.
 
-The metadata clients reject redirects, responses over 1 MiB and invalid or expired credentials. Google metadata must return an ID token with a usable expiry. Azure accepts numeric and quoted Unix timestamps and App Service date strings for `expires_on`, or a positive `expires_in` in seconds. Google access tokens require a positive `expires_in`. Azure tokens without an expiry are rejected. If both Azure expiry fields are supplied the earlier bound applies. Azure identity endpoints must use HTTPS, loopback or link-local HTTP.
-
-The Azure plugin checks `IDENTITY_ENDPOINT` with `IDENTITY_HEADER` first, then `MSI_ENDPOINT` with `MSI_SECRET`, then VM metadata. Existing routing parameters are preserved. An explicit `client_id` selects the identity, overriding any endpoint identity selector. The plugin uses [`client_id` on current endpoints](https://learn.microsoft.com/en-us/azure/app-service/overview-managed-identity) and [`clientid` for the 2017 App Service API](https://github.com/Azure/go-autorest/blob/main/autorest/adal/token.go#L825-L843).
-
-Metadata token and signing key responses use case-sensitive JSON names. Ambiguous duplicate names and invalid Unicode are rejected. Azure and Google access token replies can omit `token_type`. A supplied type must be `Bearer`, matched without regard to case.
-
-### Inbound `google_oidc`
-
-Set `audience` to the client ID or service URL that should receive this [Google ID token](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token). AuthTranslator checks the RS256 signature against Google's signing keys, the Google issuer, the configured audience, and a required expiry and subject. It checks `iat` and `nbf` when present. The caller ID comes from the verified `sub`. Empty, wildcard, whitespace-padded or control-character identities are rejected across Google, JWT and OAuth verification.
-
-AuthTranslator shares signing keys across Google integrations. It uses the [provider’s cache directives](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token), accounts for response age and limits reuse to 24 hours. Without an explicit lifetime it uses one hour. It does not retain responses marked `no-cache` or `no-store`.
-
-An [unfamiliar signing key ID](https://openid.net/specs/openid-connect-core-1_0.html#RotateSigKeys) can trigger an early refresh of the Google key set. Concurrent requests share one fetch. Further unknown IDs cannot trigger another early refresh for 30 seconds. A newly added key may take that long to be recognized. Known keys remain usable until expiry during a failed refresh. The proxy never extends an expired key set.
-
-### Inbound `jwt`
+## Inbound `jwt`
 
 ```yaml
 incoming_auth:
@@ -109,15 +56,11 @@ incoming_auth:
       leeway: 10s
 ```
 
-Set `algorithm` and the matching [verification key](https://www.rfc-editor.org/rfc/rfc8725#section-3.1). Use the shared secret for HMAC or the PEM public key for asymmetric algorithms. Supply multiple keys during rotation. The proxy never fetches keys from a URL in a token.
+- Pin `algorithm` and supply the HMAC secret or PEM public key. Use `issuer` and `audience` to restrict who issued the token and where it can be used. A verified `sub` supplies the caller ID when present.
+- Expiry is required by default. `require_exp: false` permits a missing `exp`. The verifier checks supplied `exp`, `nbf` and `iat` with zero leeway unless configured.
+- JWT and Google ID token [headers](https://www.rfc-editor.org/rfc/rfc7515#section-4) and [claims](https://www.rfc-editor.org/rfc/rfc7519#section-4) require unique, case-sensitive names and valid Unicode. Unencoded payloads and unknown critical extensions fail verification. Tokens cannot supply a verification URL.
 
-The verifier checks the signature, configured issuer and audience, `exp`, `nbf` and `iat`. Expiration is required by default. `require_exp: false` allows a missing expiry. An invalid or expired value still fails. Clock leeway defaults to zero. A verified `sub` supplies the caller ID.
-
-JWT and Google ID tokens require unique, case-sensitive names and valid Unicode in both the [protected header](https://www.rfc-editor.org/rfc/rfc7515#section-4) and [claims](https://www.rfc-editor.org/rfc/rfc7519#section-4). Ordinary extensions are accepted. [Unencoded payloads](https://www.rfc-editor.org/rfc/rfc7797#section-7) and unknown critical extensions are rejected. JWT, Google OIDC and OAuth introspection accept fractional Unix seconds in years 0001 through 9999.
-
-### Outbound `jwt`
-
-**Migration from static JWTs.** For outbound `type: jwt`, `params.secrets` now contains references to signing keys. To keep sending a pre-issued JWT, change the plugin type to `token` and set `header: Authorization` and `prefix: "Bearer "`. Use a new private key or shared secret when switching to signing. Never reuse a previously sent token as a key. HMAC signing and verification reject compact JWTs as shared keys, including bearer-prefixed values.
+## Outbound `jwt`
 
 ```yaml
 outgoing_auth:
@@ -134,21 +77,15 @@ outgoing_auth:
         scope: events.read
 ```
 
-Each request gets a new signed JWT with an issued-at time (`iat`), expiration (`exp`) and random identifier (`jti`). A WebSocket gets one token on the opening GET. Use [the signed WebSocket example](../examples/signed-websocket.yaml) to combine these plugins.
+Every request gets a fresh signature, `iat`, `exp` and random `jti`. Use `subject_from_caller: true` to set `sub` from a verified ID or set a fixed `subject`. No other caller claims are copied. Use a signing key in `secrets`. A pre-issued JWT is unsuitable as a key.
 
-| Parameter | Behavior |
+| Option | Behavior |
 | --- | --- |
-| `algorithm` | HS256 by default. Pin the same algorithm in the verifier. |
-| `secrets` | A nonempty list of [secret references](secret-backends.md). The proxy [selects an available key](config-yaml.md#multiple-secrets). The recipient must trust each key. |
-| `key_id` | Optional `kid` header. Use one key per ID if the recipient selects a single key by ID. |
-| `issuer`, `subject`, `audience` | Optional `iss`, `sub`, and `aud`. Outbound audiences accept one string or a list. |
-| `subject_from_caller` | Uses the authenticated caller ID. Fails if no caller was identified. Mutually exclusive with `subject`. |
-| `ttl` | Positive duration in whole seconds, default `5m`. |
-| `claims` | Additional static JSON claims. The names `iss`, `sub`, `aud`, `iat`, `exp`, `nbf` and `jti` are reserved. |
-
-JWTs and OAuth assertions preserve integer claims, including nested signed and unsigned 64-bit IDs. If a recipient reads JSON numbers as floating point, quote large identifiers in YAML to send them as strings instead.
-
-Both JWT directions default to `header: Authorization` and `prefix: "Bearer "`. Set `prefix: ""` explicitly for a raw token in a custom header. No inbound claims other than an explicitly requested caller identity are copied.
+| `algorithm` | Defaults to HS256 for signing. Verification requires an explicit algorithm. |
+| `key_id` | Optional `kid`. Use one key per ID if the recipient looks up a single key. |
+| `issuer`, `audience` | Optional `iss` and `aud`. Outbound audiences accept a string or list. |
+| `ttl` | Positive whole seconds, default `5m`. |
+| `claims` | Static JSON values. Reserved names are `iss`, `sub`, `aud`, `iat`, `exp`, `nbf` and `jti`. Quote large IDs if the recipient uses floating point. |
 
 | Algorithm | Signing key |
 | --- | --- |
@@ -158,40 +95,55 @@ Both JWT directions default to `header: Authorization` and `prefix: "Bearer "`. 
 | ES256, ES384, ES512 | PEM EC private key on P-256, P-384 or P-521 respectively. |
 | EdDSA | PEM Ed25519 private key in PKCS#8 format. |
 
-Signing and verification resolve the configured [secret references](secret-backends.md) on every request and reuse parsed keys only for matching material, algorithm and purpose. Set `-secret-refresh` or reload to pick up changed keys. Keep the old verification key until previously issued tokens expire.
+JWT in either direction defaults to `Authorization` with `prefix: "Bearer "`. Set `prefix: ""` for a raw value. During [rotation](config-yaml.md#multiple-secrets), trust every active key and keep old verification keys until issued tokens expire.
 
-### Inbound `token`
+## Inbound `mtls`
 
-For a service that already sends a bearer token, configure only its secret reference. Use `caller_id` to bind a stable identity to the service. The [service token example](../examples/service-token.yaml) verifies a caller and signs a new JWT for the upstream.
+Enable the [TLS listener](runtime.md#tls-listeners) with `-tls-cert`, `-tls-key` and `-client-ca`. The plugin checks chain validity on each request and uses the verified leaf's common name by default. Set `identity: uri` for exactly one URI SAN. Omit `subjects` to accept any valid identity of the selected kind.
 
 ```yaml
 incoming_auth:
-  - type: token
+  - type: mtls
     params:
-      secrets: [env:REPORTS_CALLER_TOKEN]
-      caller_id: report-worker
+      identity: uri
+      subjects: ["spiffe://example.org/services/reporting"]
 ```
 
-All entries in `secrets` authenticate the same service, which lets you overlap keys during rotation. The proxy sets the ID only after a successful comparison. The ID applies to policies, rate limits and `subject_from_caller`. Omitting `caller_id` leaves the token anonymous. Use an identity-bearing credential such as a [JWT](#inbound-jwt) to distinguish individual users. Static tokens are never supplied as OAuth exchange subjects by `subject_token_from_caller`.
+For outbound `mtls` use HTTPS or WSS, verify the server and provide `cert` and `key` as secret references. Reload to install a new pair. Only this plugin sets `X-TLS-Client-CN` from the configured certificate's common name. The upstream should verify the TLS certificate.
 
-Both token directions use `Authorization` with `Bearer ` when `header` and `prefix` are omitted. With an explicit `header`, the default prefix is empty, including for `Authorization`. Set `prefix: ""` for a raw credential or provide the exact prefix needed by your API. Incoming [Basic and Bearer schemes](https://www.rfc-editor.org/rfc/rfc9110#section-11.1) ignore case and accept [one or more separating spaces](https://www.rfc-editor.org/rfc/rfc6750#section-2.1). Token bytes and custom prefixes remain case-sensitive.
+## Inbound `envoy_xfcc`
 
-### Outbound `token`
+Use only behind a trusted gateway that replaces client-supplied [XFCC](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_conn_man/headers#x-forwarded-client-cert). After exact `ignored_uris` are skipped, exactly one URI across all certificates and header lines must match `allowed_uris` or `allowed_uri_prefixes`.
 
 ```yaml
-outgoing_auth:
-  - type: token
+incoming_auth:
+  - type: envoy_xfcc
     params:
-      secrets:
-        - env:API_TOKEN
-      header: X-Api-Key
+      ignored_uris: [spiffe://cluster.local/ns/gateway/sa/envoy]
+      allowed_uri_prefixes: [spiffe://cluster.local/ns/team/]
 ```
 
-Adds the configured token to the `X-Api-Key` header on each request. Empty or malformed values fail the request. The inbound `token` plugin requires exactly one matching, nonempty header.
+The default `header` is `X-Forwarded-Client-Cert`. Use either text with repeated `URI=` fields or JSON with `uri` strings or arrays. Prefixes end with `/` so `team/` excludes `team2/`.
 
-### Webhook signatures
+For both mTLS and Envoy, use absolute URIs with a host and no user info, query, fragment, escapes or relative segments. [SPIFFE IDs](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md) require a lowercase trust domain without a port and nonempty path segments using letters, digits, dots, underscores or dashes.
 
-Configure a separate secret for each webhook endpoint. All four inbound plugins require exactly one signature header and preserve the original body for the upstream. Use a request size limit and restrict the route and HTTP method separately. A valid signature alone does not establish a unique delivery. Make downstream handlers safe for retries.
+## Cloud identity
+
+| Plugin | Direction and parameters |
+| --- | --- |
+| `google_oidc` | Inbound verifies a [Google ID token](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token) and uses `sub` as the ID. Outbound obtains an ID token from metadata. Both require `audience`. |
+| `gcp_token` | Outbound [access token](https://cloud.google.com/compute/docs/access/authenticate-workloads) for the default service account. |
+| `azure_managed_identity` | Outbound access token for `resource`. Use `client_id` to select a managed identity. |
+
+All default to `Authorization` with `prefix: "Bearer "`. Google verification checks RS256, issuer, audience, expiry, subject and any `iat` or `nbf`. Integrations share signing keys for the provider's cache lifetime, up to 24 hours. An unknown key can trigger one early refresh every 30 seconds.
+
+Azure tries `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, then `MSI_ENDPOINT` with `MSI_SECRET`, then VM metadata. Use HTTPS, loopback or link-local HTTP. The plugin selects the appropriate [current](https://learn.microsoft.com/en-us/azure/app-service/overview-managed-identity) or [legacy](https://github.com/Azure/go-autorest/blob/main/autorest/adal/token.go#L825-L843) client ID parameter.
+
+Metadata clients require expiring credentials. Each plugin shares refreshes during the last 10% of the lifetime, capped at one minute. A still-valid token can cover a failed early refresh. A 401 retires the rejected token without replaying the request.
+
+## Webhook signatures
+
+Give each endpoint its own `secrets`. Restrict method, route and body size. Signatures cover the original bytes. Make handlers safe for repeated deliveries.
 
 | Plugin | Verification |
 | --- | --- |
@@ -209,37 +161,13 @@ incoming_auth:
       public_origin: https://hooks.example.org
 ```
 
-Set `public_origin` when TLS termination or a gateway changes the scheme or host. Use only an HTTPS origin. AuthTranslator appends the request's escaped path and original query, so the gateway must preserve both. Without this setting it uses the listener's TLS state and the Host header. Forwarded headers never determine the signed URL.
+Set `public_origin` when a gateway changes Twilio's external scheme or host. It must be HTTPS. Otherwise the proxy uses listener TLS and Host. Keep the escaped path and query intact. Use unique URL-encoded form names or, for raw bodies, one signed `bodySHA256` query parameter with the hex SHA-256 digest.
 
-Twilio form fields must be URL-encoded with unique names. For JSON or another raw body, send exactly one `bodySHA256` query parameter containing the SHA-256 digest of the original body in hex. The signature must cover the entire query. Malformed forms and unsigned bodies fail authentication.
+## `url_path`
 
-### Inbound `envoy_xfcc`
+With `secrets`, the incoming plugin checks and removes the last path segment before policy checks. The outgoing plugin appends one segment. Both preserve other escapes and query parameters. Avoid separators, controls, invalid UTF-8, `.` and `..`. External logs may capture URL credentials.
 
-```yaml
-incoming_auth:
-  - type: envoy_xfcc
-    params:
-      allowed_uris:
-        - spiffe://cluster.local/ns/team/sa/caller
-      ignored_uris:
-        - spiffe://cluster.local/ns/gateway/sa/envoy
-      allowed_uri_prefixes:
-        - spiffe://cluster.local/ns/team/
-      header: X-Forwarded-Client-Cert # optional
-```
-
-Reads [Envoy's XFCC header](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_conn_man/headers#x-forwarded-client-cert) in either text or JSON. The proxy checks every URI subject alternative name across certificate entries and header lines. It skips only exact matches in `ignored_uris`. Exactly one URI must remain and match `allowed_uris` or `allowed_uri_prefixes`.
-
-Text entries can repeat `URI=` and JSON entries can supply an array of strings in `uri`. In JSON, a missing or empty URI array contributes no identity. A single object and a single string URI also work. Use one format across all header lines. Each line must be complete, with balanced quotes and well-formed Unicode.
-
-Use this only when your edge Envoy/Gateway is trusted to sanitize and set the
-XFCC header. Each entry in `allowed_uri_prefixes` must be a complete identity URI followed by a slash. For example, `spiffe://cluster.local/ns/team/` includes `spiffe://cluster.local/ns/team/sa/api` and excludes `spiffe://cluster.local/ns/team2/sa/api`. Use `allowed_uris` to match a single identity. Failed authentication logs include the configured header name and number of values. Certificate data and rejected identities are omitted.
-
-### Inbound and outbound `url_path`
-
-Use `secrets` for a credential that occupies one complete path segment. Incoming authentication verifies and removes the last segment before policy checks. Outgoing authentication appends a new segment. Both preserve escaping in the rest of the path and leave the query untouched. Credentials containing a slash, backslash, control character or invalid UTF-8 are rejected, as are `.` and `..`. Prefer a header credential when the service supports one. URL credentials may be visible in access logs outside this proxy.
-
-### Outbound `find_replace`
+## Outbound `find_replace`
 
 ```yaml
 outgoing_auth:
@@ -250,7 +178,7 @@ outgoing_auth:
       headers: [X-Api-Key]
 ```
 
-Choose at least one target. Existing configurations must add the appropriate fields when upgrading.
+Select at least one target. A nonempty search value is required. An empty replacement deletes matches. Run body changes before an outgoing HMAC signature.
 
 | Target | What changes |
 | --- | --- |
@@ -259,105 +187,13 @@ Choose at least one target. Existing configurations must add the appropriate fie
 | `path: true` | Matching text inside individual path segments. A replacement cannot create an empty segment, a relative path or a separator. |
 | `body: true` | Literal bytes in the uncompressed body (no `Content-Encoding` or `identity`), subject to `-max_body_size` before and after replacement. Leave this off for streaming requests. |
 
-The search value must be nonempty. An empty replacement deletes matching text. The scheme, authority, header names and query keys stay unchanged. The proxy limits replacement bytes inserted into URL and header fields to 1 MiB in total, before escaping.
-
-Use only routes and fields whose values the upstream keeps private. Body replacement operates on bytes and does not escape JSON or form data. Put body substitutions before outgoing body signatures.
-
-### Outbound `azure_managed_identity`
-
-```yaml
-outgoing_auth:
-  - type: azure_managed_identity
-    params:
-      resource: api://my-api-app-id
-      client_id: 00000000-0000-0000-0000-000000000000 # optional
-      header: X-Api-Token                             # optional (default: Authorization)
-      prefix: "Bearer "                               # optional (default: "Bearer ")
-```
-
-Obtains an access token from the Azure Instance Metadata Service for the specified `resource`, caches it, and attaches it to the
-configured header on each outgoing request.
-
----
+Use only fields the upstream keeps private. Body replacement does no JSON or form escaping. Insertions into URLs and headers share a 1 MiB limit before escaping.
 
 ## Writing your own plugin
 
-1. **Create a new package** under `app/auth/plugins/<name>`.
-2. Implement either the **IncomingAuthPlugin** or **OutgoingAuthPlugin** interface from
-   [`app/auth/registry.go`](../app/auth/registry.go):
+1. Start with the [example](../app/auth/plugins/example). Implement `IncomingAuthPlugin` or `OutgoingAuthPlugin` from the [registry](../app/auth/registry.go).
+2. Register in `init` with `RegisterIncoming` or `RegisterOutgoing`. Add a blank import in [plugins.go](../app/auth/plugins/plugins.go) and run `go test ./app/...`.
+3. Describe inputs and mutations with `FieldReader` or `FieldWriter` on parsed parameters for `-check`. Strip verified credentials with `AuthStripper`.
+4. Implement `CallerAuthenticator` to verify and return a required ID together, or `Identifier` for an optional ID after authentication. Use stable, non-secret IDs visible to logs and metrics. Empty values, `*`, surrounding whitespace and control characters are invalid. Call [`SetVerifiedToken`](../app/auth/bearer.go) only for a verified bearer credential bound to that caller.
 
-   ```go
-type IncomingAuthPlugin interface {
-    Name() string
-    ParseParams(map[string]interface{}) (interface{}, error)
-    Authenticate(ctx context.Context, r *http.Request, params interface{}) bool
-    RequiredParams() []string
-    OptionalParams() []string
-}
-
-// Plugins can optionally implement AuthStripper to remove credentials from the
-// request once verified.
-
-type AuthStripper interface {
-    StripAuth(r *http.Request, params interface{})
-}
-
-type OutgoingAuthPlugin interface {
-       Name() string
-       ParseParams(map[string]interface{}) (interface{}, error)
-       AddAuth(ctx context.Context, r *http.Request, params interface{}) error
-       RequiredParams() []string
-       OptionalParams() []string
-   }
-   ```
-
-   Incoming plugins may implement `Identifier` to expose a caller ID. Parsed outgoing parameters can implement `authplugins.FieldWriter` to declare output fields for configuration validation. List the actual header names after applying defaults. Set `ChangesBody` for a body rewrite or `SignsBody` for a signature over the body.
-
-   ```go
-   func (p *outParams) OutgoingFields() authplugins.OutgoingFields {
-       return authplugins.OutgoingFields{Headers: []string{p.Header}}
-   }
-   ```
-3. Register the plugin in `init()`:
-
-   ```go
-   authplugins.RegisterIncoming(&MyPlugin{}) // or RegisterOutgoing
-   ```
-4. Add a blank import in `app/auth/plugins/plugins.go` to link the plugin into the binary. Run `go test ./app/...`.
-
-A minimal example lives in [`app/auth/plugins/example`](../app/auth/plugins/example).
-
----
-
-### Caller identifiers
-
-Incoming plugins that can authenticate without a caller ID may implement `authplugins.Identifier`. The proxy calls `Identify` only after successful authentication.
-
-```go
-type Identifier interface {
-    Identify(r *http.Request, params interface{}) (string, bool)
-}
-```
-
-Plugins that require a verified caller can implement `authplugins.CallerAuthenticator` to authenticate and return the ID in one step.
-
-```go
-type CallerAuthenticator interface {
-    AuthenticateCaller(ctx context.Context, r *http.Request, params any) (string, bool)
-}
-```
-
-When this method exists it handles the entire check. It must verify the credential and return a stable, non-secret ID with `true` on success. A false result or invalid ID fails authentication. The proxy strips credentials after obtaining the ID. When several plugins identify the caller, the last verified ID determines policy and rate limiting.
-
-| Credential type | Suggested ID | Why                      |
-| --------------- | ------------ | ------------------------ |
-| OAuth 2.0 | `caller_claim`, default `sub` | Required active, verified identity |
-| JWT             | `sub` claim  | Unique per user/service  |
-| mTLS            | Common name or URI SAN | Verified client identity |
-| Basic           | username     | Simple & obvious         |
-
-The proxy uses caller IDs for policy lookups and rate limiting. Logs and custom metrics plugins can also see these values. Avoid using tokens, secrets or per-request delivery IDs. When no plugin supplies an ID, the proxy uses the wildcard for policy selection and the peer address for rate limiting.
-
-### Troubleshooting
-
-For a failed outgoing authentication check, look for the integration and plugin names in the log. The proxy omits provider errors because they may contain sensitive data. Check the named plugin's configuration and confirm that its required secret references are accessible to the service account.
+For errors, use [`-check`](runtime.md#check-configuration-before-starting) and the logged integration and plugin names. Provider errors are withheld because they can contain credentials.
