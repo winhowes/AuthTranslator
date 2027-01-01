@@ -166,6 +166,12 @@ func TestBodyLiteralsRoundTrip(t *testing.T) {
   stringHigh: "1e1024"
   stringLong: ["1e100000", "1e500", "1e-20"]
   stringDate: "2027-01-01"
+  direct: {x: 2, <<: {x: 1, y: 1}}
+  inline: {<<: {x: 1, y: 1}, x: 2}
+  primary: &primary {x: 1, y: 1}
+  secondary: &secondary {x: 2, z: 2}
+  multiple: {<<: [*primary, *secondary]}
+  override: {<<: [*primary, *secondary], x: 3}
   hex: 0xFF
   enabled: true
   anchor: &empty null
@@ -187,6 +193,17 @@ func TestBodyLiteralsRoundTrip(t *testing.T) {
 		r.Body["low"] != json.Number("-1e-1024") || r.Body["high"] != json.Number("1e1024") ||
 		r.Body["enabled"] != true || r.Body["hex"] != 255 {
 		t.Fatalf("wrong literal types %#v", r.Body)
+	}
+	for key, want := range map[string]string{
+		"inline":   `{"x":2,"y":1}`,
+		"direct":   `{"x":2,"y":1}`,
+		"multiple": `{"x":1,"y":1,"z":2}`,
+		"override": `{"x":3,"y":1,"z":2}`,
+	} {
+		got, err := json.Marshal(r.Body[key])
+		if err != nil || string(got) != want {
+			t.Fatalf("wrong merge precedence for %s: %s, %v", key, got, err)
+		}
 	}
 	data, err := json.Marshal(r.Body)
 	if err != nil || !strings.Contains(string(data), `"aliases":[null,{"item":null}]`) ||

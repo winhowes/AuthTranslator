@@ -65,21 +65,15 @@ func NumberInRange(s string) bool {
 // Use the decoder callback for all recursive loads. This retains the
 // document's duplicate-key, alias, merge and expansion checks.
 func (b *Body) UnmarshalYAML(load func(any) error) error {
-	// A plain null key otherwise disappears from a map[string]any. Use
-	// pointers to detect nulls and collisions after YAML decodes keys.
-	var entries map[*string]bodyValue
+	// YAML must compare field names by value to resolve overrides and
+	// merge sequences. Decode checks null and duplicate source keys first.
+	var entries map[string]bodyValue
 	if err := load(&entries); err != nil {
 		return err
 	}
 	result := make(Body, len(entries))
 	for name, item := range entries {
-		if name == nil {
-			return errors.New("null policy key, quote literal field names")
-		}
-		if _, exists := result[*name]; exists {
-			return errors.New("duplicate policy key")
-		}
-		result[*name] = item.value
+		result[name] = item.value
 	}
 	*b = result
 	return nil
