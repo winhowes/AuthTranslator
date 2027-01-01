@@ -355,13 +355,49 @@ func makeHS256ClaimsToken(key string, claims map[string]interface{}) string {
 }
 
 func signHS256Payload(key string, payloadBytes []byte) string {
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`))
+	return signHS256Parts(key, `{"alg":"HS256"}`, payloadBytes)
+}
+
+func signHS256Parts(key, rawHeader string, payloadBytes []byte) string {
+	header := base64.RawURLEncoding.EncodeToString([]byte(rawHeader))
 	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
 	signingInput := header + "." + payload
 	h := hmac.New(sha256.New, []byte(key))
 	h.Write([]byte(signingInput))
 	sig := base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 	return signingInput + "." + sig
+}
+
+func TestJWTProtectedHeader(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	t.Setenv("HEADER_KEY", signingSecret)
+	p := JWTAuth{}
+	cfg, err := p.ParseParams(map[string]any{"algorithm": "HS256", "secrets": []string{"env:HEADER_KEY"}, "require_exp": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &http.Request{Header: http.Header{}}
+	for _, tc := range []struct {
+		header string
+		valid  bool
+	}{
+		{`{"alg":"HS256","typ":"at+jwt","key":{"tag":"v1"}}`, true},
+		{`{"alg":"HS256","alg":"HS256"}`, false},
+		{`{"alg":"HS256","kid":"v1","k\u0069d":"v2"}`, false},
+		{`{"alg":"HS256","kid":"\ud800"}`, false},
+		{`{"alg":"HS256","b64":true,"crit":["b64"]}`, true},
+		{`{"alg":"HS256","b64":false}`, false},
+		{`{"alg":"HS256","b64":false,"crit":["b64"]}`, false},
+	} {
+		raw := signHS256Parts(signingSecret, tc.header, []byte(`{"sub":"caller"}`))
+		r.Header.Set("Authorization", "Bearer "+raw)
+		ok := p.Authenticate(t.Context(), r, cfg)
+		id, identified := p.Identify(r, cfg)
+		if ok != tc.valid || identified != tc.valid || (tc.valid && id != "caller") {
+			t.Errorf("unexpected result for %s", tc.header)
+		}
+	}
 }
 
 func TestJWTClaimIdentity(t *testing.T) {

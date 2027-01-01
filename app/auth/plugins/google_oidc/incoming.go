@@ -24,7 +24,7 @@ type inParams struct {
 	Audience string `json:"audience"`
 	Header   string `json:"header"`
 	Prefix   string `json:"prefix"`
-	parser   *jose.Parser
+	verifier *authplugins.JWTVerifier
 }
 
 // CertsURL is the endpoint returning Google public signing keys. It can be overridden in tests.
@@ -72,8 +72,7 @@ func (g *GoogleOIDCAuth) ParseParams(m map[string]interface{}) (interface{}, err
 	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
 		return nil, err
 	}
-	p.parser = jose.NewParser(jose.WithValidMethods([]string{"RS256"}), jose.WithStrictDecoding(),
-		jose.WithAudience(p.Audience), jose.WithExpirationRequired(), jose.WithIssuedAt())
+	p.verifier = authplugins.NewJWTVerifier("RS256", jose.WithAudience(p.Audience), jose.WithExpirationRequired())
 	return p, nil
 }
 
@@ -268,25 +267,21 @@ func (r *keyRefresh) lookup(kid string) (*rsa.PublicKey, error) {
 func (g *GoogleOIDCAuth) Authenticate(ctx context.Context, r *http.Request, params interface{}) bool {
 	authplugins.ClearVerifiedToken(r)
 	cfg, ok := params.(*inParams)
-	if !ok || cfg == nil || cfg.parser == nil {
+	if !ok || cfg == nil || cfg.verifier == nil {
 		return false
 	}
 	token, ok := authplugins.Credential(r, cfg.Header, cfg.Prefix)
 	if !ok {
 		return false
 	}
-	var claims authplugins.JWTClaims
-	parsed, err := cfg.parser.ParseWithClaims(token, &claims, func(t *jose.Token) (any, error) {
-		if !authplugins.ValidNumericDates(claims.MapClaims) {
-			return nil, fmt.Errorf("invalid Google ID token date")
-		}
+	claims, err := cfg.verifier.Verify(token, func(t *jose.Token) (any, error) {
 		kid, _ := t.Header["kid"].(string)
-		if _, critical := t.Header["crit"]; critical || kid == "" {
+		if kid == "" {
 			return nil, fmt.Errorf("invalid Google ID token header")
 		}
 		return getKey(ctx, kid)
 	})
-	if err != nil || !parsed.Valid {
+	if err != nil {
 		return false
 	}
 	issuer, err := claims.GetIssuer()

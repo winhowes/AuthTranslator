@@ -109,9 +109,11 @@ incoming_auth:
       leeway: 10s
 ```
 
-The proxy verifies the signature, configured issuer and audience, and any `exp`, `nbf` and `iat` times. Both JWT and Google ID tokens must contain a [claims object](https://www.rfc-editor.org/rfc/rfc7519.html#section-4) with well-formed Unicode and unique, case-sensitive names in each object. JWT, Google OIDC and OAuth introspection accept numeric Unix timestamps in years 0001 through 9999. Fractional seconds are allowed. Only a verified `sub` can become a caller ID. The incoming credential is removed before forwarding. Expiration is required by default. Set `require_exp: false` only for a trusted issuer that omits `exp`. An invalid or expired `exp` is always rejected. Clock leeway defaults to zero.
+Set `algorithm` and the matching [verification key](https://www.rfc-editor.org/rfc/rfc8725#section-3.1). Use the shared secret for HMAC or the PEM public key for asymmetric algorithms. Supply multiple keys during rotation. The proxy never fetches keys from a URL in a token.
 
-**Migration for inbound JWTs.** Set `algorithm` explicitly on every verifier. For HMAC, use the same secret and minimum size as the signer. For asymmetric signatures, use the matching PEM public key. RSA keys must be at least 2048 bits. See [JWT algorithm verification](https://www.rfc-editor.org/rfc/rfc8725#section-3.1) and [JWA key requirements](https://www.rfc-editor.org/rfc/rfc7518#section-3). You can configure multiple verification keys during rotation. No key is fetched from a URL in a token.
+The verifier checks the signature, configured issuer and audience, `exp`, `nbf` and `iat`. Expiration is required by default. `require_exp: false` allows a missing expiry. An invalid or expired value still fails. Clock leeway defaults to zero. A verified `sub` supplies the caller ID.
+
+JWT and Google ID tokens require unique, case-sensitive names and valid Unicode in both the [protected header](https://www.rfc-editor.org/rfc/rfc7515#section-4) and [claims](https://www.rfc-editor.org/rfc/rfc7519#section-4). Ordinary extensions are accepted. [Unencoded payloads](https://www.rfc-editor.org/rfc/rfc7797#section-7) and unknown critical extensions are rejected. JWT, Google OIDC and OAuth introspection accept fractional Unix seconds in years 0001 through 9999.
 
 ### Outbound `jwt`
 

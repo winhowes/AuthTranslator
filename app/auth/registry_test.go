@@ -3,11 +3,16 @@ package authplugins
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"math"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
+
+	jose "github.com/golang-jwt/jwt/v5"
 )
 
 // minimal incoming plugin
@@ -254,6 +259,42 @@ func TestValidIdentityURI(t *testing.T) {
 	}
 }
 
+func TestProtectedJWTHeader(t *testing.T) {
+	if validJWTHeader("!", map[string]any{}) {
+		t.Fatal("accepted malformed header")
+	}
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+	}{
+		{`{"alg":"RS256","kid":"🔐","KID":"vendor"}`, true},
+		{`{"alg":"RS256","b64":true,"crit":["b64"]}`, true},
+		{`{"alg":"RS256","b64":true}`, true},
+		{`{"alg":"RS256","ext":"` + strings.Repeat("x", 2048) + `"}`, true},
+		{`{"alg":"RS256","b64":false}`, false},
+		{`{"alg":"RS256","b64":null}`, false},
+		{`{"alg":"RS256","b64":"true"}`, false},
+		{`{"alg":"RS256","b64":{}}`, false},
+		{`{"alg":"RS256","crit":null}`, false},
+		{`{"alg":"RS256","crit":[]}`, false},
+		{`{"alg":"RS256","crit":["b64"]}`, false},
+		{`{"alg":"RS256","b64":true,"crit":["b64","other"]}`, false},
+		{`{"alg":"RS256","b64":true,"crit":[{}]}`, false},
+		{`{"alg":"RS256","kid":"one","k\u0069d":"two"}`, false},
+		{`{"alg":"RS256","ext":{"name":1,"name":1}}`, false},
+		{`{"alg":"RS256","kid":"\ud800"}`, false},
+	} {
+		var header map[string]any
+		if err := json.Unmarshal([]byte(tc.raw), &header); err != nil {
+			t.Fatal(err)
+		}
+		input := base64.RawURLEncoding.EncodeToString([]byte(tc.raw))
+		if validJWTHeader(input, header) != tc.valid {
+			t.Errorf("unexpected header result: %s", tc.raw)
+		}
+	}
+}
+
 func TestJWTClaimsJSON(t *testing.T) {
 	var claims JWTClaims
 	if err := json.Unmarshal([]byte(`{"sub":"\ud83d\ude80","SUB":"other","iat":12.5}`), &claims); err != nil {
@@ -325,4 +366,101 @@ func TestFixedCallerAfterVerification(t *testing.T) {
 	if id, ok := AuthenticateRequest(p, r, fixedCaller("configured")); ok || id != "" {
 		t.Fatal("assigned a caller to a failed authentication")
 	}
+}
+
+func TestJWTVerifierReusesOnlyHeaderChecks(t *testing.T) {
+	key := []byte(strings.Repeat("k", 32))
+	signed := func(sub, ext string, secret []byte) string {
+		t.Helper()
+		token := jose.NewWithClaims(jose.SigningMethodHS256, jose.MapClaims{"sub": sub})
+		token.Header["trace"] = ext
+		raw, err := token.SignedString(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	v := NewJWTVerifier("HS256")
+	lookups := 0
+	selectKey := func(*jose.Token) (any, error) { lookups++; return key, nil }
+	for _, sub := range []string{"first", "second"} {
+		raw := signed(sub, "public", key)
+		claims, err := v.Verify(raw, selectKey)
+		if err != nil || claims.MapClaims["sub"] != sub {
+			t.Fatal("lost caller identity", err)
+		}
+	}
+	known := v.lastHeader.Load()
+	if known == nil || strings.Contains(*known, ".") || lookups != 2 {
+		t.Fatal("expected a header only and two key lookups")
+	}
+	for _, ext := range []string{"public", "unverified"} {
+		raw := signed("third", ext, []byte(strings.Repeat("x", 32)))
+		if _, err := v.Verify(raw, selectKey); err == nil || v.lastHeader.Load() != known {
+			t.Fatal("invalid signature changed verification state")
+		}
+	}
+	large := signed("fourth", strings.Repeat("y", 2048), key)
+	if _, err := v.Verify(large, selectKey); err != nil || v.lastHeader.Load() != known || lookups != 5 {
+		t.Fatal("oversized extension should verify without retention")
+	}
+	if _, err := v.Verify(signed("next", "next", key), selectKey); err != nil || v.lastHeader.Load() == known {
+		t.Fatal("could not change header", err)
+	}
+}
+
+func TestJWTVerifierPreflight(t *testing.T) {
+	key := []byte(strings.Repeat("k", 32))
+	v := NewJWTVerifier("HS256")
+	if _, err := v.Verify("unused", nil); err == nil {
+		t.Fatal("accepted a missing key source")
+	}
+	for _, test := range []string{"invalid date", "unsupported encoding"} {
+		claims := jose.MapClaims{"sub": "service"}
+		token := jose.NewWithClaims(jose.SigningMethodHS256, claims)
+		if test == "invalid date" {
+			claims["iat"] = "now"
+		} else {
+			token.Header["b64"] = false
+		}
+		raw, err := token.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := v.Verify(raw, func(*jose.Token) (any, error) {
+			t.Errorf("reached key lookup with %s", test)
+			return key, nil
+		}); err == nil || v.lastHeader.Load() != nil {
+			t.Errorf("accepted %s", test)
+		}
+	}
+}
+
+func TestConcurrentJWTVerifier(t *testing.T) {
+	key := []byte(strings.Repeat("k", 32))
+	verifier := NewJWTVerifier("HS256")
+	var workers sync.WaitGroup
+	for _, id := range []string{"first", "second", "next", "last"} {
+		token := jose.NewWithClaims(jose.SigningMethodHS256, jose.MapClaims{"sub": id})
+		token.Header["kid"] = id
+		raw, err := token.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		workers.Go(func() {
+			for range 40 {
+				c, err := verifier.Verify(raw, func(token *jose.Token) (any, error) {
+					if token.Header["kid"] != id {
+						t.Error("changed key ID")
+					}
+					return key, nil
+				})
+				if err != nil || c.MapClaims["sub"] != id {
+					t.Errorf("wrong subject for %s", id)
+					return
+				}
+			}
+		})
+	}
+	workers.Wait()
 }
