@@ -57,7 +57,7 @@ func (j *JWTAuthOut) AddAuth(ctx context.Context, r *http.Request, p any) error 
 	if cfg.SubjectFromCaller {
 		subject = metrics.Caller(ctx)
 		if subject == "" || subject == "*" {
-			return errors.New("JWT subject requires an identified caller")
+			return authplugins.ErrCallerRequired
 		}
 	}
 	tok, err := cfg.signer.Sign(ctx, subject)

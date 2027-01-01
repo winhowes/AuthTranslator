@@ -2,6 +2,7 @@ package authplugins
 
 import (
 	"context"
+	"errors"
 	"net/http"
 )
 
@@ -108,6 +109,14 @@ type FieldReader interface {
 type AuthStripper interface {
 	StripAuth(r *http.Request, params interface{})
 }
+
+// Outgoing plugins may wrap these errors to distinguish an unsatisfied
+// caller requirement or invalid request from an upstream credential failure.
+var (
+	ErrCallerRequired      = errors.New("missing or mismatched caller identity or credential")
+	ErrInvalidRequest      = errors.New("invalid request for outgoing authentication")
+	ErrUnsupportedEncoding = errors.New("unsupported request encoding")
+)
 
 // OutgoingAuthPlugin applies authentication to outbound requests.
 type OutgoingAuthPlugin interface {

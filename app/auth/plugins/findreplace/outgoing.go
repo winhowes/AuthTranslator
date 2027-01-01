@@ -3,6 +3,7 @@ package findreplace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -166,7 +167,7 @@ func (f *FindReplace) AddAuth(ctx context.Context, r *http.Request, params inter
 	updates := make(http.Header)
 	for _, key := range cfg.Headers {
 		if len(r.Header.Values(key)) > 1 {
-			return errors.New("ambiguous replacement header")
+			return fmt.Errorf("%w: ambiguous replacement header", authplugins.ErrInvalidRequest)
 		}
 		for _, v := range r.Header.Values(key) {
 			value, err := s.replace(v)
@@ -178,10 +179,10 @@ func (f *FindReplace) AddAuth(ctx context.Context, r *http.Request, params inter
 	}
 	if cfg.Body && r.Body != nil && r.Body != http.NoBody {
 		if authplugins.BodyEncoding(r.Header) != "identity" {
-			return errors.New("cannot replace an encoded body")
+			return authplugins.ErrUnsupportedEncoding
 		}
 		if err := authplugins.ReplaceBody(r, []byte(find), []byte(repl)); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", authplugins.ErrInvalidRequest, err)
 		}
 	}
 	if cfg.Path || len(cfg.keys) > 0 {

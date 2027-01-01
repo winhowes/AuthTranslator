@@ -315,7 +315,7 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 			var ok bool
 			token, ok = authplugins.VerifiedToken(ctx, metrics.Caller(ctx))
 			if !ok {
-				return issuedToken{}, errors.New("token exchange requires a verified token for the authorized caller")
+				return issuedToken{}, authplugins.ErrCallerRequired
 			}
 		} else {
 			var err error

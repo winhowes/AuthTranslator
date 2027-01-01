@@ -1286,7 +1286,7 @@ func TestProxyHandlerOutgoingAuthError(t *testing.T) {
 	req.Host = "fail-auth"
 	rr := httptest.NewRecorder()
 	beforeAuthFailures := promCounterValue(t, `authtranslator_auth_failures_total{integration="fail-auth"}`)
-	beforeInternal := promCounterValue(t, `authtranslator_internal_responses_total{integration="fail-auth",code="401",reason="outgoing_auth_failure"}`)
+	beforeInternal := promCounterValue(t, `authtranslator_internal_responses_total{integration="fail-auth",code="502",reason="outgoing_auth_failure"}`)
 
 	proxyHandler(rr, req)
 
@@ -1294,16 +1294,16 @@ func TestProxyHandlerOutgoingAuthError(t *testing.T) {
 		t.Fatal("missing plugin context or exposed private error detail")
 	}
 
-	if rr.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", rr.Code)
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d", rr.Code)
 	}
-	if rr.Header().Get("X-AT-Error-Reason") != "authentication failed" {
+	if rr.Header().Get("X-AT-Error-Reason") != "outgoing authentication failed" {
 		t.Fatalf("unexpected error reason %q", rr.Header().Get("X-AT-Error-Reason"))
 	}
 	if afterAuthFailures := promCounterValue(t, `authtranslator_auth_failures_total{integration="fail-auth"}`); afterAuthFailures != beforeAuthFailures+1 {
 		t.Fatalf("expected auth failure metric to increment by 1, got before=%v after=%v", beforeAuthFailures, afterAuthFailures)
 	}
-	if afterInternal := promCounterValue(t, `authtranslator_internal_responses_total{integration="fail-auth",code="401",reason="outgoing_auth_failure"}`); afterInternal != beforeInternal+1 {
+	if afterInternal := promCounterValue(t, `authtranslator_internal_responses_total{integration="fail-auth",code="502",reason="outgoing_auth_failure"}`); afterInternal != beforeInternal+1 {
 		t.Fatalf("expected outgoing auth failure metric to increment by 1, got before=%v after=%v", beforeInternal, afterInternal)
 	}
 }
@@ -1521,6 +1521,9 @@ func TestDelegatedOAuthExample(t *testing.T) {
 		r.Header.Set("X-Caller-Assertion", "untrusted")
 		rr := httptest.NewRecorder()
 		proxyHandler(rr, r)
+		if _, ok := authplugins.VerifiedToken(r.Context(), tc.who); ok {
+			t.Fatal("retained caller token after response")
+		}
 		if rr.Code != tc.code || (tc.code == 200 && rr.Body.String() != tc.who) {
 			t.Fatalf("caller %s: code %d, body %s", tc.who, rr.Code, rr.Body.String())
 		}
@@ -1803,7 +1806,11 @@ func TestProxyRejectsMissingAuthPlugins(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "http://"+integ.Name+"/", nil)
 			rr := httptest.NewRecorder()
 			proxyHandler(rr, req)
-			if rr.Code != http.StatusUnauthorized || hits.Load() != 0 {
+			want := http.StatusUnauthorized
+			if side == "outgoing" {
+				want = http.StatusBadGateway
+			}
+			if rr.Code != want || hits.Load() != 0 {
 				t.Errorf("status=%d upstream calls=%d", rr.Code, hits.Load())
 			}
 		})
@@ -2012,7 +2019,7 @@ func TestTokenExchangeMatchesPolicyCaller(t *testing.T) {
 	for _, tc := range []struct {
 		sub    string
 		status int
-	}{{"bob", 401}, {"", 401}, {"Alice", 401}, {"alice", 204}} {
+	}{{"bob", 403}, {"", 403}, {"Alice", 403}, {"alice", 204}} {
 		claims := jose.MapClaims{"exp": time.Now().Add(time.Minute).Unix()}
 		if tc.sub != "" {
 			claims["sub"] = tc.sub
@@ -2026,6 +2033,9 @@ func TestTokenExchangeMatchesPolicyCaller(t *testing.T) {
 		r.SetBasicAuth("alice", "credential")
 		rec := httptest.NewRecorder()
 		proxyHandler(rec, r)
+		if _, ok := authplugins.VerifiedToken(r.Context(), tc.sub); ok {
+			t.Fatal("retained credential after exchange")
+		}
 		if rec.Code != tc.status {
 			t.Errorf("token subject %q, policy caller alice: got %d, want %d", tc.sub, rec.Code, tc.status)
 		}
@@ -2519,5 +2529,68 @@ func TestOutboundSecretRotationBeforeSending(t *testing.T) {
 	secrets.ClearCache()
 	if w := post(); w.Code < 400 || w.Header().Get(upstreamErrorHeader) != "false" || hits != 32 {
 		t.Fatal("forwarded with no available credential")
+	}
+}
+
+func TestOutgoingFailureResponses(t *testing.T) {
+	t.Setenv("STATUS_KEY", "")
+	t.Setenv("STATUS_CALLER", "valid")
+	t.Setenv("STATUS_CLIENT", "private-client")
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	var grants atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		grants.Add(1)
+		http.Error(w, "private-provider-message", http.StatusUnauthorized)
+	}))
+	defer issuer.Close()
+	old := authplugins.MaxBodySize
+	authplugins.MaxBodySize = 16
+	t.Cleanup(func() { authplugins.MaxBodySize = old })
+	hmacStep := AuthPluginConfig{Type: "hmac_signature", Params: map[string]any{"secrets": []string{"env:STATUS_KEY"}}}
+	for _, tc := range []struct {
+		desc           string
+		step           AuthPluginConfig
+		body, encoding string
+		status         int
+		reason         string
+	}{
+		{"missing key", AuthPluginConfig{Type: "jwt", Params: map[string]any{"secrets": []string{"env:STATUS_KEY"}}}, "", "", 502, "outgoing authentication failed"},
+		{"missing subject", AuthPluginConfig{Type: "jwt", Params: map[string]any{"secrets": []string{"env:STATUS_KEY"}, "subject_from_caller": true}}, "", "", 403, "caller cannot be delegated"},
+		{"provider refused service client", AuthPluginConfig{Type: "oauth2", Params: map[string]any{"token_url": issuer.URL, "client_id": "test", "client_secret": "env:STATUS_CLIENT"}}, "", "", 502, "outgoing authentication failed"},
+		{"oversized body", hmacStep, strings.Repeat("x", 17), "", 413, "request body too large"},
+		{"short body", hmacStep, "short", "", 400, "invalid request for outgoing authentication"},
+		{"unsupported replacement", AuthPluginConfig{Type: "find_replace", Params: map[string]any{"find_secret": "env:STATUS_CLIENT", "replace_secret": "env:STATUS_CALLER", "body": true}}, "encoded", "br", 415, "unsupported request encoding"},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			i := &Integration{Name: "status", Destination: "https://api.example",
+				IncomingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{"secrets": []string{"env:STATUS_CALLER"}}}},
+				OutgoingAuth: []AuthPluginConfig{tc.step},
+			}
+			if err := AddIntegration(i); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { DeleteIntegration(i.Name) })
+			i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) { t.Fatal("sent request to destination"); return nil, nil })
+			req := httptest.NewRequest(http.MethodPost, "http://status/", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer valid")
+			if tc.body == "short" {
+				req.ContentLength++
+			}
+			if tc.encoding != "" {
+				req.Header.Set("Content-Encoding", tc.encoding)
+			}
+			rec := httptest.NewRecorder()
+			proxyHandler(rec, req)
+			if rec.Code != tc.status || rec.Header().Get(errorReasonHeader) != tc.reason || rec.Header().Get(upstreamErrorHeader) != "false" {
+				t.Fatalf("status %d reason %q", rec.Code, rec.Header().Get(errorReasonHeader))
+			}
+			if strings.Contains(rec.Body.String(), "private") || strings.Contains(rec.Body.String(), "env:") || rec.Header().Get("WWW-Authenticate") != "" {
+				t.Fatal("exposed credentials or challenged the caller")
+			}
+		})
+	}
+	if grants.Load() != 1 {
+		t.Fatalf("got %d token requests", grants.Load())
 	}
 }
