@@ -2477,12 +2477,13 @@ func TestNamedServiceTokenToSignedJWT(t *testing.T) {
 func TestOutboundSecretRotationBeforeSending(t *testing.T) {
 	t.Setenv("OUTBOUND_PRIMARY", "")
 	t.Setenv("OUTBOUND_REPLACEMENT", "replacement")
+	t.Setenv("OUTBOUND_INVALID", "private\ninvalid")
 	secrets.ClearCache()
 	t.Cleanup(secrets.ClearCache)
 	i := &Integration{
 		Name: "rotating-service", Destination: "https://example.test",
 		OutgoingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{
-			"secrets": []string{"env:OUTBOUND_PRIMARY", "env:OUTBOUND_REPLACEMENT"},
+			"secrets": []string{"env:OUTBOUND_PRIMARY", "env:OUTBOUND_INVALID", "env:OUTBOUND_REPLACEMENT"},
 		}}},
 	}
 	if err := AddIntegration(i); err != nil {
@@ -2520,7 +2521,7 @@ func TestOutboundSecretRotationBeforeSending(t *testing.T) {
 	}
 	t.Setenv("OUTBOUND_PRIMARY", "")
 	secrets.ClearCache()
-	if w := post(); w.Code < 400 || w.Header().Get(upstreamErrorHeader) != "false" || hits != 32 {
+	if w := post(); w.Code != 502 || w.Header().Get(upstreamErrorHeader) != "false" || hits != 32 || strings.Contains(w.Body.String(), "private") {
 		t.Fatal("forwarded with no available credential")
 	}
 }

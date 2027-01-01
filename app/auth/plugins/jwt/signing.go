@@ -113,11 +113,9 @@ func (s *Signer) Sign(ctx context.Context, subject string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	secret, err := secrets.LoadRandomSecret(ctx, s.refs)
-	if err != nil {
-		return "", errors.New("cannot load JWT signing key")
-	}
-	key, err := s.keys.get(s.method.Alg(), secret, true, len(s.refs))
+	key, err := secrets.PrepareSecret(ctx, s.refs, func(material string) (any, error) {
+		return s.keys.get(s.method.Alg(), material, true, len(s.refs))
+	})
 	if err != nil {
 		return "", err
 	}

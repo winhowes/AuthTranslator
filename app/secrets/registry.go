@@ -188,34 +188,49 @@ func (call *secretLoad) finish(ref string) {
 	close(call.done)
 }
 
-// LoadRandomSecret starts at a random reference. During rotation one
-// backend may not yet have a value. Try the remaining alternatives once,
-// before signing or sending anything. Never retry an upstream request.
+// LoadRandomSecret chooses a nonempty value from interchangeable sources.
 func LoadRandomSecret(ctx context.Context, refs []string) (string, error) {
-	switch len(refs) {
-	case 0:
-		return "", errors.New("no secrets provided")
-	case 1:
-		return LoadSecret(ctx, refs[0])
+	return PrepareSecret(ctx, refs, func(value string) (string, error) { return value, nil })
+}
+
+// PrepareSecret starts at a random reference and tries each source once
+// until a value loads and passes local validation. The prepare function
+// may parse keys and return a redacted error. Sign data, modify requests
+// or contact upstream services only after selection.
+func PrepareSecret[T any](ctx context.Context, refs []string, prepare func(string) (T, error)) (T, error) {
+	var zero T
+	if len(refs) == 0 {
+		return zero, errors.New("no secrets provided")
 	}
-	if err := ctx.Err(); err != nil {
-		return "", err
+	index := 0
+	if len(refs) > 1 {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		start, err := rand.Int(rand.Reader, big.NewInt(int64(len(refs))))
+		if err != nil {
+			return zero, fmt.Errorf("rand: %w", err)
+		}
+		index = int(start.Int64())
 	}
-	start, err := rand.Int(rand.Reader, big.NewInt(int64(len(refs))))
-	if err != nil {
-		return "", fmt.Errorf("rand: %w", err)
-	}
-	index := int(start.Int64())
+	var invalid error
 	for range refs {
-		var value string
-		value, err = LoadSecret(ctx, refs[index])
+		value, err := LoadSecret(ctx, refs[index])
 		if err == nil {
-			return value, nil
+			ready, err := prepare(value)
+			if err == nil && ctx.Err() == nil {
+				return ready, nil
+			}
+			invalid = err
 		}
 		if canceled := ctx.Err(); canceled != nil {
-			return "", canceled
+			return zero, canceled
 		}
 		index = (index + 1) % len(refs)
 	}
-	return "", err
+	// A parse error is actionable. Provider errors can contain secrets.
+	if invalid != nil {
+		return zero, invalid
+	}
+	return zero, errors.New("could not load a usable credential")
 }

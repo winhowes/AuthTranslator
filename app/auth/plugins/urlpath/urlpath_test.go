@@ -241,4 +241,15 @@ func TestURLPathRejectsAmbiguousCredential(t *testing.T) {
 			t.Error("changed path for invalid secret")
 		}
 	}
+	cfg, err := out.ParseParams(map[string]any{"secrets": []string{"dangerousLiteral:a/b", "dangerousLiteral:valid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 16 {
+		u, _ := url.Parse("/start?x=1")
+		r := &http.Request{URL: u}
+		if err := out.AddAuth(t.Context(), r, cfg); err != nil || r.RequestURI != "/start/valid?x=1" {
+			t.Fatal("wrong URL after selection", err)
+		}
+	}
 }

@@ -43,11 +43,9 @@ func (v BodyHMAC) Verify(ctx context.Context, r *http.Request, preamble string) 
 
 // SignHMAC signs a webhook body using one available secret.
 func SignHMAC(ctx context.Context, refs []string, newHash func() hash.Hash, body []byte) ([]byte, error) {
-	key, err := secrets.LoadRandomSecret(ctx, refs)
-	if err != nil {
-		return nil, err
-	}
-	mac, err := cryptopolicy.NewHMAC(newHash, key)
+	mac, err := secrets.PrepareSecret(ctx, refs, func(key string) (hash.Hash, error) {
+		return cryptopolicy.NewHMAC(newHash, key)
+	})
 	if err != nil {
 		return nil, err
 	}
