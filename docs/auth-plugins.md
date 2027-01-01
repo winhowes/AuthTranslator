@@ -105,7 +105,7 @@ incoming_auth:
 
 The proxy verifies the signature, configured issuer and audience, and any `exp`, `nbf` and `iat` times. JWT, Google OIDC and OAuth introspection accept numeric Unix timestamps in years 0001 through 9999. Fractional seconds are allowed. Only a verified `sub` can become a caller ID. The incoming credential is removed before forwarding. Expiration is required by default. Set `require_exp: false` only for a trusted issuer that omits `exp`. An invalid or expired `exp` is always rejected. Clock leeway defaults to zero.
 
-**Migration for inbound JWTs.** Set `algorithm` explicitly on every verifier. Use a shared secret of at least 32 random bytes for HS256 and the matching PEM public key for every asymmetric algorithm. RSA keys must be at least 2048 bits. See [JWT algorithm verification](https://www.rfc-editor.org/rfc/rfc8725#section-3.1) and [JWA key requirements](https://www.rfc-editor.org/rfc/rfc7518#section-3). You can configure multiple verification keys during rotation. No key is fetched from a URL in a token.
+**Migration for inbound JWTs.** Set `algorithm` explicitly on every verifier. For HMAC, use the same secret and minimum size as the signer. For asymmetric signatures, use the matching PEM public key. RSA keys must be at least 2048 bits. See [JWT algorithm verification](https://www.rfc-editor.org/rfc/rfc8725#section-3.1) and [JWA key requirements](https://www.rfc-editor.org/rfc/rfc7518#section-3). You can configure multiple verification keys during rotation. No key is fetched from a URL in a token.
 
 ### Outbound `jwt`
 
@@ -144,9 +144,10 @@ Both JWT directions default to `header: Authorization` and `prefix: "Bearer "`. 
 
 | Algorithm | Signing key |
 | --- | --- |
-| HS256 | At least 32 random bytes of shared key material, supplied as the exact string to use. |
-| RS256, PS256 | PEM RSA private key of at least 2048 bits. |
-| ES256 | PEM P-256 private key. |
+| HS256, HS384, HS512 | At least 32, 48 or 64 random bytes respectively. The exact secret value is used as the shared key. |
+| RS256, RS384, RS512 | PEM RSA private key of at least 2048 bits for PKCS#1 v1.5. |
+| PS256, PS384, PS512 | PEM RSA private key of at least 2048 bits for PSS. |
+| ES256, ES384, ES512 | PEM EC private key on P-256, P-384 or P-521 respectively. |
 | EdDSA | PEM Ed25519 private key in PKCS#8 format. |
 
 The signer reuses parsed keys and checks the secret cache on each request. Set `-secret-refresh` or reload the configuration to pick up new key material. Keep old verification keys until previously issued tokens expire.

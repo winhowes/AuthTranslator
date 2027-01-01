@@ -2,7 +2,6 @@ package jwt
 
 import (
 	"context"
-	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -29,12 +28,20 @@ type SigningOptions struct {
 	Claims    map[string]any    `json:"claims"`
 }
 
-func supported(alg string) bool {
-	switch alg {
-	case "HS256", "RS256", "PS256", "ES256", "EdDSA":
-		return true
-	}
-	return false
+// Explicitly pin the methods available to both JWT directions and OAuth.
+// The token header never selects a different family or key size.
+var methods = map[string]jose.SigningMethod{
+	"HS256": jose.SigningMethodHS256, "HS384": jose.SigningMethodHS384, "HS512": jose.SigningMethodHS512,
+	"RS256": jose.SigningMethodRS256, "RS384": jose.SigningMethodRS384, "RS512": jose.SigningMethodRS512,
+	"PS256": jose.SigningMethodPS256, "PS384": jose.SigningMethodPS384, "PS512": jose.SigningMethodPS512,
+	"ES256": jose.SigningMethodES256, "ES384": jose.SigningMethodES384, "ES512": jose.SigningMethodES512,
+	"EdDSA": jose.SigningMethodEdDSA,
+}
+
+// IsHMAC reports whether a supported method uses a shared secret.
+func IsHMAC(alg string) bool {
+	_, ok := methods[alg].(*jose.SigningMethodHMAC)
+	return ok
 }
 
 // Signer caches parsed keys, never encoded tokens. It is safe for concurrent use.
@@ -55,7 +62,8 @@ func NewSigner(refs []string, opts SigningOptions) (*Signer, error) {
 	if opts.Algorithm == "" {
 		opts.Algorithm = "HS256"
 	}
-	if !supported(opts.Algorithm) {
+	method := methods[opts.Algorithm]
+	if method == nil {
 		return nil, errors.New("unsupported JWT algorithm")
 	}
 	if opts.TTL == "" {
@@ -104,7 +112,7 @@ func NewSigner(refs []string, opts SigningOptions) (*Signer, error) {
 	} else if len(opts.Audience) > 1 {
 		claims["aud"] = slices.Clone(opts.Audience)
 	}
-	return &Signer{method: jose.GetSigningMethod(opts.Algorithm), refs: slices.Clone(refs), keyID: opts.KeyID, ttl: ttl, claims: claims}, nil
+	return &Signer{method: method, refs: slices.Clone(refs), keyID: opts.KeyID, ttl: ttl, claims: claims}, nil
 }
 
 // Sign creates a unique compact JWS. subject, when nonempty, is supplied by
@@ -147,14 +155,15 @@ type keyCache struct {
 }
 
 func (c *keyCache) get(alg, material string, private bool, limit int) (any, error) {
-	if alg == "HS256" {
+	if method, ok := methods[alg].(*jose.SigningMethodHMAC); ok {
 		// An older outgoing jwt config may still point at a bearer token.
 		// A credential already sent over the wire must not become a MAC key.
 		if private && isCompactJWT(material) {
 			return nil, errors.New("expected a JWT signing key, got a token: use the token plugin for static JWTs")
 		}
-		if strings.TrimSpace(material) == "" || strings.Contains(material, "-----BEGIN ") || len(material) < 32 {
-			return nil, errors.New("HS256 requires a non-PEM secret of at least 32 bytes")
+		size := method.Hash.Size()
+		if len(material) < size || strings.TrimSpace(material) == "" || strings.Contains(material, "-----BEGIN ") {
+			return nil, fmt.Errorf("%s requires a non-PEM secret of at least %d bytes", alg, size)
 		}
 		return []byte(material), nil
 	}
@@ -192,8 +201,8 @@ func isCompactJWT(value string) bool {
 
 func parsePEMKey(alg, material string, private bool) (any, error) {
 	data := []byte(material)
-	switch alg {
-	case "RS256", "PS256":
+	switch method := methods[alg].(type) {
+	case *jose.SigningMethodRSA, *jose.SigningMethodRSAPSS:
 		if !private {
 			key, err := jose.ParseRSAPublicKeyFromPEM(data)
 			if err != nil || key.N.BitLen() < 2048 {
@@ -206,20 +215,20 @@ func parsePEMKey(alg, material string, private bool) (any, error) {
 			return nil, errors.New("RSA signing requires a PEM private key of at least 2048 bits")
 		}
 		return key, nil
-	case "ES256":
+	case *jose.SigningMethodECDSA:
 		if private {
 			key, err := jose.ParseECPrivateKeyFromPEM(data)
-			if err == nil && key.Curve == elliptic.P256() {
+			if err == nil && key.Curve.Params().BitSize == method.CurveBits {
 				return key, nil
 			}
 		} else {
 			key, err := jose.ParseECPublicKeyFromPEM(data)
-			if err == nil && key.Curve == elliptic.P256() {
+			if err == nil && key.Curve.Params().BitSize == method.CurveBits {
 				return key, nil
 			}
 		}
-		return nil, errors.New("ES256 requires a P-256 key")
-	case "EdDSA":
+		return nil, fmt.Errorf("%s requires a P-%d key", alg, method.CurveBits)
+	case *jose.SigningMethodEd25519:
 		if private {
 			return jose.ParseEdPrivateKeyFromPEM(data)
 		}

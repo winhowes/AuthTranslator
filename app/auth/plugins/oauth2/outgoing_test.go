@@ -843,7 +843,11 @@ func TestOAuth2GrantValidation(t *testing.T) {
 		{"grant_type": "refresh_token", "refresh_token": "env:R", "client_auth": "private_key_jwt", "client_id": ""},
 		{"client_auth": "private_key_jwt", "client_secret": ""},
 		{"client_auth": "private_key_jwt", "client_secret": "", "client_assertion": map[string]any{"algorithm": "HS256", "secrets": []string{"env:S"}}},
+		{"client_auth": "private_key_jwt", "client_secret": "", "client_assertion": map[string]any{"algorithm": "HS384", "secrets": []string{"env:K"}}},
+		{"client_auth": "private_key_jwt", "client_secret": "", "client_assertion": map[string]any{"algorithm": "HS512", "secrets": []string{"env:K"}}},
 		{"client_auth": "client_secret_jwt", "client_assertion": map[string]any{"algorithm": "RS256"}},
+		{"client_auth": "client_secret_jwt", "client_assertion": map[string]any{"algorithm": "ES512"}},
+		{"client_auth": "client_secret_jwt", "client_assertion": map[string]any{"algorithm": "PS384"}},
 		{"client_auth": "client_secret_jwt", "client_assertion": map[string]any{"subject": "not-the-client"}},
 		{"client_auth": "client_secret_jwt", "client_assertion": map[string]any{"ttl": "bad"}},
 		{"extra_params": map[string]string{" CLIENT_ASSERTION ": "foo"}},
@@ -863,7 +867,8 @@ func oauthResponse(body string) *http.Response {
 func TestOAuth2SignedAssertions(t *testing.T) {
 	resetCache()
 	const endpoint = "https://issuer.example/token"
-	const secret = "0123456789abcdef0123456789abcdef"
+	secret := strings.Repeat("0123456789abcdef", 4)
+	clientAlg := "HS256"
 	t.Setenv("GRANT_KEY", secret)
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -902,7 +907,7 @@ func TestOAuth2SignedAssertions(t *testing.T) {
 			check(r.Form.Get("client_assertion"), "EdDSA", "client", "client", endpoint, pub)
 		} else {
 			assertForm(t, r, "grant_type", "client_credentials")
-			check(r.Form.Get("client_assertion"), "HS256", "client", "client", "issuer", []byte(secret))
+			check(r.Form.Get("client_assertion"), clientAlg, "client", "client", "issuer", []byte(secret))
 		}
 		return oauthResponse(`{"token_type":"Bearer","access_token":"signed-flow","expires_in":300}`), nil
 	})})
@@ -928,12 +933,19 @@ func TestOAuth2SignedAssertions(t *testing.T) {
 		"token_url": endpoint, "client_id": "client", "client_auth": "client_secret_jwt", "client_secret": "env:GRANT_KEY",
 		"client_assertion": map[string]any{"audience": "issuer"}, "header": "X-Access", "prefix": "",
 	}
-	cfg, err = plugin.ParseParams(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := plugin.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("X-Access") != "signed-flow" || calls != 2 {
-		t.Fatal("signed client auth failed", err)
+	for i, alg := range []string{"HS256", "HS384", "HS512"} {
+		clientAlg = alg
+		if i > 0 { // The first request also checks the HS256 default.
+			m["client_assertion"] = map[string]any{"audience": "issuer", "algorithm": alg}
+		}
+		cfg, err = plugin.ParseParams(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Del("X-Access")
+		if err := plugin.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("X-Access") != "signed-flow" || calls != i+2 {
+			t.Fatalf("%s signed client auth failed: %v", alg, err)
+		}
 	}
 }
 

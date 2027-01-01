@@ -69,12 +69,12 @@ func (c *clientParams) prepare(endpoint string) error {
 			a = *c.ClientAssertion
 		}
 		if c.ClientAuth == "private_key_jwt" {
-			if c.ClientSecret != "" || len(a.Secrets) == 0 || a.Algorithm == "" || a.Algorithm == "HS256" {
+			if c.ClientSecret != "" || len(a.Secrets) == 0 || a.Algorithm == "" || jwt.IsHMAC(a.Algorithm) {
 				return errors.New("private_key_jwt requires asymmetric client_assertion secrets and algorithm, without client_secret")
 			}
 		} else {
-			if c.ClientSecret == "" || len(a.Secrets) != 0 || (a.Algorithm != "" && a.Algorithm != "HS256") {
-				return errors.New("client_secret_jwt requires client_secret with HS256")
+			if c.ClientSecret == "" || len(a.Secrets) != 0 || (a.Algorithm != "" && !jwt.IsHMAC(a.Algorithm)) {
+				return errors.New("client_secret_jwt requires client_secret with HS256, HS384 or HS512")
 			}
 			a.Secrets = []string{c.ClientSecret}
 		}
