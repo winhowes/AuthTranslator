@@ -47,7 +47,16 @@ outgoing_auth:
 | `jwt_bearer` | Present a signed [JWT bearer grant](https://www.rfc-editor.org/rfc/rfc7523). | `assertion` with `issuer`, `subject` and signing `secrets`. |
 | `token_exchange` | Exchange credentials using [OAuth token exchange](https://www.rfc-editor.org/rfc/rfc8693). | Exactly one of `subject_token` (secret reference) or `subject_token_from_caller: true`. |
 
-The full grant URNs work for JWT bearer and token exchange. Use `scope` as a space-separated string or `scopes` as a list. `audience` is sent as a form field. Use `extra_params` for non-secret provider fields such as `resource`. These fields cannot override grant parameters or credentials.
+The full grant URNs work for JWT bearer and token exchange. Use `scope` as a space-separated string or `scopes` as a list.
+
+For outbound token requests, set `audience` to a logical name and [`resource`](https://www.rfc-editor.org/rfc/rfc8707.html#section-2) to an absolute URI without a fragment. Either field is optional and accepts a string or a list. Each list item becomes a separate form field. Request only targets the token needs.
+
+```yaml
+audience: [orders-api, reports-api]
+resource: ["https://orders.example.com/?tenant=42", "urn:example:reports"]
+```
+
+Use `extra_params` for non-secret provider options. A provider-specific `extra_params.resource` still works if `resource` is unset. These options cannot override grant parameters or credentials.
 
 ### Delegate a verified caller
 
@@ -71,7 +80,9 @@ With `subject_token_from_caller: true`, the proxy exchanges only the last bearer
 
 When combining workload authentication and user tokens, put the workload check first and the bearer verifier last to apply the user's policy. Use consistent caller IDs across identity providers. Only enable delegation to a provider trusted to receive the incoming credential. Set `subject_token_type` to the issuer's required URN for other inputs such as ID tokens. It defaults to the access-token URN. Caller-specific exchanges never share or cache access tokens.
 
-The exchange endpoint must return `token_type: Bearer` and an `issued_token_type` that matches the expected representation, as described in [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#section-2.2.1). By default AuthTranslator expects `urn:ietf:params:oauth:token-type:access_token`. Configure `requested_token_type` to request another bearer-compatible representation such as `urn:ietf:params:oauth:token-type:jwt`. Both type settings must be absolute URIs. The proxy rejects a refresh token as the requested output type.
+If the exchange service requires a [delegating actor](https://www.rfc-editor.org/rfc/rfc8693.html#section-2.1), set `actor_token` to a [secret reference](secret-backends.md) such as `env:WORKLOAD_TOKEN`. This works with either subject source. The proxy sends the actor credential to the exchange service alongside the subject and authenticates the client separately. The actor type defaults to `urn:ietf:params:oauth:token-type:access_token`. Set `actor_token_type` to another absolute URI for other representations.
+
+The exchange endpoint must return `token_type: Bearer` and an `issued_token_type` that matches the expected representation, as described in [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#section-2.2.1). By default AuthTranslator expects `urn:ietf:params:oauth:token-type:access_token`. Configure `requested_token_type` to request another bearer-compatible representation such as `urn:ietf:params:oauth:token-type:jwt`. All token type settings must be absolute URIs. The proxy rejects a refresh token as the requested output type.
 
 ## Client authentication
 

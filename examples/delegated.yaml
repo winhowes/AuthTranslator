@@ -21,6 +21,9 @@ integrations:
           client_id: orders-proxy
           client_secret: env:EXCHANGE_SECRET
           subject_token_from_caller: true
+          # Optional for providers that require delegation by a service identity.
+          # actor_token: env:WORKLOAD_TOKEN
+          # actor_token_type: urn:ietf:params:oauth:token-type:access_token
           audience: orders-api
           scopes: [orders.read]
       - type: jwt

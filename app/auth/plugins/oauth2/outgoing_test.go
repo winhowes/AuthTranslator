@@ -548,7 +548,7 @@ func TestOAuth2ParamLists(t *testing.T) {
 		t.Fatalf("unexpected required params: %v", got)
 	}
 	opts := p.OptionalParams()
-	for _, want := range []string{"grant_type", "client_id", "client_secret", "refresh_token", "scope", "audience", "client_auth", "header", "prefix", "extra_params"} {
+	for _, want := range []string{"grant_type", "client_id", "client_secret", "refresh_token", "scope", "audience", "resource", "actor_token", "actor_token_type", "client_auth", "header", "prefix", "extra_params"} {
 		found := false
 		for _, got := range opts {
 			if got == want {
@@ -851,6 +851,19 @@ func TestOAuth2GrantValidation(t *testing.T) {
 		{"client_auth": "client_secret_jwt", "client_assertion": map[string]any{"subject": "not-the-client"}},
 		{"client_auth": "client_secret_jwt", "client_assertion": map[string]any{"ttl": "bad"}},
 		{"extra_params": map[string]string{" CLIENT_ASSERTION ": "foo"}},
+		{"audience": []any{"api", true}},
+		{"audience": []string{"api", ""}},
+		{"resource": "relative"},
+		{"resource": []string{"urn:example:good", "https://example.com/path#fragment"}},
+		{"resource": "urn:example:with space"},
+		{"resource": "https://example.com/#"},
+		{"resource": "urn:example:resource", "extra_params": map[string]string{"resource": "other"}},
+		{"actor_token": "env:ACTOR"},
+		{"actor_token_type": accessTokenType},
+		{"grant_type": exchangeGrant, "subject_token": "env:S", "actor_token_type": accessTokenType},
+		{"grant_type": exchangeGrant, "subject_token": "env:S", "actor_token": "env:A", "actor_token_type": "invalid"},
+		{"extra_params": map[string]string{"actor_token_type": accessTokenType}},
+		{"extra_params": map[string]string{"actor_token": "value"}},
 	} {
 		m := maps.Clone(base)
 		maps.Copy(m, bad)
@@ -1017,6 +1030,83 @@ func TestOAuth2TokenExchangeIsolation(t *testing.T) {
 	}
 	if calls != 4 {
 		t.Fatalf("unexpected exchange count %d", calls)
+	}
+}
+
+func TestOAuth2ExchangeActorsAndTargets(t *testing.T) {
+	resetCache()
+	t.Setenv("OAUTH_ACTOR", "")
+	t.Setenv("OAUTH_SVC", "static-subject")
+	p := OAuth2{}
+	audiences := []string{"orders & reports", "tenant+1"}
+	resources := []string{"https://api.example/path?limit=2&name=%23", "urn:example:orders"}
+	options := map[string]any{
+		"token_url": "https://issuer.example/token", "grant_type": exchangeGrant,
+		"subject_token_from_caller": true, "actor_token": "env:OAUTH_ACTOR",
+		"audience": audiences, "resource": resources, "extra_params": map[string]string{"tenant": "tenant+1"},
+	}
+	cfg, err := p.ParseParams(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	actorType := accessTokenType
+	var actor, subject string
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if err := r.ParseForm(); err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range map[string][]string{
+			"grant_type": {exchangeGrant}, "subject_token": {subject}, "subject_token_type": {accessTokenType},
+			"actor_token": {actor}, "actor_token_type": {actorType}, "audience": audiences, "resource": resources, "tenant": {"tenant+1"},
+		} {
+			if !slices.Equal(r.PostForm[key], want) {
+				t.Errorf("wrong %s form values", key)
+			}
+		}
+		return oauthResponse(`{"access_token":"delegated","token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3600}`), nil
+	})})
+	auth := func() (http.Header, error) {
+		r := &http.Request{Header: http.Header{}}
+		authplugins.SetVerifiedToken(r, cfg.(*oauth2Params), subject, "user")
+		ctx := metrics.WithCaller(r.Context(), "user")
+		return r.Header, p.AddAuth(ctx, r, cfg)
+	}
+	subject = "one"
+	if h, err := auth(); err == nil || err.Error() != "cannot load OAuth actor_token" || len(h) != 0 || calls != 0 {
+		t.Fatalf("missing actor should fail before POST without exposing secret references: %v", err)
+	}
+	check := func() {
+		t.Helper()
+		if h, err := auth(); err != nil || len(h) != 1 || h.Get("Authorization") != "Bearer delegated" {
+			t.Fatalf("unexpected delegated credential: %v", err)
+		}
+	}
+	for _, subject = range []string{"one", "two"} {
+		actor = "agent+% &" + subject
+		t.Setenv("OAUTH_ACTOR", actor)
+		secrets.ClearCache()
+		check()
+	}
+	delete(options, "subject_token_from_caller")
+	options["subject_token"] = "env:OAUTH_SVC"
+	actorType = "urn:ietf:params:oauth:token-type:jwt"
+	options["actor_token_type"] = actorType
+	resources = []string{"http://api.example/resource"}
+	options["resource"] = resources[0]
+	cfg, err = p.ParseParams(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.(*oauth2Params).SecretRefs(), []string{"env:OAUTH_SVC", "env:OAUTH_ACTOR"}) {
+		t.Error("expected both secret references")
+	}
+	subject = "static-subject"
+	check()
+	check()
+	if calls != 3 {
+		t.Errorf("expected two uncached caller exchanges and one static exchange, got %d", calls)
 	}
 }
 
