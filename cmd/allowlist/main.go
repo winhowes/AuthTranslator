@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	yaml "go.yaml.in/yaml/v3"
+	yaml "go.yaml.in/yaml/v4"
 
 	"github.com/winhowes/AuthTranslator/cmd/allowlist/plugins"
 	"github.com/winhowes/AuthTranslator/internal/configfile"

@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	yaml "go.yaml.in/yaml/v3"
+	yaml "go.yaml.in/yaml/v4"
 )
 
 // helper to create request preserving body

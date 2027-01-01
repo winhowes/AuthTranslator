@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	yaml "go.yaml.in/yaml/v3"
+	yaml "go.yaml.in/yaml/v4"
 )
 
 func TestRequestConstraintQueryRoundTrip(t *testing.T) {
