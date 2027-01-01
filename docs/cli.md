@@ -54,6 +54,7 @@ Put `-file PATH` **before** the command to select another file. The default is `
 | `-caller-token env:CALLER_TOKEN` | Verify a bearer token before forwarding. |
 | `-caller-id bot` | Assign a verified token to one named service. Use this ID in policies. |
 | `-caller-jwt-key file:/keys/issuer.pem -caller-algorithm RS256` | Verify a signed JWT instead of a static token. Its `sub` identifies the caller. |
+| `-caller-jwks-url URL -caller-algorithm RS256` | Follow [provider key rotation](auth-plugins.md#rotating-provider-keys). Set the issuer and audience too. |
 | `-caller-issuer URL -caller-audience NAME` | Check the caller JWT’s issuer and intended audience. |
 | `-caller-header X-Auth` | Read a raw token or JWT from a specific header. |
 | `-caller-prefix 'Token '` | Set the exact prefix. Use `-caller-prefix=` for a raw value. |

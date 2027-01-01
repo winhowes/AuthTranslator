@@ -316,12 +316,12 @@ func TestJWTValidation(t *testing.T) {
 	if !in.Authenticate(t.Context(), r, cfg) {
 		t.Fatal("lowercase bearer should work")
 	}
-	for _, opt := range []string{"audience", "issuer", "header", "prefix", "require_exp", "leeway"} {
+	for _, opt := range []string{"secrets", "jwks_url", "audience", "issuer", "header", "prefix", "require_exp", "leeway"} {
 		if !slices.Contains(in.OptionalParams(), opt) {
 			t.Fatal(opt)
 		}
 	}
-	if req := in.RequiredParams(); !slices.Equal(req, []string{"secrets", "algorithm"}) {
+	if req := in.RequiredParams(); !slices.Equal(req, []string{"algorithm"}) {
 		t.Fatal(req)
 	}
 }

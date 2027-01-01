@@ -14,11 +14,14 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	jose "github.com/golang-jwt/jwt/v5"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
 )
@@ -801,5 +804,119 @@ func TestJWTCertificateBinding(t *testing.T) {
 		if plugin.Authenticate(t.Context(), r, cfg) == required {
 			t.Fatal("incorrect policy for ordinary token")
 		}
+	}
+}
+
+func TestIssuerKeySetOptions(t *testing.T) {
+	plugin := JWTAuth{}
+	create := func(overrides map[string]any) error {
+		params := map[string]any{"jwks_url": "https://id.example/keys", "algorithm": "RS256", "issuer": "id", "audience": "api"}
+		for name, value := range overrides {
+			params[name] = value
+		}
+		_, err := plugin.ParseParams(params)
+		return err
+	}
+	for _, addr := range []string{"", "https://", "://", "http://id.example/keys", "https://id.example:70000/keys", "https://PRIVATE@id.example", "https://id.example/#PRIVATE"} {
+		if err := create(map[string]any{"jwks_url": addr}); err == nil || strings.Contains(err.Error(), "PRIVATE") {
+			t.Fatal("accepted or disclosed invalid JWKS address")
+		}
+	}
+	for _, params := range []map[string]any{
+		{"algorithm": "HS256"}, {"issuer": " "}, {"audience": ""}, {"secrets": []string{"env:KEY"}}, {"secrets": []string{}}, {"jwks_url": nil},
+	} {
+		if err := create(params); err == nil {
+			t.Fatal("accepted ambiguous source or unbound provider", params)
+		}
+	}
+	for _, addr := range []string{"https://id.example/.well-known/jwks.json", "http://LOCALHOST.:8080/keys", "http://[::1]:8080/keys"} {
+		if err := create(map[string]any{"jwks_url": addr}); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestJWTWithPublishedKeys(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != "GET" || r.URL.RequestURI() != "/trusted" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("unexpected key request")
+		}
+		w.Header().Set("Cache-Control", "max-age=300")
+		fmt.Fprintf(w, `{"keys":[{"kty":"RSA","kid":"current","use":"sig","key_ops":["verify"],"n":%q,"e":"AQAB"}]}`, base64.RawURLEncoding.EncodeToString(key.N.Bytes()))
+	}))
+	defer server.Close()
+	p := JWTAuth{}
+	cfg, err := p.ParseParams(map[string]any{
+		"jwks_url": server.URL + "/trusted", "issuer": "id", "audience": "app", "algorithm": "RS256",
+		"websocket_cookie": "sid", "websocket_origins": []string{"https://app.example"},
+	})
+	if err != nil || calls.Load() != 0 {
+		t.Fatal("configuration should be offline", err)
+	}
+	sign := func(kid any, issuer, aud string) string {
+		t.Helper()
+		token := jose.NewWithClaims(jose.SigningMethodRS256, jose.MapClaims{"sub": "user", "iss": issuer, "aud": aud, "exp": time.Now().Add(time.Hour).Unix()})
+		token.Header["kid"] = kid
+		token.Header["jku"] = server.URL + "/ignored"
+		raw, err := token.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	request := func(token string) *http.Request {
+		r := httptest.NewRequest("GET", "http://app.example/", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		return r
+	}
+	for _, kid := range []any{"", 12, nil} {
+		if p.Authenticate(t.Context(), request(sign(kid, "id", "app")), cfg) || calls.Load() != 0 {
+			t.Fatal("looked up a malformed key ID")
+		}
+	}
+	raw := sign("current", "id", "app")
+	r := request(raw)
+	if !p.Authenticate(t.Context(), r, cfg) {
+		t.Fatal("valid caller rejected")
+	}
+	if id, ok := p.Identify(r, cfg); !ok || id != "user" {
+		t.Fatal("identity not available")
+	}
+	p.StripAuth(r, cfg)
+	if r.Header.Get("Authorization") != "" {
+		t.Fatal("caller credential leaked")
+	}
+	noID := makeRS256TokenClaims(t, key, "app", "id", "user", time.Now().Add(time.Hour).Unix())
+	if !p.Authenticate(t.Context(), request(noID), cfg) {
+		t.Fatal("rejected unambiguous key without kid")
+	}
+	browser := httptest.NewRequest("GET", "http://app.example/", nil)
+	browser.Header.Set("Cookie", "sid="+raw)
+	browser.Header.Set("Upgrade", "websocket")
+	browser.Header.Set("Origin", "https://app.example")
+	if !p.Authenticate(t.Context(), browser, cfg) {
+		t.Fatal("valid browser caller rejected")
+	}
+	for _, invalid := range []string{raw + "bad", sign("current", "other", "app"), sign("current", "id", "other")} {
+		if p.Authenticate(t.Context(), request(invalid), cfg) {
+			t.Fatal("accepted invalid signature, issuer or audience")
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected one fetch for known keys, got %d", calls.Load())
+	}
+	for range 3 {
+		if p.Authenticate(t.Context(), request(sign("unpublished", "id", "app")), cfg) {
+			t.Fatal("fell back on a different key ID")
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected one early refresh, total %d", calls.Load())
 	}
 }

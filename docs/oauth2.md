@@ -66,11 +66,11 @@ Use `extra_params` for non-secret provider options. They cannot override credent
 
 ### Delegate a verified caller
 
-Verify a JWT access token and exchange it for an orders token. Use a trusted signing key and the issuer and audience expected by this proxy.
+Verify a JWT access token with the issuer’s [rotating keys](auth-plugins.md#rotating-provider-keys) and exchange it for an orders token.
 
 ```sh
 go run ./cmd/integrations oauth2 -name orders -destination https://orders.example.org \
-  -caller-jwt-key file:/keys/issuer.pem -caller-algorithm RS256 \
+  -caller-jwks-url https://identity.example.com/.well-known/jwks.json -caller-algorithm RS256 \
   -caller-issuer https://identity.example.com -caller-audience orders-proxy \
   -exchange-caller -token-url https://identity.example.com/token \
   -client-id orders-proxy -client-auth basic -client-secret env:EXCHANGE_SECRET \
