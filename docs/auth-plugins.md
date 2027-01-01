@@ -57,10 +57,18 @@ incoming_auth:
       leeway: 10s
 ```
 
-- Pin `algorithm` and supply the HMAC secret or PEM public key. Use `issuer` and `audience` to restrict who issued the token and where it can be used. A verified `sub` supplies the caller ID when present.
+- Pin `algorithm`. With `secrets`, supply an HMAC secret or PEM public key. Use `issuer` and `audience` to restrict who issued the token and where it can be used. A verified `sub` supplies the caller ID when present.
 - Expiry is required by default. `require_exp: false` permits a missing `exp`. The verifier checks supplied `exp`, `nbf` and `iat` with zero leeway unless configured.
 - JWT and Google ID token [headers](https://www.rfc-editor.org/rfc/rfc7515#section-4) and [claims](https://www.rfc-editor.org/rfc/rfc7519#section-4) require unique, case-sensitive names and valid Unicode. Unencoded payloads and unknown critical extensions fail verification. Tokens cannot supply a verification URL.
 - [Certificate-bound tokens](oauth2.md#certificate-bound-tokens) require a matching TLS client certificate. Set `require_certificate_binding: true` to require that proof for every JWT.
+
+### Rotating provider keys
+
+For automatic rotation, replace `secrets` with `jwks_url: https://identity.example.com/.well-known/jwks.json`. Set the provider’s [public key set](https://www.rfc-editor.org/rfc/rfc7517#section-5) URL, asymmetric `algorithm`, `issuer` and `audience`. See the [CLI example](oauth2.md#delegate-a-verified-caller).
+
+- Each verifier fetches on first use over HTTPS or loopback HTTP. Redirects are rejected. A token without `kid` needs exactly one eligible key.
+- Publish a new `kid` for each rotation. An unknown ID can trigger one early refresh every 30 seconds. A successful refresh replaces the set, including when empty.
+- Cached keys follow the provider’s freshness headers, defaulting to one hour and capped at 24 hours. Expired keys are never reused.
 
 ## Outbound `jwt`
 
@@ -137,7 +145,7 @@ For both mTLS and Envoy, use absolute URIs with a host and no user info, query, 
 | `gcp_token` | Outbound [access token](https://cloud.google.com/compute/docs/access/authenticate-workloads) for the default service account. |
 | `azure_managed_identity` | Outbound access token for `resource`. Use `client_id` to select a managed identity. |
 
-All default to `Authorization` with `prefix: "Bearer "`. Google verification checks RS256, issuer, audience, expiry, subject and any `iat` or `nbf`. Integrations share signing keys for the provider's cache lifetime, up to 24 hours. An unknown key can trigger one early refresh every 30 seconds.
+All default to `Authorization` with `prefix: "Bearer "`. Google verification checks RS256, issuer, audience, expiry, subject and any `iat` or `nbf`. Google integrations share the [provider key cache](#rotating-provider-keys) and require a `kid`.
 
 Azure tries `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, then `MSI_ENDPOINT` with `MSI_SECRET`, then VM metadata. Use HTTPS, loopback or link-local HTTP. The plugin selects the appropriate [current](https://learn.microsoft.com/en-us/azure/app-service/overview-managed-identity) or [legacy](https://github.com/Azure/go-autorest/blob/main/autorest/adal/token.go#L825-L843) client ID parameter.
 

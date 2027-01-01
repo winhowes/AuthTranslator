@@ -31,8 +31,8 @@ For Docker, curl or a real integration, see [Getting started](docs/getting-start
 | Connect to your own HTTP or WebSocket API | [Custom API commands](docs/cli.md#custom-apis) |
 | Sign a fresh JWT for each request | [Service token to JWT](examples/service-token.yaml) and [signing options](docs/auth-plugins.md#outbound-jwt) |
 | Obtain or refresh an OAuth token | [Service grants](examples/oauth-grants.yaml) and [OAuth guide](docs/oauth2.md) |
-| Exchange a verified caller token | [Delegated access](examples/delegated.yaml) |
-| Authenticate WebSocket connections | [Signed handshake](examples/signed-websocket.yaml) and [routing](docs/config-yaml.md#websockets) |
+| Exchange a verified caller token | [Verify and exchange a JWT](docs/oauth2.md#delegate-a-verified-caller) or [introspect an access token](examples/delegated.yaml) |
+| Authenticate WebSocket connections | [Signed handshake](examples/signed-websocket.yaml) or [browser session](docs/config-yaml.md#browser-sessions) |
 | Restrict API actions by caller | [Capabilities](docs/capabilities.md) and [request rules](docs/allowlist-yaml.md) |
 
 ## Configure and check

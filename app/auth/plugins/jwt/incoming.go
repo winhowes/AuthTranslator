@@ -4,16 +4,22 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	jose "github.com/golang-jwt/jwt/v5"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
+	"github.com/winhowes/AuthTranslator/app/internal/jwks"
 	"github.com/winhowes/AuthTranslator/app/secrets"
+	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
 type inParams struct {
 	authplugins.WebSocketSource
 	Secrets                   []string `json:"secrets"`
+	JWKSURL                   string   `json:"jwks_url"`
 	Algorithm                 string   `json:"algorithm"`
 	Audience                  string   `json:"audience"`
 	Issuer                    string   `json:"issuer"`
@@ -23,8 +29,9 @@ type inParams struct {
 	RequireCertificateBinding bool     `json:"require_certificate_binding"`
 	Leeway                    string   `json:"leeway"`
 
-	verifier *authplugins.JWTVerifier
-	keys     keyCache
+	verifier  *authplugins.JWTVerifier
+	keys      keyCache
+	published *jwks.Set
 }
 
 type JWTAuth struct{}
@@ -37,18 +44,15 @@ func (p *inParams) IncomingFields() authplugins.IncomingFields {
 }
 
 func (j *JWTAuth) Name() string             { return "jwt" }
-func (j *JWTAuth) RequiredParams() []string { return []string{"secrets", "algorithm"} }
+func (j *JWTAuth) RequiredParams() []string { return []string{"algorithm"} }
 func (j *JWTAuth) OptionalParams() []string {
-	return []string{"audience", "issuer", "header", "prefix", "websocket_cookie", "websocket_origins", "require_certificate_binding", "require_exp", "leeway"}
+	return []string{"secrets", "jwks_url", "audience", "issuer", "header", "prefix", "websocket_cookie", "websocket_origins", "require_certificate_binding", "require_exp", "leeway"}
 }
 
 func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 	p, err := authplugins.ParseParams[inParams](m)
 	if err != nil {
 		return nil, err
-	}
-	if len(p.Secrets) == 0 {
-		return nil, errors.New("missing secrets")
 	}
 	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
 		return nil, err
@@ -58,6 +62,9 @@ func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 	}
 	if methods[p.Algorithm] == nil {
 		return nil, errors.New("an explicit supported JWT algorithm is required")
+	}
+	if err := p.prepareKeys(m); err != nil {
+		return nil, err
 	}
 	var options []jose.ParserOption
 	if p.Audience != "" {
@@ -80,6 +87,29 @@ func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 	return p, nil
 }
 
+// A provider may sign tokens for many applications with the same keys.
+// Bind a remote key set to one issuer, recipient and asymmetric method.
+func (p *inParams) prepareKeys(params map[string]any) error {
+	if !authplugins.HasParam(params, "jwks_url") && len(p.Secrets) > 0 {
+		return nil
+	}
+	if p.JWKSURL == "" || authplugins.HasParam(params, "secrets") {
+		return errors.New("choose either secrets or jwks_url for JWT verification")
+	}
+	if IsHMAC(p.Algorithm) {
+		return errors.New("jwks_url requires an asymmetric JWT algorithm")
+	}
+	if strings.TrimSpace(p.Issuer) == "" || strings.TrimSpace(p.Audience) == "" {
+		return errors.New("set the expected issuer and audience with jwks_url")
+	}
+	u, err := url.Parse(p.JWKSURL)
+	if err != nil || !credentials.ValidEndpoint(u) || !endpoint.ValidAuthority(u, strings.TrimSuffix(u.Hostname(), ".")) || strings.Contains(p.JWKSURL, "#") {
+		return errors.New("jwks_url requires an HTTPS or loopback HTTP endpoint without credentials or a fragment")
+	}
+	p.published = jwks.New(p.JWKSURL, p.Algorithm)
+	return nil
+}
+
 func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool {
 	authplugins.ClearVerifiedToken(r)
 	cfg, ok := p.(*inParams)
@@ -95,17 +125,8 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 	if cfg.RequireCertificateBinding && authplugins.VerifiedClientCertificate(r) == nil {
 		return false
 	}
-	claims, err := cfg.verifier.Verify(raw, func(*jose.Token) (any, error) {
-		if len(cfg.Secrets) == 1 {
-			return cfg.verificationKey(ctx, cfg.Secrets[0])
-		}
-		keys := jose.VerificationKeySet{Keys: make([]jose.VerificationKey, 0, len(cfg.Secrets))}
-		for _, ref := range cfg.Secrets {
-			if key, err := cfg.verificationKey(ctx, ref); err == nil {
-				keys.Keys = append(keys.Keys, key)
-			}
-		}
-		return keys, nil
+	claims, err := cfg.verifier.Verify(raw, func(t *jose.Token) (any, error) {
+		return cfg.verificationKeys(ctx, t.Header)
 	})
 	if err != nil || !authplugins.ConfirmCertificate(r, claims.MapClaims, cfg.RequireCertificateBinding) {
 		return false
@@ -117,6 +138,27 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 	}
 	authplugins.SetVerifiedToken(r, cfg, raw, subject)
 	return true
+}
+
+func (cfg *inParams) verificationKeys(ctx context.Context, header map[string]any) (any, error) {
+	if cfg.published != nil {
+		value, supplied := header["kid"]
+		id, ok := value.(string)
+		if supplied && (!ok || id == "") {
+			return nil, errors.New("invalid JWT key ID")
+		}
+		return cfg.published.Lookup(ctx, id)
+	}
+	if len(cfg.Secrets) == 1 {
+		return cfg.verificationKey(ctx, cfg.Secrets[0])
+	}
+	keys := jose.VerificationKeySet{Keys: make([]jose.VerificationKey, 0, len(cfg.Secrets))}
+	for _, ref := range cfg.Secrets {
+		if key, err := cfg.verificationKey(ctx, ref); err == nil {
+			keys.Keys = append(keys.Keys, key)
+		}
+	}
+	return keys, nil
 }
 
 func (cfg *inParams) verificationKey(ctx context.Context, ref string) (any, error) {

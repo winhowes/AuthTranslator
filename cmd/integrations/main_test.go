@@ -504,7 +504,7 @@ func TestMainUpdateBuilderError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error")
 	}
-	if !strings.Contains(string(out), "choose -caller-token or -caller-jwt-key for API calls or -signing-secret for signed webhooks") {
+	if !strings.Contains(string(out), "choose -caller-token, -caller-jwt-key or -caller-jwks-url for API calls or -signing-secret for signed webhooks") {
 		t.Fatalf("unexpected output: %s", out)
 	}
 }
@@ -586,7 +586,7 @@ func TestMainAddBuilderError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error")
 	}
-	if !strings.Contains(string(out), "choose -caller-token or -caller-jwt-key for API calls or -signing-secret for signed webhooks") {
+	if !strings.Contains(string(out), "choose -caller-token, -caller-jwt-key or -caller-jwks-url for API calls or -signing-secret for signed webhooks") {
 		t.Fatalf("unexpected output: %s", out)
 	}
 }
@@ -905,6 +905,8 @@ func TestDelegatedRouteUpdate(t *testing.T) {
 		key, issuer, header, prefix string
 	}{
 		{nil, "old", "original", "X-Auth", "JWT "},
+		{[]string{"-caller-jwks-url", "https://id.example/keys", "-caller-algorithm", "RS256", "-caller-issuer", "original", "-caller-audience", "proxy"}, "remote", "original", "X-Auth", "JWT "},
+		{nil, "remote", "original", "X-Auth", "JWT "},
 		{[]string{"-caller-jwt-key", "file:/new.pem", "-caller-algorithm", "RS256"}, "new", "original", "X-Auth", "JWT "},
 		{[]string{"-caller-jwt-key", "file:/new.pem", "-caller-algorithm", "RS256", "-caller-header", "X-Other", "-caller-issuer", "updated"}, "new", "updated", "X-Other", ""},
 	} {
@@ -917,6 +919,10 @@ func TestDelegatedRouteUpdate(t *testing.T) {
 			"secrets": []any{"file:/" + tc.key + ".pem"}, "algorithm": "RS256", "issuer": tc.issuer, "audience": "proxy",
 			"require_exp": false, "require_certificate_binding": true, "leeway": "10s", "header": tc.header, "prefix": tc.prefix,
 			"websocket_cookie": "__Host-auth", "websocket_origins": []any{"https://orders.example"},
+		}
+		if tc.key == "remote" {
+			delete(want, "secrets")
+			want["jwks_url"] = "https://id.example/keys"
 		}
 		if got := list[0].IncomingAuth[0]; got.Type != "jwt" || !reflect.DeepEqual(got.Params, want) {
 			t.Fatalf("wrong verification settings: %#v", got)
