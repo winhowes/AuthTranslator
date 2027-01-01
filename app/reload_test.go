@@ -4,7 +4,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
 	"github.com/winhowes/AuthTranslator/app/secrets"
@@ -1586,8 +1589,13 @@ func TestReloadPrivateUpstreamCA(t *testing.T) {
 	}
 }
 
+// TestSlackExample doubles as the local demo. Load the shipped configuration
+// unchanged and pin the upstream connection to a loopback TLS server.
 func TestSlackExample(t *testing.T) {
 	preserveReloadPaths(t)
+	previous := logger
+	logger = slog.New(slog.DiscardHandler)
+	t.Cleanup(func() { logger = previous })
 	*configFile = "../examples/config.yaml"
 	*allowlistFile = "../examples/allowlist.yaml"
 	*denylistFile = "../examples/denylist.yaml"
@@ -1602,38 +1610,72 @@ func TestSlackExample(t *testing.T) {
 	if !ok {
 		t.Fatal("missing example integration")
 	}
-	sent := 0
-	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		sent++
-		if r.URL.String() != "https://slack.com/api/chat.postMessage" ||
-			r.Header.Get("Authorization") != "Bearer upstream-only" ||
-			len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("X-Auth")) != 0 {
+	const endpoint = "/api/chat.postMessage"
+	const result = `{"ok":true,"channel":"C123"}`
+	var sent atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		if r.Method != "POST" || r.Host != "slack.com" || r.URL.RequestURI() != endpoint ||
+			r.Header.Get("Authorization") != "Bearer upstream-only" || len(r.Header.Values("Authorization")) != 1 ||
+			r.Header.Values("X-Auth") != nil || r.Header.Values("X-AT-Int") != nil {
 			t.Error("wrong upstream destination or credentials")
 		}
-		return &http.Response{Request: r, StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
-	})
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != `{"channel":"C123","username":"AuthTranslator","text":"test"}` {
+			t.Error("upstream received an unexpected request body")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, result)
+	}))
+	defer upstream.Close()
+
+	// Keep the URL, host and TLS verification. Use only the test server's
+	// socket and trust anchor, even if the machine has an HTTPS proxy.
+	tr := i.proxy.Transport.(upstreamTransport).Transport
+	tr.Proxy = nil
+	tr.TLSClientConfig = upstream.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	tr.TLSClientConfig.ServerName = upstream.Listener.Addr().(*net.TCPAddr).IP.String()
+	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", upstream.Listener.Addr().String())
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(serveRequest))
+	defer proxy.Close()
+	client := proxy.Client()
+	client.Timeout = 5 * time.Second
+
+	fmt.Println("POST", endpoint, "through AuthTranslator to a local Slack stand-in")
 	for _, tc := range []struct {
 		token, channel, username string
 		want                     int
+		description              string
 	}{
-		{"upstream-only", "C123", "AuthTranslator", 401},
-		{"caller-only", "bad-channel", "AuthTranslator", 403},
-		{"caller-only", "C123", "other", 403},
-		{"caller-only", "C123", "AuthTranslator", 204},
+		{"caller-only", "C123", "AuthTranslator", 200, "Allowed. Replaced X-Auth with the upstream bearer token"},
+		{"upstream-only", "C123", "AuthTranslator", 401, "Invalid caller token"},
+		{"caller-only", "bad-channel", "AuthTranslator", 403, "Blocked channel"},
+		{"caller-only", "C123", "other", 403, "Unapproved username"},
 	} {
 		body := fmt.Sprintf(`{"channel":%q,"username":%q,"text":"test"}`, tc.channel, tc.username)
-		r := httptest.NewRequest("POST", "http://slack/api/chat.postMessage", strings.NewReader(body))
+		r, err := http.NewRequestWithContext(t.Context(), "POST", proxy.URL+endpoint, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
 		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-AT-Int", "slack")
 		r.Header.Set("X-Auth", tc.token)
 		r.Header.Set("Authorization", "Bearer caller-supplied")
-		w := httptest.NewRecorder()
-		serveRequest(w, r)
-		if w.Code != tc.want {
-			t.Errorf("request to %s as %s got %d, want %d", tc.channel, tc.username, w.Code, tc.want)
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
 		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != tc.want || (tc.want == 200 && string(data) != result) {
+			t.Fatalf("request to %s as %s got %d, want %d and matching response (%v)", tc.channel, tc.username, resp.StatusCode, tc.want, err)
+		}
+		fmt.Printf("  %d  %s\n", resp.StatusCode, tc.description)
 	}
-	if sent != 1 {
-		t.Fatalf("sent %d requests upstream, want one", sent)
+	if sent.Load() != 1 {
+		t.Fatalf("sent %d requests upstream, want one", sent.Load())
 	}
 }
 
