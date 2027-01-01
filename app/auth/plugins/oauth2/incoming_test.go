@@ -156,6 +156,9 @@ func TestIntrospectionRequiresSingleUnambiguousResponse(t *testing.T) {
 	}
 	for _, v := range []string{
 		`{"active":false,"active":true,"sub":"user"}`, `{"active":true,"sub":"user","s\u0075b":"other"}`,
+		`{"active":true,"sub":"user","nbf":1e400}`, `{"active":true,"sub":"user","iat":1e400}`,
+		`{"active":true,"sub":"user","exp":1e80}`, `{"active":true,"sub":"user","nbf":1e80}`,
+		`{"active":true,"sub":"user","iat":-1e80}`,
 		`{"active":true,"sub":"user","error":null}`, `{"active":true,"sub":"user"}{}`,
 		"{\"active\":true,\"sub\":\"in\xffvalid\"}",
 	} {

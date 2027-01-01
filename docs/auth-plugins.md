@@ -99,7 +99,7 @@ incoming_auth:
       leeway: 10s
 ```
 
-The proxy verifies the signature, configured issuer and audience, and any `exp`, `nbf` and `iat` times. Only a verified `sub` can become a caller ID. The incoming credential is removed before forwarding. Expiration is required by default. Set `require_exp: false` only for a trusted issuer that omits `exp`. An invalid or expired `exp` is always rejected. Clock leeway defaults to zero.
+The proxy verifies the signature, configured issuer and audience, and any `exp`, `nbf` and `iat` times. JWT, Google OIDC and OAuth introspection accept numeric Unix timestamps in years 0001 through 9999. Fractional seconds are allowed. Only a verified `sub` can become a caller ID. The incoming credential is removed before forwarding. Expiration is required by default. Set `require_exp: false` only for a trusted issuer that omits `exp`. An invalid or expired `exp` is always rejected. Clock leeway defaults to zero.
 
 **Migration for inbound JWTs.** Set `algorithm` explicitly on every verifier. Use a shared secret of at least 32 random bytes for HS256 and the matching PEM public key for every asymmetric algorithm. RSA keys must be at least 2048 bits. See [JWT algorithm verification](https://www.rfc-editor.org/rfc/rfc8725#section-3.1) and [JWA key requirements](https://www.rfc-editor.org/rfc/rfc7518#section-3). You can configure multiple verification keys during rotation. No key is fetched from a URL in a token.
 

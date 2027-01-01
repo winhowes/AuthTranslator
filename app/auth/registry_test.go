@@ -3,7 +3,9 @@ package authplugins
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
+	"math"
 	"net/http"
 	"testing"
 )
@@ -235,6 +237,24 @@ func TestValidIdentityURI(t *testing.T) {
 	} {
 		if ValidIdentityURI(s) {
 			t.Errorf("accepted %q", s)
+		}
+	}
+}
+
+func TestValidNumericDates(t *testing.T) {
+	if !ValidNumericDates(map[string]any{"name": "no dates"}) {
+		t.Error("optional dates became mandatory")
+	}
+	for _, name := range []string{"exp", "nbf", "iat"} {
+		for _, value := range []any{json.Number("0"), -62135596800.0, 1.5, json.Number("253402300799.99")} {
+			if !ValidNumericDates(map[string]any{name: value}) {
+				t.Errorf("rejected %s=%v", name, value)
+			}
+		}
+		for _, value := range []any{nil, "0", math.NaN(), math.Inf(1), math.Inf(-1), json.Number("1e400"), json.Number("-1e400"), 1e80, -1e80, -62135596801.0, 253402300800.0} {
+			if ValidNumericDates(map[string]any{name: value}) {
+				t.Errorf("accepted %s=%v", name, value)
+			}
 		}
 	}
 }

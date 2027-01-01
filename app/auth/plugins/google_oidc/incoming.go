@@ -172,6 +172,9 @@ func (g *GoogleOIDCAuth) Authenticate(ctx context.Context, r *http.Request, para
 		return false
 	}
 	parsed, err := cfg.parser.Parse(token, func(t *jose.Token) (any, error) {
+		if !authplugins.ValidNumericDates(t.Claims.(jose.MapClaims)) {
+			return nil, fmt.Errorf("invalid Google ID token date")
+		}
 		kid, _ := t.Header["kid"].(string)
 		if _, critical := t.Header["crit"]; critical || kid == "" {
 			return nil, fmt.Errorf("invalid Google ID token header")

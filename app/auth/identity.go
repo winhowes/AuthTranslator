@@ -1,6 +1,7 @@
 package authplugins
 
 import (
+	"encoding/json"
 	"net/url"
 	"path"
 	"strings"
@@ -12,6 +13,35 @@ import (
 // values that would be ambiguous in policy files, metrics or logs.
 func ValidCallerID(id string) bool {
 	return id != "" && id != "*" && utf8.ValidString(id) && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
+}
+
+// ValidNumericDates checks the representation of optional JWT dates before
+// a time conversion. Accept fractional Unix seconds in years 0001 through
+// 9999. The JWT validator checks required claims, clock skew and ordering.
+func ValidNumericDates(claims map[string]any) bool {
+	for _, key := range []string{"exp", "nbf", "iat"} {
+		raw, exists := claims[key]
+		if !exists {
+			continue
+		}
+		var seconds float64
+		switch n := raw.(type) {
+		case json.Number:
+			var err error
+			seconds, err = n.Float64()
+			if err != nil {
+				return false
+			}
+		case float64:
+			seconds = n
+		default:
+			return false
+		}
+		if !(seconds >= -62135596800 && seconds < 253402300800) {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidIdentityURI accepts absolute, unambiguous workload identities.

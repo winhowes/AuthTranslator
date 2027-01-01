@@ -90,6 +90,9 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 	if _, failed := claims["error"]; err != nil || claims["active"] != true || failed {
 		return false
 	}
+	if !authplugins.ValidNumericDates(claims) {
+		return false
+	}
 	if err := p.validator.Validate(jose.MapClaims(claims)); err != nil {
 		return false
 	}
