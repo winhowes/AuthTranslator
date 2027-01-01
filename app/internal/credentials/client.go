@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,14 +22,16 @@ func ValidEndpoint(u *url.URL) bool {
 	if u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		return false
 	}
-	return u.Scheme == "https" || u.Scheme == "http" &&
-		(strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())
+	return u.Scheme == "https" || loopbackHTTP(u)
 }
 
 // Do sends a single request without inheriting cookies or following redirects.
 // The caller owns the response body and must redact transport errors.
 func Do(client *http.Client, req *http.Request) (*http.Response, error) {
 	c := *client
+	if c.Transport == nil && loopbackHTTP(req.URL) {
+		c.Transport = loopbackTransport
+	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c.Jar = nil
 	return c.Do(req)
@@ -76,7 +77,7 @@ var metadataTransport = &http.Transport{IdleConnTimeout: 90 * time.Second, TLSHa
 
 func MetadataRequest(client *http.Client, req *http.Request) ([]byte, http.Header, error) {
 	c := *client
-	if c.Transport == nil {
+	if c.Transport == nil && !loopbackHTTP(req.URL) {
 		c.Transport = metadataTransport
 	}
 	return Request(&c, req)

@@ -71,7 +71,8 @@ func TestProviderBoundaries(t *testing.T) {
 func TestValidEndpoint(t *testing.T) {
 	for raw, want := range map[string]bool{
 		"https://example.org/path?signature=token": true, "http://127.0.0.1:1234": true,
-		"http://LOCALHOST": true, "http://[::1]": true, "http://example.org": false,
+		"http://LOCALHOST": true, "http://localhost.:8080": true, "http://[::1]": true,
+		"http://localhost.example": false, "http://example.org": false,
 		"ftp://127.0.0.1": false, "https://user:pass@example.org": false,
 		"https://example.org/#fragment": false, "https://:443": false,
 	} {
@@ -79,6 +80,51 @@ func TestValidEndpoint(t *testing.T) {
 		if err != nil || ValidEndpoint(u) != want {
 			t.Errorf("validity of %s, want %t (parse error %v)", raw, want, err)
 		}
+	}
+}
+
+func TestLoopbackOnly(t *testing.T) {
+	for address, ok := range map[string]bool{
+		"127.0.0.1:80": true, "127.0.1.2:6379": true, "[::1]:8000": true,
+		"[::ffff:127.0.0.1]:443": true, "localhost:80": false, "invalid": false,
+		"0.0.0.0:80": false, "192.0.2.1:6379": false, "[2001:db8::1]:443": false,
+	} {
+		err := LoopbackOnly("tcp", address, nil)
+		if (err == nil) != ok || err != nil && strings.Contains(err.Error(), address) {
+			t.Errorf("loopback check for %s: %v", address, err)
+		}
+	}
+}
+
+func TestLoopbackProviderConnections(t *testing.T) {
+	// A shared transport should pool local connections, while preserving
+	// the requested authority for virtual hosts and signed requests.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Peer", r.RemoteAddr)
+		io.WriteString(w, r.Host)
+	}))
+	defer srv.Close()
+	local := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+	client := &http.Client{Timeout: 2 * time.Second}
+	var peer string
+	for range 2 {
+		req, _ := http.NewRequest(http.MethodGet, local, nil)
+		body, hdr, err := Request(client, req)
+		if err != nil || string(body) != req.Host || hdr.Get("Peer") == "" ||
+			peer != "" && hdr.Get("Peer") != peer {
+			t.Fatal("local request or connection reuse failed", err)
+		}
+		peer = hdr.Get("Peer")
+	}
+	if client.Transport != nil || loopbackTransport.Proxy != nil {
+		t.Fatal("modified shared client or inherited proxy")
+	}
+	req, _ := http.NewRequest(http.MethodGet, local, nil)
+	client.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("custom"))}, nil
+	})
+	if body, _, err := Request(client, req); err != nil || string(body) != "custom" {
+		t.Fatal("overrode custom transport")
 	}
 }
 
@@ -139,6 +185,12 @@ func TestMetadataTransport(t *testing.T) {
 	data, _, err := MetadataRequest(c, req)
 	if string(data) != "ok" || err != nil || c.Transport != nil || metadataTransport.Proxy != nil {
 		t.Fatalf("expected a direct request without mutating the client: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, "http://metadata.invalid/", nil)
+	if _, _, err := MetadataRequest(c, req); !errors.Is(err, context.Canceled) || c.Transport != nil {
+		t.Fatal("lost cancellation or modified the shared client", err)
 	}
 }
 

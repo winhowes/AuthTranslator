@@ -9,6 +9,8 @@ import (
 	"net"
 	"strconv"
 	"time"
+
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 )
 
 // Limit and window are immutable for the lifetime of a limiter. Format
@@ -64,6 +66,9 @@ func (rl *RateLimiter) redisConn() (net.Conn, error) {
 		if cfg.tls != nil {
 			conn, err = tls.DialWithDialer(&d, "tcp", cfg.addr, cfg.tls)
 		} else {
+			if cfg.password != "" {
+				d.Control = credentials.LoopbackOnly
+			}
 			conn, err = d.Dial("tcp", cfg.addr)
 		}
 		if err != nil {

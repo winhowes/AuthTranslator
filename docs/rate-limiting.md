@@ -39,7 +39,9 @@ Use Redis to share limits across replicas. Choose one address source.
 - Set `-redis-addr cache:6379` for an unauthenticated server on a trusted network.
 - For credentials, use `-redis-addr-ref env:REDIS_URL` or `-redis-addr-ref file:/run/secrets/redis-url`. Keep the actual URL out of command arguments.
 
-A TLS URL looks like `rediss://proxy:password@cache.example.org:6379/3`. Supply a numeric port. Percent-encode reserved characters. Omit the username for password-only authentication. AuthTranslator requires TLS for [Redis credentials](https://redis.io/docs/latest/operate/oss_and_stack/management/security/) except on literal loopback addresses. Use `-redis-ca` for a private CA.
+A TLS URL looks like `rediss://proxy:password@cache.example.org:6379/3`. Supply a numeric port. Percent-encode reserved characters. Omit the username for password-only authentication. Use `-redis-ca` for a private CA.
+
+[Redis credentials](https://redis.io/docs/latest/operate/oss_and_stack/management/security/) require TLS except on `localhost` or a loopback IP. The proxy checks each resolved address before connecting without TLS.
 
 The proxy checks settings at startup and opens connections on demand. Restart to change the address, credentials or CA. Each operation has one deadline (`-redis-timeout`, default `5s`) covering setup and the command. **A runtime failure falls back to local limits** and logs `redis limiter failed, falling back to memory`. Check for this message on every replica.
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
@@ -87,8 +88,8 @@ func configureRedis(addr, ref, caFile string, timeout time.Duration) (*redisSett
 		if !ok || password == "" {
 			return nil, errors.New("missing Redis password")
 		}
-		if u.Scheme != "rediss" && !net.ParseIP(host).IsLoopback() {
-			return nil, errors.New("Redis credentials require rediss:// except on a loopback IP")
+		if u.Scheme != "rediss" && !credentials.LoopbackHost(host) {
+			return nil, errors.New("Redis credentials require rediss:// except on localhost or a loopback IP")
 		}
 		cfg.username, cfg.password = u.User.Username(), password
 	}

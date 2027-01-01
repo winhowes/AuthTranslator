@@ -88,7 +88,8 @@ func TestRateLimiterRedisAuthUsername(t *testing.T) {
 		checkFixedWindowCommand(t, br, fixedWindowKey, "1000")
 		c.Write([]byte(":1\r\n"))
 	}()
-	rl := testRedisLimiter(t, 1, time.Second, "", "redis://user:pw@"+ln.Addr().String(), "", time.Second)
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	rl := testRedisLimiter(t, 1, time.Second, "", "redis://user:pw@localhost:"+port, "", time.Second)
 	defer rl.Stop()
 	if !rl.Allow("k") {
 		t.Fatal("allow failed")

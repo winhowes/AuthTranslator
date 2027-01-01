@@ -2,7 +2,7 @@
 
 Choose `type: oauth2` for [service access](../examples/oauth-grants.yaml) or [caller delegation](../examples/delegated.yaml). Your application handles sign-in, consent and authorization-code callbacks.
 
-Use HTTPS for provider endpoints. Loopback HTTP works for local tests. Both directions default to `Authorization: Bearer <token>`. For raw credentials set `header` and `prefix: ""`.
+Use HTTPS for provider endpoints. For local HTTP tests, use `localhost` or a loopback IP. Local HTTP requests bypass environment proxies. Both directions default to `Authorization: Bearer <token>`. For raw credentials set `header` and `prefix: ""`.
 
 ## Verify incoming access tokens
 
