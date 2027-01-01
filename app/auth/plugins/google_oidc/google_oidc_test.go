@@ -377,7 +377,7 @@ func TestFetchKeysCacheControl(t *testing.T) {
 		keyCache.mu.Unlock()
 	}()
 
-	if err := fetchKeys(t.Context()); err != nil {
+	if _, err := getKey(t.Context(), kid); err != nil {
 		t.Fatal(err)
 	}
 	keyCache.mu.RLock()
@@ -418,23 +418,20 @@ func TestFetchKeysCacheControlInvalid(t *testing.T) {
 		keyCache.mu.Unlock()
 	}()
 
-	now := time.Now()
-	if err := fetchKeys(t.Context()); err != nil {
-		t.Fatal(err)
+	if key, err := getKey(t.Context(), kid); err != nil || key == nil {
+		t.Fatalf("could not use response for the current request: %v", err)
 	}
 	keyCache.mu.RLock()
-	_, ok := keyCache.keys[kid]
-	exp := keyCache.expiry
-	keyCache.mu.RUnlock()
-	if !ok {
-		t.Fatalf("expected key %s to be cached", kid)
-	}
-	if exp.Before(now.Add(59*time.Minute)) || exp.After(now.Add(time.Hour+time.Minute)) {
-		t.Fatalf("unexpected expiry %v", exp)
+	defer keyCache.mu.RUnlock()
+	if len(keyCache.keys) != 0 || keyCache.expiry.After(time.Now()) {
+		t.Error("a malformed freshness directive allowed cached reuse")
 	}
 }
 
 func TestParseAndVerifyBadHeaders(t *testing.T) {
+	oldClient := HTTPClient
+	HTTPClient = &http.Client{Transport: &failTransport{}}
+	t.Cleanup(func() { HTTPClient = oldClient })
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","kid":"k"}`))
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"aud":"a"}`))
 	tok := header + "." + payload + ".sig"
@@ -536,7 +533,7 @@ func TestFetchKeysExpiresHeader2(t *testing.T) {
 		keyCache.mu.Unlock()
 	}()
 
-	if err := fetchKeys(t.Context()); err != nil {
+	if _, err := getKey(t.Context(), kid); err != nil {
 		t.Fatal(err)
 	}
 	keyCache.mu.RLock()
@@ -766,7 +763,7 @@ func TestFetchKeysInvalidJSON(t *testing.T) {
 	oldClient := HTTPClient
 	HTTPClient = ts.Client()
 	defer func() { HTTPClient = oldClient }()
-	if err := fetchKeys(t.Context()); err == nil {
+	if _, _, err := fetchKeys(t.Context()); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -863,7 +860,7 @@ func TestFetchKeysInvalidKeyData(t *testing.T) {
 	keyCache.keys = nil
 	keyCache.expiry = time.Time{}
 	keyCache.mu.Unlock()
-	if err := fetchKeys(t.Context()); err == nil {
+	if _, _, err := fetchKeys(t.Context()); err == nil {
 		t.Fatal("accepted an unusable key set")
 	}
 	keyCache.mu.RLock()
@@ -962,7 +959,7 @@ func TestFetchKeysBadExponent(t *testing.T) {
 	keyCache.keys = nil
 	keyCache.expiry = time.Time{}
 	keyCache.mu.Unlock()
-	if err := fetchKeys(t.Context()); err == nil {
+	if _, _, err := fetchKeys(t.Context()); err == nil {
 		t.Fatal("accepted an unusable key set")
 	}
 	keyCache.mu.RLock()
@@ -990,7 +987,7 @@ func TestFetchKeysBodyError(t *testing.T) {
 	keyCache.keys = nil
 	keyCache.expiry = time.Time{}
 	keyCache.mu.Unlock()
-	if err := fetchKeys(t.Context()); err == nil {
+	if _, _, err := fetchKeys(t.Context()); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -1016,7 +1013,7 @@ func TestFetchKeysExpiresHeader(t *testing.T) {
 	keyCache.keys = nil
 	keyCache.expiry = time.Time{}
 	keyCache.mu.Unlock()
-	if err := fetchKeys(t.Context()); err != nil {
+	if _, err := getKey(t.Context(), "exp"); err != nil {
 		t.Fatal(err)
 	}
 	keyCache.mu.RLock()
@@ -1165,7 +1162,7 @@ func TestGoogleKeyEndpointBoundaries(t *testing.T) {
 	oldURL, oldClient := CertsURL, HTTPClient
 	defer func() { CertsURL, HTTPClient = oldURL, oldClient }()
 	CertsURL = "://"
-	if err := fetchKeys(t.Context()); err == nil {
+	if _, _, err := fetchKeys(t.Context()); err == nil {
 		t.Fatal("accepted a malformed key URL")
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -1201,7 +1198,7 @@ func TestGoogleKeyEndpointBoundaries(t *testing.T) {
 	HTTPClient = ts.Client()
 	for _, path := range []string{"/redirect", "/failure", "/oversized", "/wrong-alg", "/weak"} {
 		CertsURL = ts.URL + path
-		if err := fetchKeys(t.Context()); err == nil {
+		if _, _, err := fetchKeys(t.Context()); err == nil {
 			t.Errorf("accepted %s", path)
 		}
 	}
@@ -1210,8 +1207,6 @@ func TestGoogleKeyEndpointBoundaries(t *testing.T) {
 	keyCache.keys = nil
 	keyCache.mu.Unlock()
 	defer func() { keyCache.mu.Lock(); keyCache.keys, keyCache.expiry = keys, expiry; keyCache.mu.Unlock() }()
-	fetchGate <- struct{}{}
-	defer func() { <-fetchGate }()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := getKey(ctx, "waiting"); err != context.Canceled {
@@ -1257,6 +1252,223 @@ func TestGoogleMetadataBurst(t *testing.T) {
 		wg.Wait()
 		if n := hits.Load(); n != 1 {
 			t.Fatalf("64 calls made %d provider requests", n)
+		}
+	})
+}
+
+func TestGoogleSigningKeyRotation(t *testing.T) {
+	previous, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	payload := jwksForKey(&next.PublicKey, "new")
+	googleKeyTransport(t, func(_ *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return signingKeysReply(payload, "public, max-age=3600"), nil
+	})
+	keyCache.keys = map[string]*rsa.PublicKey{"old": &previous.PublicKey}
+	keyCache.expiry = time.Now().Add(time.Hour)
+	expires := time.Now().Add(time.Hour).Unix()
+	token := makeToken("app", "alice", expires, next, "new")
+	if !googleAccepts(t, token, "app") {
+		t.Fatalf("new key rejected during rotation after %d fetches", calls.Load())
+	}
+	if googleAccepts(t, makeToken("app", "alice", expires, previous, "old"), "app") {
+		t.Fatal("retired key still accepted")
+	}
+	for n := range 64 {
+		if _, err := getKey(t.Context(), fmt.Sprintf("unknown-key-%d", n)); err == nil {
+			t.Fatal("accepted an unknown key")
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected one set refresh during rotation, got %d", calls.Load())
+	}
+}
+
+func TestGoogleKeyFreshness(t *testing.T) {
+	now := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	format := func(delta time.Duration) string { return now.Add(delta).Format(http.TimeFormat) }
+	for _, tc := range []struct {
+		name    string
+		headers http.Header
+		want    time.Duration
+	}{
+		{"default", nil, time.Hour},
+		{"age", http.Header{"Cache-Control": {`public, MAX-AGE = "900"`}, "Age": {"60"}}, 840 * time.Second},
+		{"date", http.Header{"Cache-Control": {"max-age=120"}, "Date": {format(-time.Minute)}, "Age": {"10"}}, time.Minute},
+		{"expiry", http.Header{"Expires": {format(10 * time.Minute)}, "Age": {"45"}}, 555 * time.Second},
+		{"precedence", http.Header{"Cache-Control": {"max-age=80"}, "Expires": {format(time.Hour)}}, 80 * time.Second},
+		{"bounded", http.Header{"Cache-Control": {"max-age=4294967295"}}, 24 * time.Hour},
+		{"no cache", http.Header{"Cache-Control": {"max-age=1000", "No-Cache"}}, 0},
+		{"no store", http.Header{"Cache-Control": {"NO-STORE, public"}}, 0},
+		{"zero", http.Header{"Cache-Control": {"max-age=0"}}, 0},
+		{"stale", http.Header{"Cache-Control": {"max-age=120"}, "Age": {"120"}}, 0},
+		{"conflict", http.Header{"Cache-Control": {"max-age=15", "max-age=120"}}, 0},
+		{"overflow", http.Header{"Cache-Control": {"max-age=99999999999999999"}}, 0},
+		{"partial", http.Header{"Cache-Control": {"max-age=120oops"}}, 0},
+		{"invalid age", http.Header{"Age": {"oops"}}, 0},
+		{"repeated age", http.Header{"Age": {"1", "3"}}, 0},
+		{"invalid expires", http.Header{"Expires": {"0"}}, 0},
+		{"repeated expires", http.Header{"Expires": {format(time.Minute), format(time.Hour)}}, 0},
+		{"past", http.Header{"Expires": {format(-time.Second)}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := keyExpiry(tc.headers, now, now).Sub(now); got != tc.want {
+				t.Errorf("lifetime %s, want %s", got, tc.want)
+			}
+		})
+	}
+	if got := keyExpiry(http.Header{"Age": {"40"}, "Cache-Control": {"max-age=60"}}, now.Add(-2*time.Second), now); !got.Equal(now.Add(18 * time.Second)) {
+		t.Error("network latency was not counted")
+	}
+}
+
+func googleKeyTransport(t *testing.T, transport metadataRoundTrip) {
+	t.Helper()
+	oldClient, oldURL := HTTPClient, CertsURL
+	HTTPClient = &http.Client{Transport: transport}
+	CertsURL = "https://keys.example.test/certs"
+	keyCache.mu.Lock()
+	keys, expiry, miss := keyCache.keys, keyCache.expiry, keyCache.nextMiss
+	keyCache.keys, keyCache.expiry, keyCache.nextMiss = nil, time.Time{}, time.Time{}
+	keyCache.mu.Unlock()
+	t.Cleanup(func() {
+		HTTPClient, CertsURL = oldClient, oldURL
+		keyCache.mu.Lock()
+		keyCache.keys, keyCache.expiry, keyCache.nextMiss = keys, expiry, miss
+		keyCache.mu.Unlock()
+	})
+}
+
+func signingKeysReply(jwks, cc string) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Cache-Control": {cc}}, Body: io.NopCloser(strings.NewReader(jwks))}
+}
+
+func TestGoogleKeyRevalidation(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks := jwksForKey(&key.PublicKey, "known")
+	record := strings.TrimSuffix(strings.TrimPrefix(jwks, `{"keys":[`), "]}")
+	duplicate := `{"keys":[` + record + "," + record + `]}`
+	calls := 0
+	googleKeyTransport(t, func(*http.Request) (*http.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			return signingKeysReply(duplicate, "max-age=3600"), nil
+		case 2, 3:
+			return signingKeysReply(jwks, "max-age=3600, no-store"), nil
+		case 4:
+			return signingKeysReply(jwks, "max-age=60"), nil
+		default:
+			return nil, fmt.Errorf("provider unavailable")
+		}
+	})
+	if _, err := getKey(t.Context(), "known"); err == nil {
+		t.Fatal("ambiguous key set accepted")
+	}
+	for range 2 {
+		if _, err := getKey(t.Context(), "known"); err != nil {
+			t.Fatal(err)
+		}
+		if keyCache.keys != nil {
+			t.Fatal("retained a no-store key set")
+		}
+	}
+	if _, err := getKey(t.Context(), "missing"); err != errUnknownKey {
+		t.Fatalf("expected missing key, got %v", err)
+	}
+	if _, err := refreshKey(t.Context(), "known"); err != nil {
+		t.Fatal("lost completed refresh")
+	}
+	if _, err := getKey(t.Context(), "other"); err != errUnknownKey || calls != 4 {
+		t.Fatal("refetched for an unknown key during cooldown")
+	}
+	keyCache.nextMiss = time.Now().Add(-time.Second)
+	if _, err := getKey(t.Context(), "missing"); err == nil || calls != 5 {
+		t.Fatal("miss after cooldown did not attempt refresh")
+	}
+	if _, err := getKey(t.Context(), "other"); err != errUnknownKey || calls != 5 {
+		t.Fatal("retry storm after failed rotation refresh")
+	}
+	if _, err := getKey(t.Context(), "known"); err != nil || calls != 5 {
+		t.Fatal("early refresh discarded a fresh known key")
+	}
+	keyCache.expiry = time.Now().Add(-time.Second)
+	if _, err := getKey(t.Context(), "known"); err == nil || calls != 6 {
+		t.Fatal("accepted a stale key after failed refresh")
+	}
+}
+
+func TestGoogleConcurrentKeyRefresh(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks := jwksForKey(&key.PublicKey, "shared")
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		started := make(chan struct{})
+		release := make(chan struct{})
+		googleKeyTransport(t, func(r *http.Request) (*http.Response, error) {
+			switch calls.Add(1) {
+			case 1:
+				close(started)
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			case 2:
+				<-release
+				return signingKeysReply(jwks, "max-age=900"), nil
+			default:
+				return nil, fmt.Errorf("redundant refresh")
+			}
+		})
+		lookup := func(ctx context.Context, result chan<- error) {
+			got, err := getKey(ctx, "shared")
+			if err == nil && !key.PublicKey.Equal(got) {
+				err = fmt.Errorf("wrong key")
+			}
+			result <- err
+		}
+		first, cancelFirst := context.WithCancel(t.Context())
+		defer cancelFirst()
+		owner := make(chan error, 1)
+		go lookup(first, owner)
+		<-started
+		const workers = 64
+		results := make(chan error, workers)
+		for range workers {
+			go lookup(t.Context(), results)
+		}
+		waiting, cancel := context.WithCancel(t.Context())
+		waiter := make(chan error, 1)
+		go lookup(waiting, waiter)
+		synctest.Wait()
+		cancel()
+		if err := <-waiter; err != context.Canceled {
+			t.Fatal("waiter did not cancel", err)
+		}
+		cancelFirst()
+		if err := <-owner; err != context.Canceled {
+			t.Fatal("owner did not cancel", err)
+		}
+		synctest.Wait()
+		close(release)
+		for range workers {
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("expected one canceled and one shared refresh, got %d", calls.Load())
 		}
 	})
 }
