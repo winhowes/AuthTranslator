@@ -671,8 +671,13 @@ func (rl *RateLimiter) bucketWait(needed float64, elapsed time.Duration) time.Du
 	if needed <= 0 || rl.window <= 0 {
 		return 0
 	}
-	refill := time.Duration(math.Ceil(needed * float64(rl.window) / float64(rl.limit)))
-	return max(0, refill-elapsed)
+	refill := math.Ceil(needed * float64(rl.window) / float64(rl.limit))
+	// One full window always suffices. The largest valid duration rounds
+	// to 1<<63 in float64, outside the range of a time.Duration.
+	if refill >= float64(rl.window) {
+		return max(0, rl.window-elapsed)
+	}
+	return max(0, time.Duration(refill)-elapsed)
 }
 
 // Apply a fresh deadline on every checkout, including pooled connections.
@@ -762,6 +767,14 @@ end
 if n <= tonumber(ARGV[2]) then return 1 end
 return -math.max(1, ttl)`
 
+// A separate read-only RetryAfter query must check capacity as well as
+// expiration. For an orphaned counter the next decision restores a full TTL.
+const redisFixedWait = `local count = redis.call("GET", KEYS[1])
+if not count or tonumber(count) < tonumber(ARGV[1]) then return 0 end
+local ttl = redis.call("PTTL", KEYS[1])
+if ttl == -1 then return tonumber(ARGV[2]) end
+return math.max(1, ttl)`
+
 // Use Redis time for both kinds of bucket. The stored amount is available
 // tokens or the current leaky-bucket level. Keep the v1 timestamp in Unix
 // nanoseconds but do the arithmetic in exact whole microseconds. Denied
@@ -848,9 +861,9 @@ func (rl *RateLimiter) retryAfterRedis(key string) (time.Duration, error) {
 		rl.releaseRedis(conn, err)
 		return wait, err
 	}
-	ttlMS, err := redisCmdInt(conn, "PTTL", key)
+	ttlMS, err := redisCmdInt(conn, "EVAL", redisFixedWait, "1", key, strconv.Itoa(rl.limit), redisWindowMillis(rl.window))
 	rl.releaseRedis(conn, err)
-	return redisDelay(int64(ttlMS)), err
+	return redisDelay(ttlMS), err
 }
 
 // Bound rate-limit reply lines and bulk payloads before allocation.
@@ -912,12 +925,12 @@ func redisReply(conn net.Conn, bulk bool, args ...string) (string, error) {
 	}
 }
 
-func redisCmdInt(conn net.Conn, args ...string) (int, error) {
+func redisCmdInt(conn net.Conn, args ...string) (int64, error) {
 	value, err := redisReply(conn, false, args...)
 	if err != nil {
 		return 0, err
 	}
-	return strconv.Atoi(value)
+	return strconv.ParseInt(value, 10, 64)
 }
 
 func redisCmdString(conn net.Conn, args ...string) (string, error) {
@@ -1212,8 +1225,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		metrics.IncRateLimit(integ.Name)
 		metrics.IncInternalResponse(integ.Name, http.StatusTooManyRequests, internalReasonCallerRateLimited)
 		if d > 0 {
-			secs := int(math.Ceil(d.Seconds()))
-			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			w.Header().Set("Retry-After", retrySeconds(d))
 		}
 		w.Header().Set(upstreamErrorHeader, "false")
 		w.Header().Set(errorReasonHeader, "caller rate limited")
@@ -1226,8 +1238,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		metrics.IncRateLimit(integ.Name)
 		metrics.IncInternalResponse(integ.Name, http.StatusTooManyRequests, internalReasonIntegrationRateLimited)
 		if d > 0 {
-			secs := int(math.Ceil(d.Seconds()))
-			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			w.Header().Set("Retry-After", retrySeconds(d))
 		}
 		w.Header().Set(upstreamErrorHeader, "false")
 		w.Header().Set(errorReasonHeader, "integration rate limited")
@@ -1365,6 +1376,11 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	proxy.ServeHTTP(rec, r)
 	logger.Info("upstream response", "integration", integ.Name, "status", rec.status)
+}
+
+// Round a positive delay up without overflowing or losing subsecond precision.
+func retrySeconds(d time.Duration) string {
+	return strconv.FormatInt(int64((d-1)/time.Second)+1, 10)
 }
 
 func integrationRateLimitKey(integrationName, callerKey string) string {

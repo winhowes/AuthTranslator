@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"strings"
@@ -271,6 +272,42 @@ func TestLeakyBucketPartialLeak(t *testing.T) {
 	}
 }
 
+func TestRetrySeconds(t *testing.T) {
+	for delay, want := range map[time.Duration]string{
+		1:                       "1",
+		time.Second:             "1",
+		time.Second + 1:         "2",
+		(1<<32)*time.Second + 1: "4294967297",
+		math.MaxInt64:           "9223372037",
+	} {
+		if got := retrySeconds(delay); got != want {
+			t.Fatalf("retry after %v = %s, want %s", delay, got, want)
+		}
+	}
+}
+
+func TestRetryAfterMaximumWindow(t *testing.T) {
+	for _, strategy := range []string{"fixed_window", "token_bucket", "leaky_bucket"} {
+		t.Run(strategy, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const window = time.Duration(math.MaxInt64)
+				rl := NewRateLimiter(1, window, strategy)
+				t.Cleanup(rl.Stop)
+				if !rl.Allow("k") {
+					t.Fatal("initial request denied")
+				}
+				if ok, wait := rl.allowWithRetry("k"); ok || wait != window {
+					t.Fatalf("allowed=%v wait=%s, want a full window", ok, wait)
+				}
+				time.Sleep(time.Second)
+				if wait := rl.RetryAfter("k"); wait != window-time.Second {
+					t.Fatalf("remaining wait %s", wait)
+				}
+			})
+		})
+	}
+}
+
 func TestRetryAfterFixedWindow(t *testing.T) {
 	rl := NewRateLimiter(1, 50*time.Millisecond, "")
 	t.Cleanup(rl.Stop)
@@ -432,7 +469,7 @@ func TestRetryAfterRedisPath(t *testing.T) {
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != rl.redisKey("k") {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != rl.redisKey("k") {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -598,7 +635,16 @@ func TestRedisSharedWindows(t *testing.T) {
 			t.Cleanup(first.Stop)
 			t.Cleanup(second.Stop)
 			key := strategy + ":caller"
-			if !first.Allow(key) || !second.Allow(key) || first.Allow(key) {
+			if wait, err := first.retryAfterRedis(first.redisKey(key)); err != nil || wait != 0 || db.Exists(first.redisKey(key)) {
+				t.Fatalf("wait for unused key = %v, err = %v, keys = %v", wait, err, db.Keys())
+			}
+			if !first.Allow(key) {
+				t.Fatal("first request denied")
+			}
+			if wait := second.RetryAfter(key); wait != 0 {
+				t.Fatalf("reported %v wait with one of two requests left", wait)
+			}
+			if !second.Allow(key) || first.Allow(key) {
 				t.Fatal("two instances did not share one limit")
 			}
 			if len(s.DB(0).Keys()) != 0 || db.TTL(first.redisKey(key)) != window {
@@ -630,6 +676,9 @@ func TestRedisSharedWindows(t *testing.T) {
 	t.Cleanup(rl.Stop)
 	if err := db.Set(rl.redisKey(key), "2"); err != nil {
 		t.Fatal(err)
+	}
+	if rl.RetryAfter(key) != window || db.TTL(rl.redisKey(key)) != 0 {
+		t.Fatal("read-only wait did not predict the repaired window")
 	}
 	if rl.Allow(key) || rl.RetryAfter(key) != window {
 		t.Fatal("failed to restore missing expiration")

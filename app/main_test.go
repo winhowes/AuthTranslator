@@ -1052,7 +1052,7 @@ func TestRetryAfterRedisErrorResponse(t *testing.T) {
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1078,7 +1078,7 @@ func TestRetryAfterRedisTTL(t *testing.T) {
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1125,7 +1125,7 @@ func TestRetryAfterRedisPoolFullClosesConnection(t *testing.T) {
 			close(done)
 		}()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1154,7 +1154,7 @@ func TestRetryAfterRedisPoolFullClosesConnection(t *testing.T) {
 	}
 }
 
-func TestRetryAfterRedisNoTTL(t *testing.T) {
+func TestRetryAfterRedisClampsNegativeTTL(t *testing.T) {
 	rl := testRedisLimiter(t, 1, time.Second, "", "127.0.0.1:1", "", time.Second)
 	t.Cleanup(rl.Stop)
 
@@ -1164,7 +1164,7 @@ func TestRetryAfterRedisNoTTL(t *testing.T) {
 	go func() {
 		defer func() { srv.Close(); close(done) }()
 		br := bufio.NewReader(srv)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1208,7 +1208,7 @@ func TestRetryAfterRedisNoPool(t *testing.T) {
 			return
 		}
 		br := bufio.NewReader(conn)
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 		}
 		conn.Write([]byte(":0\r\n"))
@@ -1252,7 +1252,7 @@ func TestRetryAfterRedisAuth(t *testing.T) {
 			return
 		}
 		c.Write([]byte("+OK\r\n"))
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
@@ -1298,7 +1298,7 @@ func TestRetryAfterRedisPasswordOnlyAuth(t *testing.T) {
 			return
 		}
 		c.Write([]byte("+OK\r\n"))
-		if cmd, args := parseRedisCommand(t, br); cmd != "PTTL" || args[0] != "k" {
+		if cmd, args := parseRedisCommand(t, br); cmd != "EVAL" || len(args) != 5 || args[0] != redisFixedWait || args[2] != "k" {
 			t.Errorf("unexpected command %s %v", cmd, args)
 			return
 		}
