@@ -9,22 +9,20 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
+	"github.com/winhowes/AuthTranslator/app/internal/tlsconfig"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
-
-const providerTimeout = 5 * time.Second
 
 // HTTPClient is the default for providers without custom TLS settings.
 // Each custom trust bundle or client certificate gets its own transport.
 // Endpoint redirects are always disabled.
-var HTTPClient = &http.Client{Timeout: providerTimeout}
+var HTTPClient = &http.Client{Timeout: credentials.ProviderTimeout}
 
 type assertionConfig struct {
 	jwt.SigningOptions
@@ -54,11 +52,8 @@ type clientParams struct {
 	ClientSecret    string           `json:"client_secret"`
 	ClientAuth      string           `json:"client_auth"`
 	ClientAssertion *assertionConfig `json:"client_assertion"`
-	TLSCA           string           `json:"tls_ca"`
-	TLSCert         string           `json:"tls_cert"`
-	TLSKey          string           `json:"tls_key"`
-	tlsClient       func() (*http.Client, error)
-	signer          *jwt.Signer
+	tlsconfig.Provider
+	signer *jwt.Signer
 }
 
 func validEndpoint(endpoint string) bool {
@@ -121,16 +116,15 @@ func (c *clientParams) prepare(endpoint string) error {
 	default:
 		return errors.New("unsupported client_auth")
 	}
-	return c.prepareTLS(endpoint)
+	return c.ConfigureTLS(endpoint)
 }
 
 func (c *clientParams) SecretRefs() []string {
 	var refs []string
-	for _, ref := range []string{c.ClientSecret, c.TLSCA, c.TLSCert, c.TLSKey} {
-		if ref != "" {
-			refs = append(refs, ref)
-		}
+	if c.ClientSecret != "" {
+		refs = append(refs, c.ClientSecret)
 	}
+	refs = append(refs, c.Provider.SecretRefs()...)
 	if c.ClientAssertion != nil {
 		refs = append(refs, c.ClientAssertion.Secrets...)
 	}
@@ -156,9 +150,9 @@ type providerRequest struct {
 
 func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url.Values) (providerRequest, error) {
 	client := HTTPClient
-	if c.tlsClient != nil {
+	if c.TLSClient != nil {
 		var err error
-		client, err = c.tlsClient()
+		client, err = c.TLSClient()
 		if err != nil {
 			return providerRequest{}, err
 		}

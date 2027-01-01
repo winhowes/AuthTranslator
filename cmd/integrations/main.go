@@ -150,7 +150,7 @@ func preserveCallerOptions(current, replacement []plugins.AuthPluginConfig) {
 }
 
 // Never carry client credentials, assertions or trust roots to a new
-// introspection endpoint. To change a single reference in place use rotate.
+// key set or introspection endpoint. To change a reference in place use rotate.
 func callerSourceField(key string) bool {
 	for _, field := range []string{"secrets", "jwks_url", "introspection_url", "client_id", "client_secret", "client_auth", "client_assertion", "tls_ca", "tls_cert", "tls_key"} {
 		if strings.EqualFold(key, field) {

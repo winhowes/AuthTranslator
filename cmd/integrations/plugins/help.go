@@ -16,12 +16,14 @@ func (f *presetFlags) usage() {
 		source
 		credentials
 		introspection
+		providerTLS
 		claims
 		browser
 	)
 	titles := [...]string{
 		"Route", "Upstream authentication", "Caller authentication (choose one)",
-		"Caller credentials", "Introspection client", "JWT and introspection checks", "Browser WebSockets",
+		"Caller credentials", "Introspection client", "Provider TLS (JWKS or introspection)",
+		"JWT and introspection checks", "Browser WebSockets",
 	}
 	if f.webhookFlag == "" {
 		titles[source] = "Caller authentication (optional, choose one)"
@@ -36,7 +38,9 @@ func (f *presetFlags) usage() {
 			group = source
 		case opt.Name == "caller-header" || opt.Name == "caller-prefix" || opt.Name == "caller-id" || opt.Name == "caller-algorithm":
 			group = credentials
-		case slices.ContainsFunc(introspectionOptions, func(o providerOption) bool { return opt.Name == o.name }):
+		case strings.HasPrefix(opt.Name, "caller-tls-"):
+			group = providerTLS
+		case slices.ContainsFunc(providerOptions, func(o providerOption) bool { return opt.Name == o.name }):
 			group = introspection
 		case strings.HasPrefix(opt.Name, "caller-"):
 			group = claims

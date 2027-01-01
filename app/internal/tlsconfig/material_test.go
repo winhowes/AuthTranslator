@@ -4,9 +4,11 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
 )
 
@@ -47,4 +49,44 @@ func TestSnapshotTLSMaterial(t *testing.T) {
 		_, err = ClientCertificate(refs[0], refs[1])
 		rejected(err)
 	}
+	t.Run("provider", func(t *testing.T) {
+		var provider Provider
+		if err := provider.ConfigureTLS("http://localhost"); err != nil || provider.TLSClient != nil || provider.PrepareProvider() != nil || len(provider.SecretRefs()) != 0 {
+			t.Fatal("unexpected provider settings without TLS material")
+		}
+		provider.CloseIdleConnections()
+		for _, invalid := range []Provider{{TLSCert: crt}, {TLSKey: k}, {TLSCA: crt}} {
+			if invalid.ConfigureTLS("http://localhost") == nil {
+				t.Fatal("accepted partial or insecure TLS settings")
+			}
+		}
+		for _, broken := range []Provider{{TLSCA: bad}, {TLSCert: crt, TLSKey: bad}} {
+			if err := broken.ConfigureTLS(s.URL); err != nil {
+				t.Fatal("read secrets while parsing", err)
+			}
+			rejected(broken.PrepareProvider())
+			broken.CloseIdleConnections()
+		}
+		provider = Provider{TLSCA: crt, TLSCert: crt, TLSKey: k}
+		if err := provider.ConfigureTLS(s.URL); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(provider.SecretRefs(), []string{crt, crt, k}) {
+			t.Fatal("missing TLS material")
+		}
+		if err := provider.PrepareProvider(); err != nil {
+			t.Fatal(err)
+		}
+		defer provider.CloseIdleConnections()
+		t.Setenv("AT_TLS_CERT", "updated")
+		client, err := provider.TLSClient()
+		if err != nil || client.Timeout != credentials.ProviderTimeout || client.Transport == nil {
+			t.Fatal("TLS client changed after preparation")
+		}
+		resp, err := client.Get(s.URL)
+		if err != nil {
+			t.Fatal("did not retain private CA", err)
+		}
+		resp.Body.Close()
+	})
 }

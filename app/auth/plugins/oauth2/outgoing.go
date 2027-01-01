@@ -334,7 +334,7 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 	// A single-use grant can be consumed as soon as the POST arrives.
 	// Keep queueing and secret resolution cancelable, then give the
 	// exchange its own deadline and share its outcome with all waiters.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentials.ProviderTimeout)
 	defer cancel()
 	exchange.request = exchange.request.WithContext(ctx)
 	token, err := requestToken(exchange, cfg)

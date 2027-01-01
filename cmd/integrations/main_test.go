@@ -776,6 +776,15 @@ func TestRotateAuthReferences(t *testing.T) {
     incoming_auth: &callers
       - type: token
         params: {caller_id: "env:OLD", Header: X-Client, Secrets: [env:OLD, env:OVERLAP]}
+      - type: jwt
+        params:
+          jwks_url: https://id.example.org/keys
+          algorithm: RS256
+          issuer: env:OLD
+          audience: app
+          tls_ca: env:OLD
+          tls_cert: env:OLD
+          tls_key: env:OLD
     outgoing_auth: []
   - name: svc
     destination: wss://tenant.example.org/connect
@@ -838,6 +847,9 @@ func TestRotateAuthReferences(t *testing.T) {
 	const replacement = "file:/run/secrets/new"
 	route := expected[1]
 	route.IncomingAuth[0].Params["Secrets"].([]any)[0] = replacement
+	for _, field := range []string{"tls_ca", "tls_cert", "tls_key"} {
+		route.IncomingAuth[1].Params[field] = replacement
+	}
 	auth := route.OutgoingAuth
 	auth[0].Params["secrets"].([]any)[1] = replacement
 	for _, key := range []string{"Client_Secret", "tls_ca", "tls_cert", "tls_key", "actor_token", "subject_token"} {
@@ -859,7 +871,7 @@ func TestRotateAuthReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := captureOutput(func() { err = rotate(args) })
-	if err != nil || !strings.Contains(out, "Updated 13 secret references on svc") {
+	if err != nil || !strings.Contains(out, "Updated 16 secret references on svc") {
 		t.Fatalf("rotate: %v %q", err, out)
 	}
 	got, err := readConfig()
@@ -909,7 +921,7 @@ func TestDelegatedRouteUpdate(t *testing.T) {
 		key, issuer, header, prefix string
 	}{
 		{nil, "old", "original", "X-Auth", "JWT "},
-		{[]string{"-caller-jwks-url", "https://id.example/keys", "-caller-algorithm", "RS256", "-caller-issuer", "original", "-caller-audience", "proxy"}, "remote", "original", "X-Auth", "JWT "},
+		{[]string{"-caller-jwks-url", "https://id.example/keys", "-caller-tls-ca", "env:CA", "-caller-tls-cert", "env:CERT", "-caller-tls-key", "env:KEY", "-caller-algorithm", "RS256", "-caller-issuer", "original", "-caller-audience", "proxy"}, "remote", "original", "X-Auth", "JWT "},
 		{nil, "remote", "original", "X-Auth", "JWT "},
 		{[]string{"-caller-jwt-key", "file:/new.pem", "-caller-algorithm", "RS256"}, "new", "original", "X-Auth", "JWT "},
 		{[]string{"-caller-jwt-key", "file:/new.pem", "-caller-algorithm", "RS256", "-caller-header", "X-Other", "-caller-issuer", "updated"}, "new", "updated", "X-Other", ""},
@@ -928,6 +940,7 @@ func TestDelegatedRouteUpdate(t *testing.T) {
 		if tc.key == "remote" {
 			delete(want, "secrets")
 			want["jwks_url"] = "https://id.example/keys"
+			want["tls_ca"], want["tls_cert"], want["tls_key"] = "env:CA", "env:CERT", "env:KEY"
 		}
 		if got := list[0].IncomingAuth[0]; got.Type != "jwt" || !reflect.DeepEqual(got.Params, want) {
 			t.Fatalf("wrong verification settings: %#v", got)

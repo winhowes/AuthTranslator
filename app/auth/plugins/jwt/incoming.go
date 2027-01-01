@@ -12,6 +12,7 @@ import (
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/internal/jwks"
+	"github.com/winhowes/AuthTranslator/app/internal/tlsconfig"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
@@ -19,6 +20,7 @@ import (
 type inParams struct {
 	authplugins.WebSocketSource
 	authplugins.CallerClaims
+	tlsconfig.Provider
 	Secrets                   []string `json:"secrets"`
 	JWKSURL                   string   `json:"jwks_url"`
 	Algorithm                 string   `json:"algorithm"`
@@ -48,7 +50,7 @@ func (j *JWTAuth) Name() string             { return "jwt" }
 func (j *JWTAuth) RequiredParams() []string { return []string{"algorithm"} }
 func (j *JWTAuth) OptionalParams() []string {
 	return []string{
-		"secrets", "jwks_url", "issuer", "audience", "require_exp", "leeway",
+		"secrets", "jwks_url", "tls_ca", "tls_cert", "tls_key", "issuer", "audience", "require_exp", "leeway",
 		"header", "prefix", "websocket_cookie", "websocket_origins",
 		"caller_claim", "required_claims", "scope_claim", "required_scopes", "require_certificate_binding",
 	}
@@ -99,6 +101,9 @@ func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
 // Bind remote keys to the issuer, a recipient check and one asymmetric method.
 func (p *inParams) prepareKeys(params map[string]any) error {
 	if !authplugins.HasParam(params, "jwks_url") && len(p.Secrets) > 0 {
+		if authplugins.HasParam(params, "tls_ca") || authplugins.HasParam(params, "tls_cert") || authplugins.HasParam(params, "tls_key") {
+			return errors.New("provider TLS settings require jwks_url")
+		}
 		return nil
 	}
 	if p.JWKSURL == "" || authplugins.HasParam(params, "secrets") {
@@ -115,7 +120,10 @@ func (p *inParams) prepareKeys(params map[string]any) error {
 	if err != nil || !credentials.ValidEndpoint(u) || !endpoint.ValidAuthority(u, strings.TrimSuffix(u.Hostname(), ".")) || strings.Contains(p.JWKSURL, "#") {
 		return errors.New("jwks_url requires an HTTPS or loopback HTTP endpoint without credentials or a fragment")
 	}
-	p.published = jwks.New(p.JWKSURL, p.Algorithm)
+	if err := p.ConfigureTLS(p.JWKSURL); err != nil {
+		return err
+	}
+	p.published = jwks.NewWithClient(p.JWKSURL, p.Algorithm, p.TLSClient)
 	return nil
 }
 

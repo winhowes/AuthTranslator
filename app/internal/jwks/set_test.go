@@ -23,9 +23,9 @@ type roundTrip func(*http.Request) (*http.Response, error)
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func testSet(f roundTrip) *Set {
-	s := New("https://keys.example.test/certs", "RS256")
-	s.client.Transport = f
-	return s
+	return NewWithClient("https://keys.example.test/certs", "RS256", func() (*http.Client, error) {
+		return &http.Client{Transport: f}, nil
+	})
 }
 
 func jwksForKey(pub *rsa.PublicKey, kid string) string {
@@ -206,6 +206,12 @@ func TestConcurrentKeyRefresh(t *testing.T) {
 }
 
 func TestKeyEndpointBoundaries(t *testing.T) {
+	unavailable := NewWithClient("https://keys.example.test", "RS256", func() (*http.Client, error) {
+		return nil, io.ErrUnexpectedEOF
+	})
+	if _, err := unavailable.Lookup(t.Context(), "issuer"); err != io.ErrUnexpectedEOF {
+		t.Fatalf("provider setup failure lost: %v", err)
+	}
 	if _, err := New("://", "RS256").Lookup(t.Context(), "missing"); err == nil {
 		t.Fatal("accepted malformed endpoint")
 	}

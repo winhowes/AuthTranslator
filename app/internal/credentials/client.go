@@ -16,6 +16,9 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
+// ProviderTimeout bounds a single request for tokens or signing keys.
+const ProviderTimeout = 5 * time.Second
+
 // ValidEndpoint accepts HTTPS and local development services. Fixed cloud
 // metadata endpoints have their own network requirements.
 func ValidEndpoint(u *url.URL) bool {
