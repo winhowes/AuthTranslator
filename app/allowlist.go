@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
 	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
@@ -220,6 +221,17 @@ func (mode constraintMode) matchQuery(vals url.Values, rule map[string][]string)
 
 func (check *requestCheck) matches(c RequestConstraint, mode constraintMode) (bool, string) {
 	r := check.r
+	if c.Protocol != "" {
+		// Select a policy by requested protocol. The full upgrade is still
+		// validated by webSocketHandshake before any upstream credentials.
+		protocol := integrationplugins.ProtocolHTTP
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			protocol = integrationplugins.ProtocolWebSocket
+		}
+		if protocol != c.Protocol {
+			return false, "protocol mismatch"
+		}
+	}
 	for name, want := range c.Headers {
 		canon := http.CanonicalHeaderKey(name)
 		got, ok := r.Header[canon]

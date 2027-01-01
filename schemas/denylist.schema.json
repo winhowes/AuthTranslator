@@ -45,6 +45,7 @@
     "requestConstraint": {
       "type": "object",
       "properties": {
+        "protocol": { "enum": ["http", "websocket"] },
         "headers": {
           "type": "object",
           "additionalProperties": {

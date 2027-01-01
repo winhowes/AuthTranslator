@@ -55,6 +55,7 @@ All constraints on one method must match. For alternatives, repeat the path and 
 | --- | --- |
 | `path` | Match the whole incoming path before the destination base path is added. `*` matches one segment and `**` matches zero or more. With an encoded slash, the same rule must match both path interpretations. |
 | `methods` | Method names ignore case. `GET: {}` needs no other checks. |
+| `protocol` | On a shared path, use `GET: {protocol: http}` for ordinary requests or `GET: {protocol: websocket}` for upgrades. Omit it to match both. |
 | `headers` | Names ignore case. `Host` includes any port. Authentication plugins may already have removed credential headers. |
 | `query`, `headers` and form fields | Each named field must have exactly the listed values in any order, including repetitions. `[]` checks presence. Other fields are ignored. |
 | JSON `body` | Match a subset of an object recursively. Each configured array element must appear in the request, in any order. Additional members are allowed. |

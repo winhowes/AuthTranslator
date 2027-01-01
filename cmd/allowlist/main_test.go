@@ -85,6 +85,7 @@ func TestEditPreservesPolicyBodyLiterals(t *testing.T) {
     rules:
     - path: /
       methods:
+        GET: {protocol: websocket}
         POST:
           body: {id: 900719925474099300001, price: 1.00000000000000001, at: 2027-01-01, fields: [{123: "01"}, null]}
 `
@@ -99,7 +100,11 @@ func TestEditPreservesPolicyBodyLiterals(t *testing.T) {
 	if err != nil || len(entries) != 2 {
 		t.Fatal("failed to reload edited rules", err)
 	}
-	body := entries[0].Callers[0].Rules[0].Methods["POST"].Body
+	methods := entries[0].Callers[0].Rules[0].Methods
+	if methods["GET"].Protocol != "websocket" {
+		t.Fatal("lost WebSocket restriction during edit")
+	}
+	body := methods["POST"].Body
 	out, err := json.Marshal(body)
 	if err != nil || string(out) != `{"at":"2027-01-01","fields":[{"123":"01"},null],"id":900719925474099300001,"price":1.00000000000000001}` {
 		t.Fatalf("an unrelated edit changed the predicate: %s, %v", out, err)

@@ -24,7 +24,7 @@ This blocks an admin job submission for **every caller**, including `worker`. It
 - The proxy checks the named caller and the wildcard (`"*"` or omitted ID). Either can block the request. Use each integration and caller once.
 - Use the same [path, method and field constraints](allowlist-yaml.md#match-a-request) as an allow rule. For encoded slashes, either path interpretation can trigger a block.
 - Every configured field must match. Additional values cannot undo a block. Both `?mode=admin` and `?mode=read&mode=admin` match the example.
-- Checks run in order by path and method, headers, query, then body. A request is blocked if the proxy reaches a query or body check it cannot evaluate. This includes malformed input, unsupported encodings and oversized bodies.
+- Checks run in order by path, method, protocol, headers, query, then body. Use `GET: {protocol: websocket}` to block only upgrades. A request is blocked if the proxy reaches a query or body check it cannot evaluate. This includes malformed input, unsupported encodings and oversized bodies.
 - For forms, use strings or lists of strings. A JSON-only predicate such as a nested object matches a form field by presence. Other constraints must still match.
 
 Use `rules: []` for no blocks on a caller and a top-level `[]` to clear the denylist. See [validation and reloads](configuration-overview.md#validation-and-reloads) for file handling.
