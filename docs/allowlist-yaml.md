@@ -49,7 +49,7 @@ Capabilities and explicit rules grant access independently. **Any matching grant
 
 ## Match a request
 
-All constraints on one method must match. Use separate rules for alternatives. Identical rules and duplicate methods after trimming and uppercasing are invalid.
+All constraints on one method must match. For alternatives, repeat the path and method with different constraints. Duplicate constraints on the same normalized path and method are invalid. Each method may appear only once per rule after trimming and uppercasing.
 
 | Field | Matching behavior |
 | --- | --- |

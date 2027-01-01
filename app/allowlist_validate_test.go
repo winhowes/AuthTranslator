@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -436,4 +438,96 @@ func TestQualifiedServiceCapability(t *testing.T) {
 			t.Errorf("unexpected grant %q", grant)
 		}
 	}
+}
+
+func BenchmarkCompileRouteConstraints(b *testing.B) {
+	for _, tc := range []struct {
+		name   string
+		count  int
+		repeat bool
+	}{
+		{"small", 2, true},
+		{"alternatives-64", 64, true},
+		{"alternatives-512", 512, true},
+		{"distinct-512", 512, false},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			rules := make([]CallRule, tc.count)
+			for i := range rules {
+				id := strconv.Itoa(i)
+				path := "/v1/events"
+				if !tc.repeat {
+					path += "/" + id
+				}
+				rules[i] = CallRule{Path: path, Methods: map[string]RequestConstraint{"POST": {Body: map[string]any{"account": id, "scope": "read"}}}}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := compileRules("worker", rules, false); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestManyAlternativesPerRoute(t *testing.T) {
+	nested := func(id any) RequestConstraint {
+		return RequestConstraint{Body: map[string]any{"user": map[string]any{"id": id, "roles": []any{"admin", "viewer"}}}}
+	}
+	channel := make(chan int)
+	for _, tc := range []struct {
+		name      string
+		a, b      RequestConstraint
+		duplicate bool
+	}{
+		{"nested", nested("a"), nested("a"), true},
+		{"signed zero", nested(math.Copysign(0, -1)), nested(float64(0)), true},
+		{"precision", nested(json.Number("9007199254740992")), nested(json.Number("9007199254740993")), false},
+		{"numeric types", nested(42), nested(json.Number("42")), false},
+		{"graphql", RequestConstraint{GraphQL: true}, RequestConstraint{}, false},
+		{"non-JSON", nested(channel), nested(channel), true},
+		{"different non-JSON", nested(channel), nested(make(chan int)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := []CallRule{{Path: "/orders", Methods: map[string]RequestConstraint{"POST": tc.a}}}
+			for i := range 10 {
+				rules = append(rules, CallRule{Path: "/orders", Methods: map[string]RequestConstraint{"POST": nested(i)}})
+			}
+			rules = append(rules, CallRule{Path: "/orders/", Methods: map[string]RequestConstraint{" post ": tc.b}})
+			_, err := compileRules("worker", rules, false)
+			if (err != nil) != tc.duplicate || err != nil && !strings.Contains(err.Error(), "duplicate rule") {
+				t.Fatalf("duplicate = %t, got %v", tc.duplicate, err)
+			}
+		})
+	}
+}
+
+func FuzzRuleAlternatives(f *testing.F) {
+	f.Add([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 9})
+	f.Add([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
+	f.Add([]byte{3, 3})
+	f.Fuzz(func(t *testing.T, ids []byte) {
+		ids = ids[:min(64, len(ids))]
+		rules := make([]CallRule, 0, len(ids))
+		var seen []RequestConstraint
+		duplicate := false
+		for _, id := range ids {
+			v := strconv.Itoa(int(id / 2))
+			c := RequestConstraint{
+				Headers: map[string][]string{"X-Region": {"us", "ca"}},
+				Query:   map[string][]string{"scope": {"read"}},
+				Body:    map[string]any{"ids": []any{json.Number(v)}, "archived": false},
+				GraphQL: id%2 == 1,
+			}
+			if hasMatchingConstraint(seen, c) {
+				duplicate = true
+			}
+			seen = append(seen, c)
+			rules = append(rules, CallRule{Path: "/list", Methods: map[string]RequestConstraint{"GET": c}})
+		}
+		if _, err := compileRules("reader", rules, false); (err != nil) != duplicate {
+			t.Fatalf("duplicate = %t, got %v", duplicate, err)
+		}
+	})
 }

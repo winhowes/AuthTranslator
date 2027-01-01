@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 
+	"github.com/go-json-experiment/json/jsontext"
 	"golang.org/x/net/http/httpguts"
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
@@ -79,6 +81,51 @@ func compileCaller(name, id string, c CallerConfig, allowEmpty bool) ([]CallRule
 	return compileRules(id, rules, allowEmpty)
 }
 
+// Most routes have just one rule. Only build an index for routes with
+// many alternatives, where pairwise comparisons get expensive.
+type constraintSet struct {
+	small []RequestConstraint
+	index map[string][]RequestConstraint
+}
+
+func (s *constraintSet) add(c RequestConstraint) bool {
+	const linearLimit = 8
+	if s.index == nil {
+		if len(s.small) < linearLimit {
+			if hasMatchingConstraint(s.small, c) {
+				return false
+			}
+			s.small = append(s.small, c)
+			return true
+		}
+		s.index = make(map[string][]RequestConstraint)
+		for _, prev := range s.small {
+			key := constraintKey(prev)
+			s.index[key] = append(s.index[key], prev)
+		}
+		s.small = nil
+	}
+
+	key := constraintKey(c)
+	if hasMatchingConstraint(s.index[key], c) {
+		return false
+	}
+	s.index[key] = append(s.index[key], c)
+	return true
+}
+
+// Canonical JSON groups equal maps and signed zeros. It is only an index:
+// exact numbers, Go types and the generated GraphQL flag still participate
+// in the equality check. Non-JSON values share a fallback bucket.
+func constraintKey(c RequestConstraint) string {
+	data, err := json.Marshal(c)
+	value := jsontext.Value(data)
+	if err != nil || value.Canonicalize() != nil {
+		return ""
+	}
+	return string(value)
+}
+
 func hasMatchingConstraint(existing []RequestConstraint, cons RequestConstraint) bool {
 	for _, prev := range existing {
 		if reflect.DeepEqual(prev, cons) {
@@ -95,7 +142,7 @@ func compileRules(id string, rules []CallRule, allowEmpty bool) ([]CallRule, err
 		return nil, fmt.Errorf("invalid caller ID")
 	}
 	type route struct{ path, method string }
-	seen := make(map[route][]RequestConstraint)
+	seen := make(map[route]constraintSet, len(rules))
 	result := make([]CallRule, len(rules))
 	for ri, r := range rules {
 		if strings.TrimSpace(r.Path) == "" {
@@ -123,12 +170,13 @@ func compileRules(id string, rules []CallRule, allowEmpty bool) ([]CallRule, err
 			}
 			upper := strings.ToUpper(trimmed)
 			key := route{normPath, upper}
-			if _, dup := methods[upper]; dup || len(rules) > 1 && hasMatchingConstraint(seen[key], cons) {
+			set := seen[key]
+			if _, dup := methods[upper]; dup || len(rules) > 1 && !set.add(cons) {
 				return nil, fmt.Errorf("duplicate rule for caller %q path %q method %s", id, r.Path, upper)
 			}
 			methods[upper] = cons
 			if len(rules) > 1 {
-				seen[key] = append(seen[key], cons)
+				seen[key] = set
 			}
 		}
 		result[ri] = CallRule{Path: r.Path, Segments: segments, Methods: methods}
