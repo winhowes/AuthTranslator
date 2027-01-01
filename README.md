@@ -6,7 +6,9 @@ AuthTranslator is an HTTP and WebSocket reverse proxy. A client presents its own
 
 ## Try it locally
 
-From the repository root, run this with Go 1.26.12 or later and Make.
+These instructions match this checkout. For a published build, use the docs at its [release tag](https://github.com/winhowes/AuthTranslator/tags).
+
+With Go 1.26.12 or later and Make, run this from the repository root.
 
 ```sh
 make demo

@@ -33,15 +33,6 @@ jobs:
         run: make coverage
       - name: Run shuffled tests with the race detector
         run: make race
-      - name: Validate the local Compose example
-        env:
-          CALLER_TOKEN: local-caller
-          SLACK_TOKEN: unused-upstream
-        run: |
-          docker compose -f examples/docker-compose.yml config --quiet
-          docker compose -f examples/docker-compose.yml config --images | grep -Eq '^redis:8\.[0-9]+\.[0-9]+-alpine@sha256:[a-f0-9]{64}$'
-          AUTHTRANSLATOR_IMAGE=authtranslator:ci docker compose -f examples/docker-compose.yml config --images | grep -Fxq 'authtranslator:ci'
-          REDIS_IMAGE=redis:7-alpine docker compose -f examples/docker-compose.yml config --images | grep -Fxq 'redis:7-alpine'
       - name: Validate chart defaults and mounted credentials
         run: |
           helm lint --strict charts/authtranslator
@@ -52,19 +43,21 @@ jobs:
             exit 1
           fi
       - name: Smoke test the local release image
+        env:
+          AUTHTRANSLATOR_IMAGE: localhost/authtranslator:dev
         run: |
-          make docker IMAGE=authtranslator:ci
-          docker run --rm --network none --read-only --cap-drop ALL authtranslator:ci -version
+          make docker IMAGE="$AUTHTRANSLATOR_IMAGE"
+          docker run --rm --network none --read-only --cap-drop ALL "$AUTHTRANSLATOR_IMAGE" -version
           check_example() {
             docker run --rm --network none --read-only --cap-drop ALL \
-              -v "$PWD/examples:/conf:ro" authtranslator:ci -check "$@"
+              -v "$PWD/examples:/conf:ro" "$AUTHTRANSLATOR_IMAGE" -check "$@"
           }
           check_example -config /conf/config.yaml -allowlist /conf/allowlist.yaml -denylist /conf/denylist.yaml
           for example in service-token signed-websocket delegated oauth-grants; do
             check_example -config "/conf/$example.yaml" -allowlist= -denylist=
           done
           proxy=$(docker run -d --network none --read-only --cap-drop ALL \
-            -v "$PWD/terraform/quickstart/conf:/conf:ro" authtranslator:ci \
+            -v "$PWD/terraform/quickstart/conf:/conf:ro" "$AUTHTRANSLATOR_IMAGE" \
             -config=/conf/config.yaml -allowlist=/conf/allowlist.yaml -denylist=/conf/denylist.yaml -watch)
           trap 'docker rm -f "$proxy" >/dev/null' EXIT
           for attempt in {1..10}; do
@@ -75,6 +68,18 @@ jobs:
           done
           docker logs "$proxy"
           exit 1
+      - name: Validate the local Compose example
+        env:
+          CALLER_TOKEN: local-caller
+          SLACK_TOKEN: unused-upstream
+        run: |
+          docker compose -f examples/docker-compose.yml config --quiet
+          docker compose -f examples/docker-compose.yml config --images | grep -Eq '^redis:8\.[0-9]+\.[0-9]+-alpine@sha256:[a-f0-9]{64}$'
+          REDIS_IMAGE=redis:7-alpine docker compose -f examples/docker-compose.yml config --images | grep -Fxq 'redis:7-alpine'
+          export AUTHTRANSLATOR_IMAGE=localhost/authtranslator:dev
+          docker compose -f examples/docker-compose.yml config --images | grep -Fxq "$AUTHTRANSLATOR_IMAGE"
+          docker compose -f examples/docker-compose.yml run --rm --no-deps -T authtranslator \
+            -check -config /conf/config.yaml -allowlist /conf/allowlist.yaml -denylist /conf/denylist.yaml
       - name: Build Linux archives without publishing
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
