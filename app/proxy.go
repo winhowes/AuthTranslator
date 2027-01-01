@@ -1,10 +1,9 @@
 package main
 
 import (
-	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -12,46 +11,6 @@ import (
 	"github.com/winhowes/AuthTranslator/app/metrics"
 	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
-
-const (
-	internalReasonIntegrationNotFound    = "integration_not_found"
-	internalReasonIncomingAuthFailure    = "incoming_auth_failure"
-	internalReasonCallerRateLimited      = "caller_rate_limited"
-	internalReasonIntegrationRateLimited = "integration_rate_limited"
-	internalReasonDenylistMatch          = "denylist_match"
-	internalReasonNoAllowlistMatch       = "no_allowlist_match"
-	internalReasonConstraintFailure      = "constraint_failure"
-	internalReasonInvalidDestination     = "invalid_destination"
-	internalReasonInvalidRoute           = "invalid_request_target"
-	internalReasonInvalidUpgrade         = "invalid_websocket_upgrade"
-	internalReasonWebSocketUnavailable   = "websocket_unavailable"
-	internalReasonOutgoingAuthFailure    = "outgoing_auth_failure"
-	internalReasonNoProxyConfigured      = "no_proxy_configured"
-)
-
-func rejectTarget(w http.ResponseWriter, integration string) {
-	metrics.IncInternalResponse(integration, http.StatusBadRequest, internalReasonInvalidRoute)
-	w.Header().Set(upstreamErrorHeader, "false")
-	w.Header().Set(errorReasonHeader, "invalid request target")
-	http.Error(w, "Bad Request: invalid request target", http.StatusBadRequest)
-}
-
-func rejectWebSocket(w http.ResponseWriter, integration string, status int) {
-	reason, metric := "invalid websocket upgrade", internalReasonInvalidUpgrade
-	switch status {
-	case http.StatusUpgradeRequired:
-		reason = "websocket upgrade required"
-		w.Header().Set("Connection", "Upgrade")
-		w.Header().Set("Upgrade", "websocket")
-		w.Header().Set("Sec-Websocket-Version", "13")
-	case http.StatusNotImplemented:
-		reason, metric = "websocket handshake unavailable", internalReasonWebSocketUnavailable
-	}
-	metrics.IncInternalResponse(integration, status, metric)
-	w.Header().Set(upstreamErrorHeader, "false")
-	w.Header().Set(errorReasonHeader, reason)
-	http.Error(w, http.StatusText(status)+": "+reason, status)
-}
 
 // proxyHandler handles incoming requests and proxies them according to the integration.
 func proxyHandler(w http.ResponseWriter, r *http.Request) {
@@ -70,38 +29,16 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		metrics.RecordEndToEndDuration(integrationName, time.Since(start))
 	}()
 
-	host := r.Host
-	if strings.Contains(host, ":") {
-		if name, _, err := net.SplitHostPort(host); err == nil {
-			host = name
-		}
-	}
-	route := r.Header.Values(integrationHeader)
-	useRoute := !*disableXATInt && (*xAtIntHost == "" || strings.EqualFold(r.Host, *xAtIntHost)) && len(route) > 0
-	if useRoute && len(route) != 1 ||
-		r.Method == http.MethodConnect || r.URL.User != nil || r.URL.Opaque != "" || !endpoint.ValidProxyPath(r.URL.Path) {
-		metrics.IncRequest("unknown")
-		rejectTarget(w, "unknown")
-		return
-	}
-	if useRoute {
-		host = route[0]
-	}
-	cfg := configForRequest(host)
+	cfg, valid := requestRoute(r)
 	integ := cfg.integration
 	if integ == nil {
-		if useRoute && endpoint.IntegrationName(host) == "" {
-			metrics.IncRequest("unknown")
+		metrics.IncRequest("unknown")
+		if !valid {
 			rejectTarget(w, "unknown")
 			return
 		}
 		logger.Warn("no integration configured")
-		metrics.IncRequest("unknown")
-		metrics.IncInternalResponse("unknown", http.StatusNotFound, internalReasonIntegrationNotFound)
-		w.Header().Set(upstreamErrorHeader, "false")
-		w.Header().Set(errorReasonHeader, "integration not found")
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.Error(w, fmt.Sprintf("integration for host %s not found", host), http.StatusNotFound)
+		proxyError(w, "unknown", http.StatusNotFound, "integration not found", internalReasonIntegrationNotFound)
 		return
 	}
 	integrationName = integ.Name
@@ -112,107 +49,24 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		if challenge := failed.challenge(integ.Name); challenge != "" {
 			w.Header().Set("WWW-Authenticate", challenge)
 		}
-		logger.Warn("authentication failed", "integration", integ.Name, "remote", r.RemoteAddr)
+		logger.LogAttrs(r.Context(), slog.LevelWarn, "authentication failed",
+			slog.String("integration", integ.Name), slog.String("remote", r.RemoteAddr))
 		authError(w, integ.Name, http.StatusUnauthorized, "authentication failed", internalReasonIncomingAuthFailure)
 		return
 	}
 
 	// URLs can contain credentials, including before a path replacement.
-	logger.Info("incoming request", "method", r.Method, "integration", integ.Name, "caller_id", callerID)
+	logger.LogAttrs(r.Context(), slog.LevelInfo, "incoming request",
+		slog.String("method", r.Method), slog.String("integration", integ.Name), slog.String("caller_id", callerID))
 
-	r = r.WithContext(metrics.WithCaller(r.Context(), callerID))
-	var limiterKey string
-	rateKey := callerID
-	if integ.inLimiter.limit > 0 {
-		if rateKey == "*" {
-			var err error
-			rateKey, _, err = net.SplitHostPort(r.RemoteAddr)
-			if err != nil {
-				rateKey = r.RemoteAddr
-			}
-		}
-		limiterKey = integrationRateLimitKey(integ.Name, rateKey)
-	}
-
-	if ok, d := integ.inLimiter.allowWithRetry(limiterKey); !ok {
-		logger.Warn("caller exceeded rate limit", "caller", rateKey, "integration", integ.Name)
-		metrics.IncRateLimit(integ.Name)
-		metrics.IncInternalResponse(integ.Name, http.StatusTooManyRequests, internalReasonCallerRateLimited)
-		if d > 0 {
-			w.Header().Set("Retry-After", retrySeconds(d))
-		}
-		w.Header().Set(upstreamErrorHeader, "false")
-		w.Header().Set(errorReasonHeader, "caller rate limited")
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.Error(w, fmt.Sprintf("Too Many Requests: caller %s exceeded rate limit", rateKey), http.StatusTooManyRequests)
-		return
-	}
-	if ok, d := integ.outLimiter.allowWithRetry(integ.Name); !ok {
-		logger.Warn("integration exceeded rate limit", "integration", integ.Name)
-		metrics.IncRateLimit(integ.Name)
-		metrics.IncInternalResponse(integ.Name, http.StatusTooManyRequests, internalReasonIntegrationRateLimited)
-		if d > 0 {
-			w.Header().Set("Retry-After", retrySeconds(d))
-		}
-		w.Header().Set(upstreamErrorHeader, "false")
-		w.Header().Set(errorReasonHeader, "integration rate limited")
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.Error(w, fmt.Sprintf("Too Many Requests: host %s exceeded rate limit", host), http.StatusTooManyRequests)
-		return
-	}
-
-	if !stripConnectionHeaders(r.Header) {
-		rejectTarget(w, integ.Name)
-		return
-	}
-	r.Header.Del("X-Tls-Client-Cn")
-	// Inbound authentication may explicitly consume a trusted gateway header.
-	// Policies must not treat arbitrary client forwarding claims as verified.
-	stripForwardingHeaders(r.Header)
-	check := requestCheck{r: r}
-	if blocked, _ := check.denied(cfg.deny, callerID); blocked {
-		logger.Warn("request denied by denylist", "integration", integ.Name, "caller_id", callerID)
-		metrics.IncInternalResponse(integ.Name, http.StatusForbidden, internalReasonDenylistMatch)
-		w.Header().Set(errorReasonHeader, "denylist matched")
-		w.Header().Set(upstreamErrorHeader, "false")
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.Error(w, "Forbidden: denylist matched", http.StatusForbidden)
-		return
-	}
-
-	// A present, empty caller map grants no access. Only absence disables the check.
-	if cfg.allow != nil {
-		_, ok, reason := check.allowed(integ.Name, cfg.allow, callerID, r.URL.Path, r.Method)
-		if !ok {
-			if reason == "" {
-				reason = "no allowlist match"
-				logger.Warn("request blocked", "integration", integ.Name, "caller_id", callerID, "reason", reason)
-				metrics.IncInternalResponse(integ.Name, http.StatusForbidden, internalReasonNoAllowlistMatch)
-			} else {
-				logger.Warn("request failed constraints", "integration", integ.Name, "caller_id", callerID, "reason", reason)
-				metrics.IncInternalResponse(integ.Name, http.StatusForbidden, internalReasonConstraintFailure)
-				reason = "request constraints not met"
-			}
-			w.Header().Set(errorReasonHeader, reason)
-			w.Header().Set(upstreamErrorHeader, "false")
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			http.Error(w, fmt.Sprintf("Forbidden: %s", reason), http.StatusForbidden)
-			return
-		}
-	}
-
-	if !integ.acceptsQuery(&check) {
-		rejectTarget(w, integ.Name)
+	if !integ.admit(w, r, callerID) || !cfg.authorize(w, r, callerID) {
 		return
 	}
 	resolvedDest, err := integ.resolveRequestDestination(r)
 	if err != nil {
-		logger.Warn("invalid destination header", "integration", integ.Name, "error", err)
-		metrics.IncInternalResponse(integ.Name, http.StatusBadRequest, internalReasonInvalidDestination)
-		w.Header().Set(upstreamErrorHeader, "false")
-		w.Header().Set(errorReasonHeader, "invalid destination")
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.Error(w, "Bad Request: invalid destination", http.StatusBadRequest)
+		logger.LogAttrs(r.Context(), slog.LevelWarn, "invalid destination header",
+			slog.String("integration", integ.Name), slog.Any("error", err))
+		proxyError(w, integ.Name, http.StatusBadRequest, "invalid destination", internalReasonInvalidDestination)
 		return
 	}
 	isWebSocket, status := webSocketHandshake(r, resolvedDest.Scheme)
@@ -220,6 +74,10 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		rejectWebSocket(w, integ.Name, status)
 		return
 	}
+
+	// Take a private request copy only once, after the route and policies
+	// have accepted the request. Outgoing plugins need the verified caller.
+	r = r.WithContext(metrics.WithCaller(r.Context(), callerID))
 	// Keep the client-facing target on the stack until a hook needs it.
 	metricsHost, metricsURI, metricsURL := r.Host, r.RequestURI, *r.URL
 	applyResolvedDestination(r, resolvedDest)
@@ -228,7 +86,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 
 	if plugin, err := integ.addCredentials(r); err != nil {
 		status, reason := outgoingFailure(err)
-		logger.Warn("outgoing auth failed", "integration", integ.Name, "plugin", plugin, "status", status)
+		logger.LogAttrs(r.Context(), slog.LevelWarn, "outgoing auth failed",
+			slog.String("integration", integ.Name), slog.String("plugin", plugin), slog.Int("status", status))
 		authError(w, integ.Name, status, reason, internalReasonOutgoingAuthFailure)
 		return
 	}
@@ -236,11 +95,7 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		authplugins.ClearVerifiedToken(r)
 	}
 	if integ.proxy == nil {
-		metrics.IncInternalResponse(integ.Name, http.StatusBadGateway, internalReasonNoProxyConfigured)
-		w.Header().Set(upstreamErrorHeader, "false")
-		w.Header().Set(errorReasonHeader, "no proxy configured")
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.Error(w, fmt.Sprintf("Bad Gateway: no proxy configured for integration %s", integ.Name), http.StatusBadGateway)
+		proxyError(w, integ.Name, http.StatusBadGateway, "no proxy configured", internalReasonNoProxyConfigured)
 		return
 	}
 
@@ -254,7 +109,8 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		r.Host, r.RequestURI, r.URL = host, uri, target
 	}
 	handoffStart := time.Now()
-	r = r.WithContext(metrics.WithUpstreamRoundtripStart(r.Context(), handoffStart))
+	// Update our private copy in place. ReverseProxy will clone it for the transport.
+	*r = *r.WithContext(metrics.WithUpstreamRoundtripStart(r.Context(), handoffStart))
 	metrics.RecordPreProxyDuration(integ.Name, handoffStart.Sub(start))
 	preProxyRecorded = true
 	proxy := integ.proxy
@@ -262,14 +118,105 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		proxy = integ.webSocketProxy
 	}
 	proxy.ServeHTTP(rec, r)
-	logger.Info("upstream response", "integration", integ.Name, "status", rec.status)
+	logger.LogAttrs(r.Context(), slog.LevelInfo, "upstream response",
+		slog.String("integration", integ.Name), slog.Int("status", rec.status))
 }
 
-// Round a positive delay up without overflowing or losing subsecond precision.
-func retrySeconds(d time.Duration) string {
-	return strconv.FormatInt(int64((d-1)/time.Second)+1, 10)
+// Resolve an explicit integration header only on listeners that accept
+// it. An invalid target (400) differs from a valid, unknown route (404).
+func requestRoute(r *http.Request) (requestConfig, bool) {
+	if r.Method == http.MethodConnect || r.URL.User != nil || r.URL.Opaque != "" || !endpoint.ValidProxyPath(r.URL.Path) {
+		return requestConfig{}, false
+	}
+	if !*disableXATInt && (*xAtIntHost == "" || strings.EqualFold(r.Host, *xAtIntHost)) {
+		route := r.Header.Values(integrationHeader)
+		if len(route) > 1 {
+			return requestConfig{}, false
+		}
+		if len(route) == 1 {
+			cfg := configForRequest(route[0])
+			return cfg, cfg.integration != nil || endpoint.IntegrationName(route[0]) != ""
+		}
+	}
+	host := r.Host
+	if strings.Contains(host, ":") {
+		if name, _, err := net.SplitHostPort(host); err == nil {
+			host = name
+		}
+	}
+	return configForRequest(host), true
+}
+
+// Rate limits run before inspecting the body. Use the authenticated
+// identity when available and fall back to the direct peer for anonymous calls.
+func (i *Integration) admit(w http.ResponseWriter, r *http.Request, caller string) bool {
+	if i.inLimiter.limit > 0 {
+		if caller == "*" {
+			var err error
+			caller, _, err = net.SplitHostPort(r.RemoteAddr)
+			if err != nil {
+				caller = r.RemoteAddr
+			}
+		}
+		key := integrationRateLimitKey(i.Name, caller)
+		if ok, wait := i.inLimiter.allowWithRetry(key); !ok {
+			logger.LogAttrs(r.Context(), slog.LevelWarn, "caller exceeded rate limit",
+				slog.String("caller", caller), slog.String("integration", i.Name))
+			rejectRateLimit(w, i.Name, wait, "caller rate limited", internalReasonCallerRateLimited)
+			return false
+		}
+	}
+	if ok, wait := i.outLimiter.allowWithRetry(i.Name); !ok {
+		logger.LogAttrs(r.Context(), slog.LevelWarn, "integration exceeded rate limit",
+			slog.String("integration", i.Name))
+		rejectRateLimit(w, i.Name, wait, "integration rate limited", internalReasonIntegrationRateLimited)
+		return false
+	}
+	return true
 }
 
 func integrationRateLimitKey(integrationName, callerKey string) string {
 	return integrationName + ":" + callerKey
+}
+
+// The two policies and destination query check share one view of the
+// request, including decoded query fields and the replayable body.
+func (cfg requestConfig) authorize(w http.ResponseWriter, r *http.Request, caller string) bool {
+	integ := cfg.integration
+	if !stripConnectionHeaders(r.Header) {
+		rejectTarget(w, integ.Name)
+		return false
+	}
+	r.Header.Del("X-Tls-Client-Cn")
+	// Inbound authentication may explicitly consume a trusted gateway header.
+	// Policies must not treat arbitrary client forwarding claims as verified.
+	stripForwardingHeaders(r.Header)
+	check := requestCheck{r: r}
+	if blocked, _ := check.denied(cfg.deny, caller); blocked {
+		logger.LogAttrs(r.Context(), slog.LevelWarn, "request denied by denylist",
+			slog.String("integration", integ.Name), slog.String("caller_id", caller))
+		proxyError(w, integ.Name, http.StatusForbidden, "denylist matched", internalReasonDenylistMatch)
+		return false
+	}
+	// A present, empty caller map grants no access. Only absence disables the check.
+	if cfg.allow != nil {
+		_, ok, detail := check.allowed(integ.Name, cfg.allow, caller, r.URL.Path, r.Method)
+		if !ok {
+			reason, metric := "no allowlist match", internalReasonNoAllowlistMatch
+			if detail != "" {
+				reason, metric = "request constraints not met", internalReasonConstraintFailure
+			} else {
+				detail = reason
+			}
+			logger.LogAttrs(r.Context(), slog.LevelWarn, "request blocked",
+				slog.String("integration", integ.Name), slog.String("caller_id", caller), slog.String("reason", detail))
+			proxyError(w, integ.Name, http.StatusForbidden, reason, metric)
+			return false
+		}
+	}
+	if !integ.acceptsQuery(&check) {
+		rejectTarget(w, integ.Name)
+		return false
+	}
+	return true
 }
