@@ -33,6 +33,9 @@ func TestMTLSAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !cfg.(*mtlsParams).IncomingFields().RequiresClientCertificate {
+		t.Fatal("missing listener client CA requirement")
+	}
 	if !p.Authenticate(context.Background(), r, cfg) {
 		t.Fatal("expected authentication to succeed")
 	}

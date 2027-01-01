@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -756,6 +757,46 @@ func TestJWTExplicitPrefixCase(t *testing.T) {
 		}
 		if !in.Authenticate(t.Context(), r, verify) {
 			t.Fatalf("failed to verify with prefix %q", prefix)
+		}
+	}
+}
+
+func TestJWTCertificateBinding(t *testing.T) {
+	t.Setenv("KEY", signingSecret)
+	plugin := JWTAuth{}
+	leaf := &x509.Certificate{Raw: []byte("listener peer")}
+	sum := sha256.Sum256(leaf.Raw)
+	claims := map[string]any{"sub": "worker", "exp": time.Now().Add(time.Hour).Unix()}
+	plain := makeHS256ClaimsToken(signingSecret, claims)
+	claims["cnf"] = map[string]string{"x5t#S256": base64.RawURLEncoding.EncodeToString(sum[:])}
+	bound := makeHS256ClaimsToken(signingSecret, claims)
+	for _, required := range []bool{false, true} {
+		cfg, err := plugin.ParseParams(map[string]any{"algorithm": "HS256", "secrets": []string{"env:KEY"}, "require_certificate_binding": required})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &http.Request{Header: http.Header{"Authorization": {"Bearer " + bound}}}
+		if plugin.Authenticate(t.Context(), r, cfg) {
+			t.Fatal("accepted bound token without client certificate")
+		}
+		r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+		if !plugin.Authenticate(t.Context(), r, cfg) {
+			t.Fatal("matched certificate rejected")
+		}
+		if id, ok := plugin.Identify(r, cfg); !ok || id != "worker" {
+			t.Fatal("certificate replaced signed identity")
+		}
+		r.TLS = nil
+		if plugin.Authenticate(t.Context(), r, cfg) {
+			t.Fatal("lost peer accepted")
+		}
+		if _, ok := plugin.Identify(r, cfg); ok {
+			t.Fatal("failed proof retained subject")
+		}
+		r.Header.Set("Authorization", "Bearer "+plain)
+		r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+		if plugin.Authenticate(t.Context(), r, cfg) == required {
+			t.Fatal("incorrect policy for ordinary token")
 		}
 	}
 }

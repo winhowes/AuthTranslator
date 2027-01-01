@@ -59,6 +59,7 @@ incoming_auth:
 - Pin `algorithm` and supply the HMAC secret or PEM public key. Use `issuer` and `audience` to restrict who issued the token and where it can be used. A verified `sub` supplies the caller ID when present.
 - Expiry is required by default. `require_exp: false` permits a missing `exp`. The verifier checks supplied `exp`, `nbf` and `iat` with zero leeway unless configured.
 - JWT and Google ID token [headers](https://www.rfc-editor.org/rfc/rfc7515#section-4) and [claims](https://www.rfc-editor.org/rfc/rfc7519#section-4) require unique, case-sensitive names and valid Unicode. Unencoded payloads and unknown critical extensions fail verification. Tokens cannot supply a verification URL.
+- [Certificate-bound tokens](oauth2.md#certificate-bound-tokens) require a matching TLS client certificate. Set `require_certificate_binding: true` to require that proof for every JWT.
 
 ## Outbound `jwt`
 

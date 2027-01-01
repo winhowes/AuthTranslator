@@ -100,6 +100,8 @@ type IncomingFields struct {
 	// input field. Leave it empty for raw keys and signature formats.
 	CredentialPrefix      string
 	ProvidesVerifiedToken bool
+	// RequiresClientCertificate marks checks that need a listener client CA.
+	RequiresClientCertificate bool
 }
 
 // Strip removes the same fields reported by the configuration checker.

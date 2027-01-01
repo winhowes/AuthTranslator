@@ -2,6 +2,10 @@ package oauth2
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -273,6 +277,54 @@ func TestIntrospectionRequiresSingleUnambiguousResponse(t *testing.T) {
 		}
 		if _, ok := authplugins.VerifiedToken(r.Context(), "user"); ok {
 			t.Error("verified token survived failure")
+		}
+	}
+}
+
+func TestIntrospectionCertificateBinding(t *testing.T) {
+	resetCache()
+	t.Setenv("OAUTH_RS", "secret")
+	leaf := &x509.Certificate{Raw: []byte("verified leaf")}
+	other := &x509.Certificate{Raw: []byte("another verified leaf")}
+	sum := sha256.Sum256(leaf.Raw)
+	response := map[string]any{"active": true, "sub": "worker"}
+	calls := 0
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		body, _ := json.Marshal(response)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})})
+	plugin := Introspection{}
+	for _, required := range []bool{false, true} {
+		cfg, err := plugin.ParseParams(map[string]any{
+			"client_id": "proxy", "client_secret": "env:OAUTH_RS",
+			"introspection_url": "https://auth.example/introspect", "require_certificate_binding": required,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &http.Request{Header: http.Header{"Authorization": {"Bearer opaque"}}}
+		calls = 0
+		delete(response, "cnf")
+		if plugin.Authenticate(t.Context(), r, cfg) == required {
+			t.Fatal("incorrect policy for ordinary access token")
+		}
+		if required && calls != 0 || !required && calls != 1 {
+			t.Fatal("unexpected number of introspections", calls)
+		}
+		r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+		if plugin.Authenticate(t.Context(), r, cfg) == required {
+			t.Fatal("ordinary token with TLS identity")
+		}
+		response["cnf"] = map[string]any{"x5t#S256": base64.RawURLEncoding.EncodeToString(sum[:])}
+		for _, cert := range []*x509.Certificate{leaf, other} {
+			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}, VerifiedChains: [][]*x509.Certificate{{cert}}}
+			if plugin.Authenticate(t.Context(), r, cfg) != (cert == leaf) {
+				t.Fatal("caller proof mismatch")
+			}
+			if id, ok := plugin.Identify(r, cfg); ok != (cert == leaf) || ok && id != "worker" {
+				t.Fatal("incorrect verified subject")
+			}
 		}
 	}
 }

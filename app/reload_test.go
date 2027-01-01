@@ -1443,10 +1443,21 @@ func TestReloadRequiresClientCAForIncomingMTLS(t *testing.T) {
 	old := *clientCA
 	t.Cleanup(func() { *clientCA = old })
 	*clientCA = ""
-	*configFile = writeTempFile(t, `{"integrations":[{"name":"private","destination":"https://example.org","incoming_auth":[{"type":"mtls"}]}]}`)
-	defer os.Remove(*configFile)
-	if err := reload(); err == nil || !strings.Contains(err.Error(), "-client-ca") {
-		t.Fatalf("expected a client CA error, got %v", err)
+	*configFile = t.TempDir() + "/config.yaml"
+	*allowlistFile = writeEmptyDenylist(t)
+	*denylistFile = writeEmptyDenylist(t)
+	for _, plugin := range []string{
+		`{"type":"mtls"}`,
+		`{"type":"jwt","params":{"secrets":["env:JWT"],"algorithm":"HS256","require_certificate_binding":true}}`,
+		`{"type":"oauth2","params":{"client_id":"app","client_secret":"env:SECRET","introspection_url":"https://issuer.example/introspect","require_certificate_binding":true}}`,
+	} {
+		data := fmt.Sprintf(`{"integrations":[{"name":"private","destination":"https://example.org","incoming_auth":[%s]}]}`, plugin)
+		if err := os.WriteFile(*configFile, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := reload(); err == nil || !strings.Contains(err.Error(), "-client-ca") {
+			t.Fatalf("expected a client CA error, got %v", err)
+		}
 	}
 }
 

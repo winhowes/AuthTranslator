@@ -12,14 +12,15 @@ import (
 )
 
 type inParams struct {
-	Secrets    []string `json:"secrets"`
-	Algorithm  string   `json:"algorithm"`
-	Audience   string   `json:"audience"`
-	Issuer     string   `json:"issuer"`
-	Header     string   `json:"header"`
-	Prefix     string   `json:"prefix"`
-	RequireExp *bool    `json:"require_exp"`
-	Leeway     string   `json:"leeway"`
+	Secrets                   []string `json:"secrets"`
+	Algorithm                 string   `json:"algorithm"`
+	Audience                  string   `json:"audience"`
+	Issuer                    string   `json:"issuer"`
+	Header                    string   `json:"header"`
+	Prefix                    string   `json:"prefix"`
+	RequireExp                *bool    `json:"require_exp"`
+	RequireCertificateBinding bool     `json:"require_certificate_binding"`
+	Leeway                    string   `json:"leeway"`
 
 	verifier *authplugins.JWTVerifier
 	keys     keyCache
@@ -28,13 +29,16 @@ type inParams struct {
 type JWTAuth struct{}
 
 func (p *inParams) IncomingFields() authplugins.IncomingFields {
-	return authplugins.IncomingFields{Headers: []string{p.Header}, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true}
+	return authplugins.IncomingFields{
+		Headers: []string{p.Header}, CredentialPrefix: p.Prefix, ProvidesVerifiedToken: true,
+		RequiresClientCertificate: p.RequireCertificateBinding,
+	}
 }
 
 func (j *JWTAuth) Name() string             { return "jwt" }
 func (j *JWTAuth) RequiredParams() []string { return []string{"secrets", "algorithm"} }
 func (j *JWTAuth) OptionalParams() []string {
-	return []string{"audience", "issuer", "header", "prefix", "require_exp", "leeway"}
+	return []string{"audience", "issuer", "header", "prefix", "require_certificate_binding", "require_exp", "leeway"}
 }
 
 func (j *JWTAuth) ParseParams(m map[string]any) (any, error) {
@@ -82,6 +86,11 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 	if !ok {
 		return false
 	}
+	// Avoid a remote key lookup when proof is mandatory
+	// and the connection cannot satisfy it. Recheck at confirmation time.
+	if cfg.RequireCertificateBinding && authplugins.VerifiedClientCertificate(r) == nil {
+		return false
+	}
 	claims, err := cfg.verifier.Verify(raw, func(*jose.Token) (any, error) {
 		if len(cfg.Secrets) == 1 {
 			return cfg.verificationKey(ctx, cfg.Secrets[0])
@@ -94,7 +103,7 @@ func (j *JWTAuth) Authenticate(ctx context.Context, r *http.Request, p any) bool
 		}
 		return keys, nil
 	})
-	if err != nil {
+	if err != nil || !authplugins.ConfirmCertificate(r, claims.MapClaims, cfg.RequireCertificateBinding) {
 		return false
 	}
 	subject, err := claims.GetSubject()

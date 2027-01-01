@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/metrics"
 	"github.com/winhowes/AuthTranslator/app/secrets"
@@ -231,11 +232,6 @@ func prepareConfig(previous policyFiles) (*preparedConfig, error) {
 	routes := make(map[string]*Integration, len(cfg.Integrations))
 	for idx := range cfg.Integrations {
 		integration := &cfg.Integrations[idx]
-		for _, incoming := range integration.IncomingAuth {
-			if incoming.Type == "mtls" && *clientCA == "" {
-				return nil, fmt.Errorf("integration %s requires -client-ca for incoming mtls", integration.Name)
-			}
-		}
 		routes[strings.ToLower(integration.Name)] = integration
 	}
 
@@ -279,6 +275,15 @@ func prepareConfig(previous policyFiles) (*preparedConfig, error) {
 		if err := prepareIntegration(integration); err != nil {
 			next.close()
 			return nil, fmt.Errorf("failed to load integration %s: %w", integration.Name, err)
+		}
+		if *clientCA == "" {
+			for _, incoming := range integration.IncomingAuth {
+				reader, ok := incoming.parsed.(authplugins.FieldReader)
+				if ok && reader.IncomingFields().RequiresClientCertificate {
+					next.close()
+					return nil, fmt.Errorf("integration %s requires -client-ca for incoming %s", integration.Name, incoming.Type)
+				}
+			}
 		}
 	}
 	return next, nil
