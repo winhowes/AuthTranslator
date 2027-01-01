@@ -1729,10 +1729,21 @@ func generateTLSFiles(t *testing.T) (string, string) {
 // Cold CI runs and race builds can take longer than a fixed sleep.
 func waitForHTTP(t *testing.T, cmd *exec.Cmd, addr string) {
 	t.Helper()
+	// One cleanup owns shutdown and Wait, including early test failures.
+	// Allow the server's five-second shutdown grace period and race runtime.
 	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
+		_ = cmd.Process.Signal(os.Interrupt)
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("process exit: %v", err)
+			}
+		case <-time.After(8 * time.Second):
 			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			<-done
+			t.Error("timed out stopping proxy")
 		}
 	})
 	client := http.Client{Timeout: 200 * time.Millisecond}
@@ -1760,20 +1771,6 @@ func TestMainRunAndShutdown(t *testing.T) {
 		t.Fatalf("start failed: %v", err)
 	}
 	waitForHTTP(t, cmd, addr)
-	if err := cmd.Process.Signal(os.Interrupt); err != nil {
-		t.Fatalf("signal failed: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("process exit: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		cmd.Process.Kill()
-		t.Fatal("timeout waiting for process exit")
-	}
 }
 
 func TestMainReloadSignal(t *testing.T) {
@@ -1817,18 +1814,6 @@ func TestMainReloadSignal(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	cmd.Process.Signal(os.Interrupt)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("process exit: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		cmd.Process.Kill()
-		t.Fatal("timeout waiting for process exit")
-	}
 }
 
 func TestMainReloadSignalFailureKeepsRunning(t *testing.T) {
@@ -1853,18 +1838,6 @@ func TestMainReloadSignalFailureKeepsRunning(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatalf("process exited unexpectedly: %v", err)
 	}
-	cmd.Process.Signal(os.Interrupt)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("process exit: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		cmd.Process.Kill()
-		t.Fatal("timeout waiting for process exit")
-	}
 }
 
 func TestMainMetricsDisabled(t *testing.T) {
@@ -1887,18 +1860,6 @@ func TestMainMetricsDisabled(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 when metrics disabled, got %d", resp.StatusCode)
 	}
-	cmd.Process.Signal(os.Interrupt)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("process exit: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		cmd.Process.Kill()
-		t.Fatal("timeout waiting for process exit")
-	}
 }
 
 func TestMainMetricsEnabled(t *testing.T) {
@@ -1920,18 +1881,6 @@ func TestMainMetricsEnabled(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 when metrics enabled, got %d", resp.StatusCode)
-	}
-	cmd.Process.Signal(os.Interrupt)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("process exit: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		cmd.Process.Kill()
-		t.Fatal("timeout waiting for process exit")
 	}
 }
 
@@ -2381,5 +2330,32 @@ func TestMainTCPListenError(t *testing.T) {
 	cmd := runMainCmd("-config", cfg, "-addr", listener.Addr().String())
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "listen:") {
 		t.Fatalf("expected TCP listener failure: %v, %s", err, out)
+	}
+}
+
+func TestListenerLimits(t *testing.T) {
+	oldRead, oldHeader, oldIdle := *readTimeout, *readHeaderTimeout, *idleTimeout
+	t.Cleanup(func() { *readTimeout, *readHeaderTimeout, *idleTimeout = oldRead, oldHeader, oldIdle })
+	*readTimeout = 0
+	srv := newHTTPServer(":0")
+	if srv.ReadHeaderTimeout != 10*time.Second || srv.IdleTimeout != 90*time.Second {
+		t.Error("missing default limits")
+	}
+	*readHeaderTimeout = 4 * time.Second
+	*idleTimeout = time.Minute
+	srv = newHTTPServer(":0")
+	if srv.ReadHeaderTimeout != 4*time.Second || srv.IdleTimeout != time.Minute {
+		t.Error("ignored listener limits")
+	}
+	*readTimeout = 2 * time.Second
+	srv = newHTTPServer(":0")
+	if srv.ReadHeaderTimeout != 2*time.Second || srv.IdleTimeout != 2*time.Second {
+		t.Error("overrode shorter read timeout")
+	}
+	for _, flag := range []string{"-read-header-timeout=0", "-idle-timeout=-1s"} {
+		out, err := runMainCmd(flag, "-version").CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "must be positive") {
+			t.Fatalf("invalid %s: %v %s", flag, err, out)
+		}
 	}
 }

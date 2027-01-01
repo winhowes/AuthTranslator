@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httputil"
-	"net/url"
 	"strings"
 
 	"golang.org/x/net/http/httpguts"
@@ -22,11 +21,6 @@ func transportScheme(scheme string) string {
 	default:
 		return scheme
 	}
-}
-
-func validDestination(u *url.URL) bool {
-	scheme := transportScheme(u.Scheme)
-	return (scheme == "http" || scheme == "https") && u.Hostname() != "" && u.User == nil && u.Fragment == ""
 }
 
 // An HTTP/1.1 Upgrade must never negotiate HTTP/2, including on mixed HTTPS

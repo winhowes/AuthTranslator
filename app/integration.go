@@ -1,19 +1,23 @@
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
 	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
@@ -177,6 +181,7 @@ type Integration struct {
 	proxy          *httputil.ReverseProxy `json:"-" yaml:"-"`
 	webSocketProxy *httputil.ReverseProxy
 
+	destinationQuery          url.Values
 	requiresDestinationHeader bool
 	wildcardHostPattern       string
 }
@@ -197,57 +202,19 @@ func prepareIntegration(i *Integration) error {
 	}
 
 	u, err := parseURL(i.Destination)
-	if err != nil {
-		return fmt.Errorf("invalid destination URL: %w", err)
-	}
-	if !validDestination(u) {
-		return errors.New("invalid destination URL: expected http, https, ws or wss with a hostname and no user info or fragment")
+	if err != nil || !validDestination(u) {
+		return errors.New("invalid destination URL, host, port or wildcard")
 	}
 	i.destinationURL = u
-
-	hostPattern := u.Hostname()
-	hasWildcard := strings.Contains(hostPattern, "*")
-	if hasWildcard {
-		port := u.Port()
-		if port == "" {
-			if pos := strings.LastIndex(u.Host, ":"); pos >= 0 {
-				port = u.Host[pos+1:]
-			}
-		}
-		if strings.Contains(u.Scheme, "*") || strings.Contains(u.Path, "*") || strings.Contains(u.RawQuery, "*") || strings.Contains(u.Fragment, "*") {
-			return fmt.Errorf("invalid destination URL: wildcard destinations must not include * outside the host")
-		}
-		if strings.Contains(port, "*") {
-			return fmt.Errorf("invalid destination URL: wildcard destinations must not include * in the port")
-		}
-		trimmed := strings.Trim(strings.ReplaceAll(hostPattern, "*", ""), ".")
-		if trimmed == "" && hostPattern != "*" {
-			return fmt.Errorf("invalid destination URL: wildcard host must include a base domain")
-		}
-		i.requiresDestinationHeader = true
-		i.wildcardHostPattern = strings.ToLower(hostPattern)
-	} else {
-		i.requiresDestinationHeader = false
-		i.wildcardHostPattern = ""
+	i.destinationQuery = u.Query()
+	i.requiresDestinationHeader = strings.Contains(u.Hostname(), "*")
+	i.wildcardHostPattern = ""
+	if i.requiresDestinationHeader {
+		i.wildcardHostPattern = strings.ToLower(u.Hostname())
 	}
-
-	target := *u
-	target.Scheme = transportScheme(target.Scheme)
-	i.proxy = httputil.NewSingleHostReverseProxy(&target)
-	i.proxy.BufferPool = responseBuffers
-	oldDirector := i.proxy.Director
-	i.proxy.Director = func(req *http.Request) {
-		if resolvedDestinationApplied(req.Context()) {
-			return
-		}
-		if dest, ok := resolvedDestinationFromContext(req.Context()); ok {
-			applyResolvedDestination(req, dest)
-			return
-		}
-		oldDirector(req)
-		req.Host = u.Host
-	}
-
+	// proxyHandler resolves the destination exactly once, before signing.
+	// Rewrite runs after net/http has removed hop-by-hop and forwarding headers.
+	i.proxy = &httputil.ReverseProxy{Rewrite: rewriteProxyRequest, BufferPool: responseBuffers}
 	i.proxy.ModifyResponse = func(resp *http.Response) error {
 		start := time.Now()
 		if t, ok := metrics.UpstreamRoundtripStart(resp.Request.Context()); ok {
@@ -312,7 +279,7 @@ func prepareIntegration(i *Integration) error {
 	}
 
 	for idx, a := range i.OutgoingAuth {
-		if a.Type == "mtls" && (target.Scheme != "https" || i.TLSInsecureSkipVerify) {
+		if a.Type == "mtls" && (transportScheme(u.Scheme) != "https" || i.TLSInsecureSkipVerify) {
 			return errors.New("outgoing mtls requires HTTPS or WSS with server verification")
 		}
 		p := authplugins.GetOutgoing(a.Type)
@@ -389,7 +356,7 @@ func prepareIntegration(i *Integration) error {
 
 	i.proxy.Transport = tr
 	i.webSocketProxy = nil
-	if target.Scheme == "https" {
+	if transportScheme(u.Scheme) == "https" {
 		i.webSocketProxy = newWebSocketProxy(i.proxy, tr)
 	}
 	return nil
@@ -413,25 +380,17 @@ func (i *Integration) resolveRequestDestination(r *http.Request) (*url.URL, erro
 		return i.destinationURL, nil
 	}
 
-	header := r.Header.Get("X-AT-Destination")
-	if header == "" {
-		return nil, errors.New("missing X-AT-Destination header")
+	headers := r.Header.Values("X-AT-Destination")
+	if len(headers) != 1 || headers[0] == "" {
+		return nil, errors.New("expected one X-AT-Destination header")
 	}
+	header := headers[0]
 
 	dest, err := url.Parse(header)
-	if err != nil {
-		return nil, fmt.Errorf("invalid X-AT-Destination header: %w", err)
+	if err != nil || dest.User != nil || dest.Opaque != "" || (dest.EscapedPath() != "" && dest.EscapedPath() != "/") ||
+		strings.ContainsAny(header, "?#") || !validAuthority(dest, dest.Hostname()) {
+		return nil, errors.New("invalid X-AT-Destination origin")
 	}
-	if dest.User != nil {
-		return nil, errors.New("invalid X-AT-Destination header: user info not allowed")
-	}
-	if dest.Host == "" {
-		return nil, errors.New("invalid X-AT-Destination header: missing host")
-	}
-	if strings.Contains(dest.Hostname(), "*") {
-		return nil, errors.New("invalid X-AT-Destination header: wildcard not allowed")
-	}
-
 	scheme := dest.Scheme
 	if scheme == "" {
 		scheme = i.destinationURL.Scheme
@@ -462,38 +421,117 @@ func (i *Integration) resolveRequestDestination(r *http.Request) (*url.URL, erro
 	return &resolved, nil
 }
 
-type resolvedDestinationKey struct{}
-
-type resolvedDestinationState struct {
-	dest    *url.URL
-	applied bool
-}
-
-func contextWithResolvedDestination(ctx context.Context, dest *url.URL) context.Context {
-	return context.WithValue(ctx, resolvedDestinationKey{}, &resolvedDestinationState{dest: dest})
-}
-
-func resolvedDestinationFromContext(ctx context.Context) (*url.URL, bool) {
-	state, _ := ctx.Value(resolvedDestinationKey{}).(*resolvedDestinationState)
-	if state == nil || state.dest == nil {
-		return nil, false
+// Reject query input that would be discarded or re-encoded by the reverse
+// proxy. A caller cannot add another value to a key fixed by the integration.
+func (i *Integration) acceptsQuery(check *requestCheck) bool {
+	raw := check.r.URL.RawQuery
+	if raw == "" {
+		return true
 	}
-	return state.dest, true
-}
-
-func resolvedDestinationApplied(ctx context.Context) bool {
-	state, _ := ctx.Value(resolvedDestinationKey{}).(*resolvedDestinationState)
-	if state == nil {
+	// net/http and net/url default to 10,000 parameters. Check the joined
+	// query before the transport can replace it with an empty one.
+	count := strings.Count(raw, "&") + 1
+	if len(i.destinationQuery) > 0 {
+		count += strings.Count(i.destinationURL.RawQuery, "&") + 1
+	}
+	if count > 10_000 {
 		return false
 	}
-	return state.applied
+	if len(i.destinationQuery) == 0 && !strings.ContainsAny(raw, ";%") {
+		return true
+	}
+	if check.parseQuery() != nil {
+		return false
+	}
+	for key := range i.destinationQuery {
+		if check.query.Has(key) {
+			return false
+		}
+	}
+	return true
 }
 
-func markResolvedDestinationApplied(ctx context.Context) {
-	state, _ := ctx.Value(resolvedDestinationKey{}).(*resolvedDestinationState)
-	if state != nil {
-		state.applied = true
+func stripForwardingHeaders(h http.Header) {
+	h.Del("Forwarded")
+	h.Del("X-Real-IP")
+	for key := range h {
+		if strings.HasPrefix(key, "X-Forwarded-") {
+			delete(h, key)
+		}
 	}
+}
+
+func rewriteProxyRequest(pr *httputil.ProxyRequest) {
+	// Trust only the direct peer. Do not delegate client-supplied forwarding
+	// assertions (including custom X-Forwarded-* fields) to the upstream.
+	stripForwardingHeaders(pr.Out.Header)
+	if ip, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
+		pr.Out.Header.Set("X-Forwarded-For", ip)
+	}
+}
+
+var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?$`)
+
+func validAuthority(u *url.URL, host string) bool {
+	if host == "" || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return false
+		}
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		addr, err := netip.ParseAddr(host)
+		return err == nil && addr.Is6() && addr.Zone() == ""
+	}
+	if len(host) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if !dnsLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+func validDestination(u *url.URL) bool {
+	scheme := transportScheme(u.Scheme)
+	if scheme != "http" && scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" ||
+		strings.Contains(u.Path, "*") || strings.Contains(u.RawQuery, "*") || !validProxyPath(u.Path) {
+		return false
+	}
+	if _, err := url.ParseQuery(u.RawQuery); err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if last := strings.LastIndexByte(host, '*'); last >= 0 {
+		// Every wildcard must be scoped below a fixed registrable domain.
+		// A bare wildcard or an arbitrary suffix cannot pin the credential recipient.
+		base, ok := strings.CutPrefix(host[last+1:], ".")
+		if !ok {
+			return false
+		}
+		if _, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(base)); err != nil {
+			return false
+		}
+		host = strings.ReplaceAll(host, "*", "a")
+	}
+	return validAuthority(u, host)
+}
+
+func validProxyPath(path string) bool {
+	if strings.Contains(path, "\\") || strings.IndexFunc(path, unicode.IsControl) >= 0 {
+		return false
+	}
+	for segment := range strings.SplitSeq(path, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func applyResolvedDestination(req *http.Request, dest *url.URL) {
@@ -515,7 +553,6 @@ func applyResolvedDestination(req *http.Request, dest *url.URL) {
 		req.Header.Set("User-Agent", "")
 	}
 
-	markResolvedDestinationApplied(req.Context())
 }
 
 func matchWildcardHost(pattern, host string) bool {

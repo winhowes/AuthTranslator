@@ -116,7 +116,7 @@ func (check *requestCheck) denied(callers map[string][]CallRule, callerID string
 
 func (check *requestCheck) matchDenylistRules(rules []CallRule, segments []string, method string) (bool, string) {
 	for _, rule := range rules {
-		if !matchSegments(rule.Segments, segments) {
+		if !check.matchesPath(rule.Segments, segments, denyMode) {
 			continue
 		}
 		cons, ok := rule.Methods[method]

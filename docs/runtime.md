@@ -61,6 +61,8 @@ AuthTranslator exposes several command‑line options:
 | `-redis-timeout` | timeout for Redis connection setup and commands (default `5s`) |
 | `-max_body_size` | maximum bytes buffered from request bodies; use `0` to disable |
 | `-secret-refresh` | refresh interval for cached secrets; `0` disables expiry |
+| `-read-header-timeout` | Positive request header timeout across HTTP versions (default `10s`) |
+| `-idle-timeout` | Positive idle keep-alive timeout (default `90s`) |
 | `-read-timeout` | HTTP server read timeout (default `0` - disabled) |
 | `-write-timeout` | HTTP server write timeout (default `0` - disabled) |
 | `-log-level` | log verbosity (`DEBUG`, `INFO`, `WARN`, `ERROR`) |
@@ -84,6 +86,12 @@ the same as a host name and looked up case-insensitively.
 The header is ignored when the service starts with `-disable_x_at_int`.  Use
 `-x_at_int_host` to allow overrides only when the incoming `Host` matches a
 specific value.
+
+When header-based routing is enabled for the host, send at most one `X-AT-Int` with a valid integration name. For wildcard destinations see the [origin and query requirements](config-yaml.md). The proxy rejects CONNECT requests.
+
+A trusted gateway plugin may consume an inbound identity header during authentication. Before checking request policies the proxy discards `Forwarded`, `X-Real-IP` and `X-Forwarded-*`. The outbound request gets an `X-Forwarded-For` derived only from the direct peer. Do not use forwarded headers as authorization constraints.
+
+The header and idle timers apply to HTTP/1.1, HTTP/2 and HTTP/3. A shorter positive `-read-timeout` caps both. The timers do not set a deadline on an active response stream or an upgraded WebSocket.
 
 ---
 
