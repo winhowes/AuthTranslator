@@ -4,14 +4,14 @@ A plugin runs inside the proxy and can see credentials. Treat requests and respo
 
 ## Add a plugin
 
-1. Implement [`metrics.Plugin`](../app/metrics/registry.go) in `app/metrics/plugins/<name>`.
+1. Implement [`metrics.Plugin`](../app/metrics/registry.go) in `app/metrics/plugins/<name>`. Provide `WriteProm` and only the event hooks you use.
 2. Register it in `init` with `metrics.Register(&MyPlugin{})` and add a blank import to [plugins.go](../app/metrics/plugins/plugins.go).
 3. For tests or temporary registrations, keep the returned unregister function. In a test use `t.Cleanup(metrics.Register(plugin))`. Already running callbacks keep their original plugin list.
 
 | Hook | When it runs |
 | --- | --- |
-| `OnRequest` | After credentials are added, before forwarding. The URL shows the proxy-facing route. |
-| `OnResponse` | When the upstream responds, before streaming. Receives the verified caller and outbound request. |
+| `OnRequest` (optional) | After credentials are added, before forwarding. The URL shows the proxy-facing route. |
+| `OnResponse` (optional) | When the upstream responds, before streaming. Receives the verified caller and outbound request. |
 | `WriteProm` | On a [metrics scrape](observability.md#scrape-with-prometheus). Emit `# HELP` and `# TYPE` for each family. Release locks before writing to a client. |
 
 ## Inspect a body

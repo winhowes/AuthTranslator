@@ -161,8 +161,6 @@ func (p *bodyReadingMetricsPlugin) OnRequest(_ string, r *http.Request) {
 	p.body = string(body)
 }
 
-func (*bodyReadingMetricsPlugin) OnResponse(string, string, *http.Request, *http.Response) {}
-
 func (*bodyReadingMetricsPlugin) WriteProm(http.ResponseWriter) {}
 
 func promCounterValue(t *testing.T, prefix string) float64 {
