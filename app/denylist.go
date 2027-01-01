@@ -110,7 +110,7 @@ func (check *requestCheck) matchDenylistRules(rules []CallRule, segments []strin
 		if !ok {
 			continue
 		}
-		if ok, _ := check.matches(cons, denyMode); ok {
+		if ok, _ := check.evaluate(cons, denyMode, false); ok {
 			return true, rule.Path
 		}
 	}

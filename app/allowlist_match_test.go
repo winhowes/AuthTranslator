@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -596,4 +597,106 @@ func FuzzExactPolicyNumbers(f *testing.F) {
 			t.Fatalf("decimal comparison disagrees with exact rationals for %s and %s", x, y)
 		}
 	})
+}
+
+func TestPolicyAlternativeDiagnostics(t *testing.T) {
+	// Include a literal %s in a field name. Diagnostics include the
+	// configured field, never the submitted or configured value.
+	for _, tc := range []struct {
+		name, media, body string
+		first, last       RequestConstraint
+		reason            string
+	}{
+		{"nested", "application/json", `{"settings":{"team%s":"blue"}}`,
+			RequestConstraint{Body: map[string]any{"settings": map[string]any{"team%s": "red"}}},
+			RequestConstraint{Body: map[string]any{"settings": map[string]any{"team%s": "blue"}}},
+			"body field settings.team%s value mismatch"},
+		{"query", "", "",
+			RequestConstraint{Query: map[string][]string{"team": {"red"}}},
+			RequestConstraint{Query: map[string][]string{"team": {"blue"}}},
+			"query param team value mismatch"},
+		{"header", "", "",
+			RequestConstraint{Headers: map[string][]string{"X-Team": {"red"}}},
+			RequestConstraint{Headers: map[string][]string{"X-Team": {"blue"}}},
+			"header X-Team value mismatch"},
+		{"form", "application/x-www-form-urlencoded", "team=blue",
+			RequestConstraint{Body: map[string]any{"team": "red"}},
+			RequestConstraint{Body: map[string]any{"team": "blue"}},
+			"form field team value mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRequest("POST", "/jobs?team=blue", tc.media, []byte(tc.body))
+			r.Header.Set("X-Team", "blue")
+			rule := func(c RequestConstraint) CallRule {
+				return CallRule{Path: "/jobs", Segments: []string{"jobs"}, Methods: map[string]RequestConstraint{"POST": c}}
+			}
+			rules := []CallRule{rule(tc.first), rule(RequestConstraint{Headers: map[string][]string{"Other": {}}}), rule(tc.last)}
+			check := requestCheck{r: r}
+			for _, n := range []int{2, 3} {
+				want := n == 3
+				allow := map[string]CallerConfig{"*": {Rules: rules[:n]}}
+				deny := map[string][]CallRule{"*": rules[:n]}
+				_, granted, why := check.allowed("reports", allow, "user", "/jobs", "POST")
+				denied, _ := check.denied(deny, "user")
+				reason := tc.reason
+				if want {
+					reason = ""
+				}
+				if granted != want || denied != want || why != reason {
+					t.Fatalf("%d rules: granted=%t denied=%t reason=%q, want %t and %q", n, granted, denied, why, want, reason)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkPolicyAlternatives(b *testing.B) {
+	// Exercise the policy scan separately from request parsing. A route
+	// may have many grants for the same operation, each for a different team.
+	for _, kind := range []string{"json", "nested", "query", "header", "form", "deny", "single"} {
+		b.Run(kind, func(b *testing.B) {
+			total := 64
+			if kind == "single" {
+				total = 1
+			}
+			rules := make([]CallRule, total)
+			for j := range rules {
+				team := "other-" + strconv.Itoa(j)
+				if j == total-1 && kind != "deny" {
+					team = "target"
+				}
+				c := RequestConstraint{}
+				switch kind {
+				case "header":
+					c.Headers = map[string][]string{"X-Team": {team}}
+				case "query":
+					c.Query = map[string][]string{"team": {team}}
+				case "nested":
+					c.Body = map[string]any{"settings": map[string]any{"team": team}}
+				default:
+					c.Body = map[string]any{"team": team}
+				}
+				rules[j] = CallRule{Path: "/jobs", Segments: []string{"jobs"}, Methods: map[string]RequestConstraint{"POST": c}}
+			}
+			allowed := map[string]CallerConfig{"*": {Rules: rules}}
+			blocked := map[string][]CallRule{"*": rules}
+			r := httptest.NewRequest("POST", "/jobs?team=target", nil)
+			r.Header.Set("X-Team", "target")
+			check := requestCheck{r: r, bodyRead: true, query: r.URL.Query(),
+				jsonBody: map[string]any{"team": "target", "settings": map[string]any{"team": "target"}}}
+			if kind == "form" {
+				check.form = r.URL.Query()
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if kind == "deny" {
+					if match, _ := check.denied(blocked, "user"); match {
+						b.Fatal("unexpected denial")
+					}
+				} else if _, ok, reason := check.allowed("reports", allowed, "user", "/jobs", "POST"); !ok || reason != "" {
+					b.Fatal("final grant missed", reason)
+				}
+			}
+		})
+	}
 }

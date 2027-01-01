@@ -206,20 +206,39 @@ func (mode constraintMode) valuesMatch(got, want []string) bool {
 	return missing == 0
 }
 
-func (mode constraintMode) matchQuery(vals url.Values, rule map[string][]string) (bool, string) {
+// A rejected alternative often precedes a successful rule. Keep the
+// field separate until the caller actually needs a diagnostic. Templates
+// are static and have at most one placeholder, even for nested JSON.
+type constraintMiss struct {
+	format string
+	field  string
+}
+
+func (m constraintMiss) String() string {
+	return strings.Replace(m.format, "%s", m.field, 1)
+}
+
+func (mode constraintMode) matchQuery(vals url.Values, rule map[string][]string) (bool, constraintMiss) {
 	for k, want := range rule {
 		present, ok := vals[k]
 		if !ok {
-			return false, "missing query param " + k
+			return false, constraintMiss{"missing query param %s", k}
 		}
 		if !mode.valuesMatch(present, want) {
-			return false, "query param " + k + " value mismatch"
+			return false, constraintMiss{"query param %s value mismatch", k}
 		}
 	}
-	return true, ""
+	return true, constraintMiss{}
 }
 
 func (check *requestCheck) matches(c RequestConstraint, mode constraintMode) (bool, string) {
+	ok, miss := check.evaluate(c, mode, true)
+	return ok, miss.String()
+}
+
+// Only the first failed allowlist alternative needs a full JSON field
+// path. The decision always uses the same predicate, with or without it.
+func (check *requestCheck) evaluate(c RequestConstraint, mode constraintMode, reportPath bool) (bool, constraintMiss) {
 	r := check.r
 	if c.Protocol != "" {
 		// Select a policy by requested protocol. The full upgrade is still
@@ -229,7 +248,7 @@ func (check *requestCheck) matches(c RequestConstraint, mode constraintMode) (bo
 			protocol = integrationplugins.ProtocolWebSocket
 		}
 		if protocol != c.Protocol {
-			return false, "protocol mismatch"
+			return false, constraintMiss{format: "protocol mismatch"}
 		}
 	}
 	for name, want := range c.Headers {
@@ -239,17 +258,17 @@ func (check *requestCheck) matches(c RequestConstraint, mode constraintMode) (bo
 			got, ok = []string{r.Host}, r.Host != ""
 		}
 		if !ok {
-			return false, "missing header " + canon
+			return false, constraintMiss{"missing header %s", canon}
 		}
 		if !mode.valuesMatch(got, want) {
-			return false, "header " + canon + " value mismatch"
+			return false, constraintMiss{"header %s value mismatch", canon}
 		}
 	}
 	if len(c.Query) > 0 {
 		// A failed parse can return partial results. Never use those for
 		// authorization, including subsequent rules on the same request.
 		if check.parseQuery() != nil {
-			return mode == denyMode, "invalid query encoding"
+			return mode == denyMode, constraintMiss{format: "invalid query encoding"}
 		}
 		if ok, reason := mode.matchQuery(check.query, c.Query); !ok {
 			return false, reason
@@ -257,22 +276,23 @@ func (check *requestCheck) matches(c RequestConstraint, mode constraintMode) (bo
 	}
 
 	if len(c.Body) == 0 {
-		return true, ""
+		return true, constraintMiss{}
 	}
 	if !check.bodyRead {
 		check.bodyRead = true
 		check.bodyError = check.parseBody()
 	}
 	if check.bodyError != "" {
-		return mode == denyMode, check.bodyError
+		return mode == denyMode, constraintMiss{format: check.bodyError}
 	}
 	if c.GraphQL && !check.graphQLRequest() {
-		return false, "invalid GraphQL request"
+		return false, constraintMiss{format: "invalid GraphQL request"}
 	}
 	if check.form != nil {
-		return mode.matchFormReason(check.form, c.Body)
+		return mode.matchForm(check.form, c.Body)
 	}
-	return matchBodyMapReason(check.jsonBody, c.Body)
+	miss := objectMismatch(check.jsonBody, c.Body, reportPath)
+	return miss.format == "", miss
 }
 
 func (check *requestCheck) parseBody() string {
@@ -344,10 +364,15 @@ func formValues(v any) ([]string, bool) {
 }
 
 func (mode constraintMode) matchFormReason(vals url.Values, rule map[string]interface{}) (bool, string) {
+	ok, miss := mode.matchForm(vals, rule)
+	return ok, miss.String()
+}
+
+func (mode constraintMode) matchForm(vals url.Values, rule map[string]any) (bool, constraintMiss) {
 	for k, v := range rule {
 		present, ok := vals[k]
 		if !ok {
-			return false, "missing form field " + k
+			return false, constraintMiss{"missing form field %s", k}
 		}
 		values, ok := formValues(v)
 		if !ok {
@@ -357,13 +382,13 @@ func (mode constraintMode) matchFormReason(vals url.Values, rule map[string]inte
 			if mode == denyMode {
 				continue
 			}
-			return false, "invalid rule"
+			return false, constraintMiss{format: "invalid rule"}
 		}
 		if !mode.valuesMatch(present, values) {
-			return false, "form field " + k + " value mismatch"
+			return false, constraintMiss{"form field %s value mismatch", k}
 		}
 	}
-	return true, ""
+	return true, constraintMiss{}
 }
 
 func matchBodyMap(data map[string]interface{}, rule map[string]interface{}) bool {
@@ -375,47 +400,54 @@ func matchBodyMapReason(data map[string]interface{}, rule map[string]interface{}
 }
 
 func matchValueReason(data, rule any, path string) (bool, string) {
-	field, problem := valueMismatch(data, rule, true)
-	if problem == "" {
+	miss := valueMismatch(data, rule, true)
+	if miss.format == "" {
 		return true, ""
 	}
-	if path != "" && field != "" {
+	if path != "" && miss.field != "" {
 		path += "."
 	}
-	return false, fmt.Sprintf(problem, path+field)
+	miss.field = path + miss.field
+	return false, miss.String()
 }
 
 func matchValue(data, rule any) bool {
-	_, problem := valueMismatch(data, rule, false)
-	return problem == ""
+	return valueMismatch(data, rule, false).format == ""
 }
 
-// Return a field and a static format string. Only build the path while
-// unwinding a failed constraint. Array candidates need no diagnostics:
-// thousands of nonmatches can be followed by a single successful match.
-func valueMismatch(data, rule any, report bool) (string, string) {
+// Use a typed entry point so a configuration body and an ordinary
+// JSON object are checked identically, including at the root.
+func objectMismatch(data, rule map[string]any, reportPath bool) constraintMiss {
+	for k, v := range rule {
+		dv, ok := data[k]
+		if !ok {
+			return constraintMiss{"missing body field %s", k}
+		}
+		if miss := valueMismatch(dv, v, reportPath); miss.format != "" {
+			if reportPath && miss.field != "" {
+				k += "." + miss.field
+			}
+			miss.field = k
+			return miss
+		}
+	}
+	return constraintMiss{}
+}
+
+// Array candidates need no diagnostics. A match can follow thousands
+// of nonmatches, so leave their nested paths unassembled.
+func valueMismatch(data, rule any, reportPath bool) constraintMiss {
 	switch rv := rule.(type) {
 	case map[string]any:
 		dm, ok := data.(map[string]any)
 		if !ok {
-			return "", "body field %s not object"
+			return constraintMiss{format: "body field %s not object"}
 		}
-		for k, v := range rv {
-			dv, ok := dm[k]
-			if !ok {
-				return k, "missing body field %s"
-			}
-			if child, problem := valueMismatch(dv, v, report); problem != "" {
-				if report && child != "" {
-					k += "." + child
-				}
-				return k, problem
-			}
-		}
+		return objectMismatch(dm, rv, reportPath)
 	case []any:
 		da, ok := data.([]any)
 		if !ok {
-			return "", "body field %s not array"
+			return constraintMiss{format: "body field %s not array"}
 		}
 		for _, want := range rv {
 			// Format a numeric rule once for the entire candidate scan.
@@ -423,15 +455,15 @@ func valueMismatch(data, rule any, report bool) (string, string) {
 				want = json.Number(text)
 			}
 			if !slices.ContainsFunc(da, func(elem any) bool { return matchValue(elem, want) }) {
-				return "", "body field %s missing element"
+				return constraintMiss{format: "body field %s missing element"}
 			}
 		}
 	default:
 		if !numericEqual(data, rule) && data != rule {
-			return "", "body field %s value mismatch"
+			return constraintMiss{format: "body field %s value mismatch"}
 		}
 	}
-	return "", ""
+	return constraintMiss{}
 }
 
 // findConstraint returns the first path and method match, without checking a body.
@@ -471,7 +503,7 @@ func (check *requestCheck) allowed(integration string, callers map[string]Caller
 	}
 	segments := check.path(pth)
 	method = strings.ToUpper(method)
-	firstReason := ""
+	var first constraintMiss
 	for _, rule := range c.Rules {
 		cons, ok := rule.Methods[method]
 		if !ok || !check.matchesPath(rule.Segments, segments, allowMode) {
@@ -480,11 +512,11 @@ func (check *requestCheck) allowed(integration string, callers map[string]Caller
 		if check.r == nil {
 			return cons, true, ""
 		}
-		if ok, reason := check.matches(cons, allowMode); ok {
+		if ok, miss := check.evaluate(cons, allowMode, first.format == ""); ok {
 			return cons, true, ""
-		} else if firstReason == "" {
-			firstReason = reason
+		} else if first.format == "" {
+			first = miss
 		}
 	}
-	return RequestConstraint{}, false, firstReason
+	return RequestConstraint{}, false, first.String()
 }
