@@ -109,7 +109,7 @@ The proxy verifies the signature, configured issuer and audience, and any `exp`,
 
 ### Outbound `jwt`
 
-**Migration from static JWTs.** For outbound `type: jwt`, `params.secrets` now contains references to signing keys. To keep sending a pre-issued JWT, change the plugin type to `token` and set `header: Authorization` and `prefix: "Bearer "`. Use a new private key or shared secret when switching to signing. Never reuse a previously sent token as a key.
+**Migration from static JWTs.** For outbound `type: jwt`, `params.secrets` now contains references to signing keys. To keep sending a pre-issued JWT, change the plugin type to `token` and set `header: Authorization` and `prefix: "Bearer "`. Use a new private key or shared secret when switching to signing. Never reuse a previously sent token as a key. HS256 signing rejects compact JWTs even when prefixed with a mixed-case Bearer scheme.
 
 ```yaml
 outgoing_auth:
@@ -137,6 +137,8 @@ Each request gets a new signed JWT with an issued-at time (`iat`), expiration (`
 | `subject_from_caller` | Uses the authenticated caller ID. Fails if no caller was identified. Mutually exclusive with `subject`. |
 | `ttl` | Positive duration in whole seconds, default `5m`. |
 | `claims` | Additional static JSON claims. The names `iss`, `sub`, `aud`, `iat`, `exp`, `nbf` and `jti` are reserved. |
+
+JWTs and OAuth assertions preserve integer claims, including nested signed and unsigned 64-bit IDs. If a recipient reads JSON numbers as floating point, quote large identifiers in YAML to send them as strings instead.
 
 Both JWT directions default to `header: Authorization` and `prefix: "Bearer "`. Set `prefix: ""` explicitly for a raw token in a custom header. No inbound claims other than an explicitly requested caller identity are copied.
 

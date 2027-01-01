@@ -349,7 +349,7 @@ func TestLegacyPreparedTokenIsNotASigningKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{raw, "Bearer " + raw} {
+	for _, v := range []string{raw, "Bearer " + raw, "bEaReR   " + raw} {
 		t.Setenv("PREPARED_TOKEN", v)
 		secrets.ClearCache()
 		r := &http.Request{Header: http.Header{}}
@@ -359,5 +359,65 @@ func TestLegacyPreparedTokenIsNotASigningKey(t *testing.T) {
 	}
 	if isCompactJWT("long.key.material") {
 		t.Fatal("rejected ordinary dotted secret")
+	}
+}
+
+func TestJWTSignerSnapshot(t *testing.T) {
+	t.Setenv("JWT_SNAPSHOT", signingSecret)
+	refs := []string{"env:JWT_SNAPSHOT"}
+	grants := []string{"read", "list"}
+	opts := SigningOptions{
+		Audience: []string{"one", "two"},
+		Claims:   map[string]any{"resource": map[string]any{"grants": grants}, "enabled": true},
+	}
+	signer, err := NewSigner(refs, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mutating the caller's config must not affect the validated signer.
+	refs[0] = "env:JWT_UNCONFIGURED"
+	opts.Audience[0] = "another"
+	grants[0] = "write"
+	raw, err := signer.Sign(t.Context(), "caller")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, claims := checkSignedToken(t, raw, "HS256", []byte(signingSecret))
+	if claims["aud"].([]any)[0] != "one" || claims["resource"].(map[string]any)["grants"].([]any)[0] != "read" || claims["enabled"] != true {
+		t.Fatal("signed claims changed after configuration")
+	}
+	opts.Claims["invalid"] = json.Number("not-a-number")
+	if _, err := NewSigner(refs, opts); err == nil {
+		t.Fatal("invalid JSON value accepted at configuration time")
+	}
+}
+
+func BenchmarkJWTSigning(b *testing.B) {
+	b.Setenv("JWT_BENCHMARK_KEY", signingSecret)
+	roles := make([]map[string]any, 32)
+	for i := range roles {
+		roles[i] = map[string]any{"account": i, "access": []string{"read", "list"}}
+	}
+	for _, tc := range []struct {
+		name   string
+		claims map[string]any
+	}{
+		{"simple", map[string]any{"scope": "orders.read"}},
+		{"nested", map[string]any{"grants": roles}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			s, err := NewSigner([]string{"env:JWT_BENCHMARK_KEY"}, SigningOptions{
+				Issuer: "proxy", Audience: []string{"orders"}, Claims: tc.claims,
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := s.Sign(b.Context(), "worker"); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
