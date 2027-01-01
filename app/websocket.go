@@ -8,6 +8,7 @@ import (
 	"net/http/httputil"
 	"strings"
 
+	"github.com/winhowes/AuthTranslator/app/internal/tlsconfig"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -24,7 +25,7 @@ func newWebSocketProxy(proxy *httputil.ReverseProxy, tr *http.Transport) *httput
 	}
 	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	ws := *proxy
-	ws.Transport = upstreamTransport{transport}
+	ws.Transport = upstreamTransport{tlsconfig.ForOrigin(transport)}
 	return &ws
 }
 

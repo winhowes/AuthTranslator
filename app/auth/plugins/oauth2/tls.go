@@ -44,13 +44,11 @@ func (c *clientParams) prepareTLS(endpoint string) error {
 	}
 	// The editor validates references without loading them. The proxy
 	// prepares one client for this plugin before publishing the route.
-	c.tlsClient = sync.OnceValues(func() (*http.Client, error) {
-		return c.newTLSClient(u, http.ProxyFromEnvironment)
-	})
+	c.tlsClient = sync.OnceValues(c.newTLSClient)
 	return nil
 }
 
-func (c *clientParams) newTLSClient(endpoint *url.URL, proxyFor func(*http.Request) (*url.URL, error)) (*http.Client, error) {
+func (c *clientParams) newTLSClient() (*http.Client, error) {
 	cfg := &tls.Config{}
 	if c.TLSCA != "" {
 		roots, err := tlsconfig.Roots(c.TLSCA)
@@ -66,21 +64,11 @@ func (c *clientParams) newTLSClient(endpoint *url.URL, proxyFor func(*http.Reque
 		}
 		cfg.Certificates = []tls.Certificate{pair}
 	}
-	proxy, err := proxyFor(&http.Request{URL: endpoint})
-	if err != nil {
-		return nil, errors.New("invalid OAuth provider proxy")
-	}
-	// This transport is private to one endpoint. Redirects are disabled.
 	tr := &http.Transport{
-		Proxy: http.ProxyURL(proxy), TLSClientConfig: cfg, ForceAttemptHTTP2: true,
+		Proxy: http.ProxyFromEnvironment, TLSClientConfig: cfg, ForceAttemptHTTP2: true,
 		IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: providerTimeout,
 	}
-	if proxy != nil && proxy.Scheme == "https" {
-		// net/http otherwise uses TLSClientConfig on both TLS hops.
-		// The CONNECT proxy gets system trust and no client identity.
-		tr.DialTLSContext = (&tls.Dialer{}).DialContext
-	}
-	return &http.Client{Transport: tr, Timeout: providerTimeout}, nil
+	return &http.Client{Transport: tlsconfig.ForOrigin(tr), Timeout: providerTimeout}, nil
 }
 
 // PrepareProvider loads startup material during -check and reload. Direct

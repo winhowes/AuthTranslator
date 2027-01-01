@@ -66,10 +66,10 @@ func stripErrorMarkers(h http.Header) {
 // Capture Connection options before ReverseProxy removes them. They apply
 // to trailers too, including fields that arrive only after reading the body.
 // Embedding the transport keeps its idle-connection cleanup on reload.
-type upstreamTransport struct{ *http.Transport }
+type upstreamTransport struct{ *tlsconfig.OriginTransport }
 
 func (t upstreamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.Transport.RoundTrip(req)
+	resp, err := t.OriginTransport.RoundTrip(req)
 	if err == nil && resp.StatusCode != http.StatusSwitchingProtocols &&
 		(resp.Trailer != nil || len(resp.TransferEncoding) > 0 || resp.ProtoMajor >= 2) {
 		body := &upstreamTrailerBody{ReadCloser: resp.Body, response: resp, connection: resp.Header.Values("Connection")}
@@ -452,11 +452,11 @@ func prepareIntegration(i *Integration) error {
 		tr.TLSClientConfig.RootCAs = roots
 	}
 
-	i.proxy.Transport = upstreamTransport{tr}
 	i.webSocketProxy = nil
 	if endpoint.TransportScheme(u.Scheme) == "https" {
 		i.webSocketProxy = newWebSocketProxy(i.proxy, tr)
 	}
+	i.proxy.Transport = upstreamTransport{tlsconfig.ForOrigin(tr)}
 	return nil
 }
 

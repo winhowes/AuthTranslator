@@ -5,12 +5,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -45,16 +43,6 @@ func TestProviderTLSOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.CloseIdleConnections()
-	endpoint, _ := url.Parse("https://identity.test")
-	if _, err := cfg.newTLSClient(endpoint, func(*http.Request) (*url.URL, error) { return nil, errors.New("private") }); err == nil || strings.Contains(err.Error(), "private") {
-		t.Fatalf("unexpected proxy error: %v", err)
-	}
-	proxy, _ := url.Parse("https://proxy.test")
-	client, err := cfg.newTLSClient(endpoint, http.ProxyURL(proxy))
-	if err != nil || client.Transport.(*http.Transport).DialTLSContext == nil {
-		t.Fatal("missing separate HTTPS proxy TLS setup", err)
-	}
-	client.CloseIdleConnections()
 }
 
 func TestBadProviderTLSDoesNotFallBack(t *testing.T) {

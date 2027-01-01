@@ -31,6 +31,7 @@ import (
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	_ "github.com/winhowes/AuthTranslator/app/auth/plugins/token"
 	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
+	"github.com/winhowes/AuthTranslator/app/internal/tlsconfig"
 	"github.com/winhowes/AuthTranslator/app/metrics"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
@@ -1919,7 +1920,7 @@ func TestErrorMarkersOnInterimResponsesAndTrailers(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { DeleteIntegration(i.Name) })
-			i.proxy.Transport = upstreamTransport{backend.Client().Transport.(*http.Transport)}
+			i.proxy.Transport = upstreamTransport{tlsconfig.ForOrigin(backend.Client().Transport.(*http.Transport))}
 			front := start(serveRequest)
 			for _, tc := range []struct {
 				path   string

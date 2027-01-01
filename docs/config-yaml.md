@@ -41,6 +41,8 @@ integrations:
 
 The bundle replaces system roots for this integration, including gRPC and WebSocket connections. Configure [outgoing mTLS](auth-plugins.md#inbound-mtls) client credentials separately. Listener trust and OAuth provider trust are independent.
 
+`HTTPS_PROXY` and `NO_PROXY` apply per destination. If the proxy itself uses TLS, AuthTranslator checks it with system roots and sends the client certificate only inside the tunnel to the destination.
+
 Reload after rotating the bundle. An unreadable source or a bundle without a readable certificate stops the reload. A valid but untrusted chain fails at handshake time. Replace any legacy `tls_insecure_skip_verify` setting with a trusted CA.
 
 ## Multiple secrets
