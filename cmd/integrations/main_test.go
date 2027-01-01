@@ -899,6 +899,10 @@ func TestDelegatedRouteUpdate(t *testing.T) {
 	params["require_exp"] = false
 	params["require_certificate_binding"] = true
 	params["leeway"] = "10s"
+	params["required_claims"] = map[string]string{"tenant": "demo"}
+	params["caller_claim"] = "client_id"
+	params["scope_claim"] = "scp"
+	params["required_scopes"] = []string{"read", "list"}
 	addIntegration(route)
 	for _, tc := range []struct {
 		options                     []string
@@ -919,6 +923,7 @@ func TestDelegatedRouteUpdate(t *testing.T) {
 			"secrets": []any{"file:/" + tc.key + ".pem"}, "algorithm": "RS256", "issuer": tc.issuer, "audience": "proxy",
 			"require_exp": false, "require_certificate_binding": true, "leeway": "10s", "header": tc.header, "prefix": tc.prefix,
 			"websocket_cookie": "__Host-auth", "websocket_origins": []any{"https://orders.example"},
+			"required_claims": map[string]any{"tenant": "demo"}, "caller_claim": "client_id", "scope_claim": "scp", "required_scopes": []any{"read", "list"},
 		}
 		if tc.key == "remote" {
 			delete(want, "secrets")
@@ -927,5 +932,31 @@ func TestDelegatedRouteUpdate(t *testing.T) {
 		if got := list[0].IncomingAuth[0]; got.Type != "jwt" || !reflect.DeepEqual(got.Params, want) {
 			t.Fatalf("wrong verification settings: %#v", got)
 		}
+	}
+}
+
+func TestCallerUpdatePreservesUnknownRequirements(t *testing.T) {
+	current := []plugins.AuthPluginConfig{{Type: "jwt", Params: map[string]any{
+		"SeCreTs": []string{"env:OLD"}, "Algorithm": "RS256", "future_requirement": "keep", "prefix": "JWT ",
+	}}}
+	replacement := []plugins.AuthPluginConfig{{Type: "jwt", Params: map[string]any{
+		"jwks_url": "https://id.example/keys", "issuer": "id", "audience": "api", "algorithm": "ES256", "header": "X-Auth",
+	}}}
+	preserveCallerOptions(current, replacement)
+	params := replacement[0].Params
+	if params["future_requirement"] != "keep" || len(params) != 6 {
+		t.Fatal("dropped an existing requirement or retained an old credential option", params)
+	}
+	// If the editor does not understand a requirement, it must leave the file intact.
+	old := *file
+	*file = filepath.Join(t.TempDir(), "config.yaml")
+	t.Cleanup(func() { *file = old })
+	route := plugins.Twilio("reports", "env:OUT")
+	route.IncomingAuth = replacement
+	if err := saveRoute([]plugins.Integration{route}, 0); err == nil {
+		t.Fatal("ignored unsupported caller option")
+	}
+	if _, err := os.Stat(*file); !os.IsNotExist(err) {
+		t.Fatal("wrote invalid route")
 	}
 }

@@ -565,3 +565,71 @@ func TestWebSocketSource(t *testing.T) {
 		t.Fatal("left credentials")
 	}
 }
+
+func TestCallerClaims(t *testing.T) {
+	for _, m := range []map[string]any{
+		{"caller_claim": " "}, {"scope_claim": ""}, {"scope_claim": "scp"},
+		{"required_scopes": []string{"a b"}}, {"required_scopes": []string{""}},
+		{"required_claims": map[string]string{"": "x"}}, {"required_claims": map[string]string{"key": ""}},
+	} {
+		cfg, err := ParseParams[CallerClaims](m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.PrepareClaims(m); err == nil {
+			t.Errorf("accepted %v", m)
+		}
+	}
+	for _, bad := range []string{"", "a b", "a\n", "a\"b", "a\\b", "ü"} {
+		if ValidScope(bad) {
+			t.Errorf("accepted scope %q", bad)
+		}
+	}
+	optional := &CallerClaims{}
+	if err := optional.PrepareClaims(nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		claims map[string]any
+		id     string
+		ok     bool
+	}{
+		{nil, "", true},
+		{map[string]any{"sub": "worker"}, "worker", true},
+		{map[string]any{"sub": nil}, "", false},
+		{map[string]any{"sub": "*"}, "", false},
+	} {
+		if id, ok := optional.CheckCaller(tc.claims); id != tc.id || ok != tc.ok {
+			t.Error(id, ok)
+		}
+	}
+	checks := CallerClaims{CallerClaim: "client_id", RequiredClaims: map[string]string{"token_use": "access"}, RequiredScopes: []string{"read", "read", "list"}}
+	if err := checks.PrepareClaims(nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		scopes any
+		want   bool
+	}{
+		{"read list", true}, {"read other list ", true}, {"read read", false}, {"read\tlist", false}, {"read listing", false},
+		{[]any{"list", "read", "read"}, true}, {[]any{"read", "read"}, false}, {[]any{"read list"}, false},
+		{[]any{"read", "list", 42}, false}, {[]any{"read", "list", ""}, false}, {nil, false}, {42, false},
+	} {
+		claims := map[string]any{"sub": "user", "client_id": "service", "token_use": "access", "scope": tc.scopes}
+		if id, ok := checks.CheckCaller(claims); ok != tc.want || ok && id != "service" || !ok && id != "" {
+			t.Errorf("scopes %v: id %q, ok %t", tc.scopes, id, ok)
+		}
+	}
+	checks.ScopeClaim = "scp"
+	for _, tc := range []map[string]any{
+		{"sub": "user", "token_use": "access", "scp": "list read"},
+		{"client_id": "service", "token_use": "id", "scp": "list read"},
+		{"client_id": "service", "token_use": []any{"access"}, "scp": "list read"},
+		{"client_id": "service", "token_use": "access", "scope": "list read"},
+		{"client_id": "service", "token_use": "access", "scope": "list", "scp": "read"},
+	} {
+		if id, ok := checks.CheckCaller(tc); ok || id != "" {
+			t.Errorf("accepted %v", tc)
+		}
+	}
+}

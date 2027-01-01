@@ -3,6 +3,7 @@ package jwt
 import (
 	"context"
 	"crypto"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
@@ -13,6 +14,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	jose "github.com/golang-jwt/jwt/v5"
+	"github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
 )
@@ -823,7 +826,7 @@ func TestIssuerKeySetOptions(t *testing.T) {
 		}
 	}
 	for _, params := range []map[string]any{
-		{"algorithm": "HS256"}, {"issuer": " "}, {"audience": ""}, {"secrets": []string{"env:KEY"}}, {"secrets": []string{}}, {"jwks_url": nil},
+		{"caller_claim": ""}, {"algorithm": "HS256"}, {"issuer": " "}, {"audience": ""}, {"secrets": []string{"env:KEY"}}, {"secrets": []string{}}, {"jwks_url": nil},
 	} {
 		if err := create(params); err == nil {
 			t.Fatal("accepted ambiguous source or unbound provider", params)
@@ -919,4 +922,71 @@ func TestJWTWithPublishedKeys(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatalf("expected one early refresh, total %d", calls.Load())
 	}
+}
+
+func TestJWTAccessTokenClaims(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"keys":[{"kty":"OKP","crv":"Ed25519","x":%q}]}`, base64.RawURLEncoding.EncodeToString(pub))
+	}))
+	defer server.Close()
+	p := JWTAuth{}
+	options := map[string]any{
+		"jwks_url": server.URL, "issuer": "issuer", "algorithm": "EdDSA", "caller_claim": "client_id",
+		"required_claims": map[string]string{"client_id": "worker", "token_use": "access"},
+		"required_scopes": []string{"read", "list"}, "scope_claim": "scp",
+	}
+	cfg, err := p.ParseParams(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := jose.MapClaims{
+		"iss": "issuer", "exp": time.Now().Add(time.Hour).Unix(), "sub": "user",
+		"client_id": "worker", "token_use": "access", "scope": "read list", "scp": "list read",
+	}
+	check := func(overrides jose.MapClaims, want bool) {
+		t.Helper()
+		claims := maps.Clone(base)
+		maps.Copy(claims, overrides)
+		token, err := jose.NewWithClaims(jose.SigningMethodEdDSA, claims).SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "https://example.org", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if ok := p.Authenticate(t.Context(), r, cfg); ok != want {
+			t.Fatalf("accepted=%t for %v", ok, overrides)
+		}
+		id, ok := p.Identify(r, cfg)
+		if ok != want || ok && id != "worker" {
+			t.Fatal("unexpected policy caller", id)
+		}
+		raw, ok := authplugins.VerifiedToken(r.Context(), "worker")
+		if ok != want || ok && raw != token {
+			t.Fatal("unexpected exchange token")
+		}
+		if _, ok := authplugins.VerifiedToken(r.Context(), "user"); ok {
+			t.Fatal("delegated a different identity")
+		}
+	}
+	check(nil, true)
+	delete(base, "sub")
+	check(jose.MapClaims{"scp": []string{"read", "list"}}, true)
+	for _, change := range []jose.MapClaims{
+		{"token_use": "id"}, {"client_id": "other"}, {"scp": "read"}, {"scp": "read listing"},
+		{"scp": nil}, {"scp": []any{"list", true, "read"}}, {"aud": "other-api"}, {"aud": nil},
+	} {
+		check(change, false)
+	}
+	options["audience"] = "proxy"
+	cfg, err = p.ParseParams(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(nil, false)
+	check(jose.MapClaims{"aud": []string{"other", "proxy"}}, true)
+	check(jose.MapClaims{"aud": "proxy", "client_id": "other"}, false)
 }

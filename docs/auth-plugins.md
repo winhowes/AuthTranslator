@@ -57,8 +57,9 @@ incoming_auth:
       leeway: 10s
 ```
 
-- Pin `algorithm`. With `secrets`, supply an HMAC secret or PEM public key. Use `issuer` and `audience` to restrict who issued the token and where it can be used. A verified `sub` supplies the caller ID when present.
-- Expiry is required by default. `require_exp: false` permits a missing `exp`. The verifier checks supplied `exp`, `nbf` and `iat` with zero leeway unless configured.
+- Pin `algorithm` and supply an HMAC secret or PEM public key in `secrets`. Set `issuer` and `audience` to check both values.
+- The verified `sub` identifies the caller when present. For service IDs, scopes or exact claims, see [caller checks](oauth2.md#caller-and-scope-checks).
+- Set `require_exp: false` to allow a missing `exp`. Supplied `exp`, `nbf` and `iat` are checked with zero leeway by default.
 - JWT and Google ID token [headers](https://www.rfc-editor.org/rfc/rfc7515#section-4) and [claims](https://www.rfc-editor.org/rfc/rfc7519#section-4) require unique, case-sensitive names and valid Unicode. Unencoded payloads and unknown critical extensions fail verification. Tokens cannot supply a verification URL.
 - [Certificate-bound tokens](oauth2.md#certificate-bound-tokens) require a matching TLS client certificate. Set `require_certificate_binding: true` to require that proof for every JWT.
 
@@ -66,6 +67,7 @@ incoming_auth:
 
 For automatic rotation, replace `secrets` with `jwks_url: https://identity.example.com/.well-known/jwks.json`. Set the provider’s [public key set](https://www.rfc-editor.org/rfc/rfc7517#section-5) URL, asymmetric `algorithm`, `issuer` and `audience`. See the [CLI example](oauth2.md#delegate-a-verified-caller).
 
+- For tokens issued [without `aud`](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-the-access-token.html), keep `issuer`, omit `audience` and pin `required_claims: {client_id: my-app, token_use: access}`. This mode rejects tokens with `aud`. Require API-specific scopes too.
 - Each verifier fetches on first use over HTTPS or loopback HTTP. Redirects are rejected. A token without `kid` needs exactly one eligible key.
 - Publish a new `kid` for each rotation. An unknown ID can trigger one early refresh every 30 seconds. A successful refresh replaces the set, including when empty.
 - Cached keys follow the provider’s freshness headers, defaulting to one hour and capped at 24 hours. Expired keys are never reused.

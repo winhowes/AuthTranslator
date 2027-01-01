@@ -53,9 +53,12 @@ Put `-file PATH` **before** the command to select another file. The default is `
 | --- | --- |
 | `-caller-token env:CALLER_TOKEN` | Verify a bearer token before forwarding. |
 | `-caller-id bot` | Assign a verified token to one named service. Use this ID in policies. |
-| `-caller-jwt-key file:/keys/issuer.pem -caller-algorithm RS256` | Verify a signed JWT instead of a static token. Its `sub` identifies the caller. |
-| `-caller-jwks-url URL -caller-algorithm RS256` | Follow [provider key rotation](auth-plugins.md#rotating-provider-keys). Set the issuer and audience too. |
+| `-caller-jwt-key file:/keys/issuer.pem -caller-algorithm RS256` | Verify a signed JWT. Its `sub` identifies the caller by default. |
+| `-caller-jwks-url URL -caller-algorithm RS256` | Follow [provider key rotation](auth-plugins.md#rotating-provider-keys). Supply the issuer and intended recipient. |
 | `-caller-issuer URL -caller-audience NAME` | Check the caller JWT’s issuer and intended audience. |
+| `-caller-claim client_id` | Use this required JWT claim for the caller ID. |
+| `-caller-require token_use=access` | Require an exact JWT claim value. Repeat for additional claims. |
+| `-caller-scope orders.read` | Require a caller scope. Repeat for all required scopes. Set `-caller-scope-claim scp` to [read another field](oauth2.md#caller-and-scope-checks). |
 | `-caller-header X-Auth` | Read a raw token or JWT from a specific header. |
 | `-caller-prefix 'Token '` | Set the exact prefix. Use `-caller-prefix=` for a raw value. |
 | `-websocket-cookie NAME -websocket-origin URL` | Also accept the caller token or JWT from a [browser session](config-yaml.md#browser-sessions). |
@@ -83,7 +86,7 @@ go run ./cmd/integrations update slack \
 
 `update` creates a missing route or replaces its destination and outgoing options. Repeat custom options to keep them. It preserves rate limits, timeouts and pool settings, clears `tls_ca` on destination changes and rejects a different plugin chain.
 
-Omitted caller options stay in place. A new caller credential replaces its key list and retains the other verification settings. Changing the header resets the prefix unless `-caller-prefix` is supplied. See [overlapping keys](config-yaml.md#multiple-secrets).
+Omitted caller options stay in place. A new caller credential replaces its key source. Repeat `-caller-scope` or `-caller-require` for the full set when changing either list. Changing the header resets the prefix unless `-caller-prefix` is supplied. See [overlapping keys](config-yaml.md#multiple-secrets).
 
 Use `go run ./cmd/integrations delete slack` to remove a route. Remove its policy entries too.
 
