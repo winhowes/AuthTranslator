@@ -17,11 +17,13 @@ exposed by default but can be disabled with `-enable-metrics=false`. Provide
 **both** `-metrics-user` **and** `-metrics-pass` to require HTTP Basic
 credentials – omitting either one causes the service to exit on startup.
 
-Any non‑2xx response includes an `X-AT-Upstream-Error` header. `true` means
+Proxy error responses include an `X-AT-Upstream-Error` header. A valid 101 WebSocket upgrade counts as success. `true` means
 the error came from the upstream service. `false` indicates AuthTranslator
 generated the response. When the proxy generates a 4xx or 5xx reply it also
 sets `X-AT-Error-Reason` with a short explanation such as "integration not found",
 "authentication failed", "caller rate limited", "integration rate limited", or "no proxy configured".
+
+The proxy owns these headers. It discards conflicting upstream values. Transport failures produce a local 502 with `upstream request failed`, and failed WebSocket response checks produce `invalid websocket response`. Logs and responses omit raw transport errors, which can contain credential-bearing URLs.
 
 ---
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base64"
 	"net/http"
@@ -64,15 +65,20 @@ func stripConnectionHeaders(h http.Header) {
 }
 
 func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
-	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+	if len(r.Header.Values("Upgrade")) == 0 {
 		if scheme == "ws" || scheme == "wss" {
 			return false, http.StatusUpgradeRequired
+		}
+		if httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") || len(r.Header.Values("Sec-WebSocket-Key")) > 0 {
+			return false, http.StatusBadRequest
 		}
 		return false, 0
 	}
 	if r.Method != http.MethodGet || r.ProtoMajor != 1 || r.ProtoMinor != 1 ||
 		!httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") ||
-		len(r.Header.Values("Upgrade")) != 1 || len(r.Header.Values("Sec-WebSocket-Key")) != 1 ||
+		len(r.Header.Values("Upgrade")) != 1 || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
+		len(r.Header.Values("Sec-WebSocket-Key")) != 1 || len(r.Header.Values("Origin")) > 1 ||
+		strings.Contains(r.Header.Get("Origin"), ",") ||
 		r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 		return false, http.StatusBadRequest
 	}
@@ -86,5 +92,52 @@ func webSocketHandshake(r *http.Request, scheme string) (bool, int) {
 	if r.Header.Get("Sec-WebSocket-Version") != "13" || len(r.Header.Values("Sec-WebSocket-Version")) != 1 {
 		return false, http.StatusUpgradeRequired
 	}
+	if _, ok := offeredProtocols(r.Header); !ok {
+		return false, http.StatusBadRequest
+	}
 	return true, 0
+}
+
+// RFC 6455 section 4.1 allows multiple header fields, with unique,
+// case-sensitive HTTP tokens across the entire offer.
+func offeredProtocols(h http.Header) (map[string]bool, bool) {
+	values := h.Values("Sec-WebSocket-Protocol")
+	if len(values) == 0 {
+		return nil, true
+	}
+	offered := make(map[string]bool)
+	for _, line := range values {
+		for p := range strings.SplitSeq(line, ",") {
+			p = strings.Trim(p, " \t")
+			if !httpguts.ValidHeaderFieldName(p) || offered[p] {
+				return nil, false
+			}
+			offered[p] = true
+		}
+	}
+	return offered, true
+}
+
+// A 101 makes ReverseProxy hand off both connections. Check the opening
+// response first so an unrelated upgrade cannot become an authenticated stream.
+func validWebSocketResponse(resp *http.Response) bool {
+	req, h := resp.Request, resp.Header
+	if req.Method != http.MethodGet || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") ||
+		len(req.Header.Values("Sec-WebSocket-Key")) != 1 ||
+		len(h.Values("Upgrade")) != 1 || !strings.EqualFold(h.Get("Upgrade"), "websocket") ||
+		!httpguts.HeaderValuesContainsToken(h.Values("Connection"), "upgrade") ||
+		len(h.Values("Sec-WebSocket-Accept")) != 1 {
+		return false
+	}
+	// RFC 6455 section 4.2.2 mandates this challenge response.
+	challenge := req.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	digest := sha1.Sum([]byte(challenge))
+	if h.Get("Sec-WebSocket-Accept") != base64.StdEncoding.EncodeToString(digest[:]) {
+		return false
+	}
+	if selected := h.Values("Sec-WebSocket-Protocol"); len(selected) > 0 {
+		offers, ok := offeredProtocols(req.Header)
+		return ok && len(selected) == 1 && offers[selected[0]]
+	}
+	return true
 }
