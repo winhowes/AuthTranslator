@@ -85,8 +85,5 @@ func outgoingFailure(err error) (int, string) {
 
 func authError(w http.ResponseWriter, integration string, status int, reason, metric string) {
 	metrics.IncAuthFailure(integration)
-	metrics.IncInternalResponse(integration, status, metric)
-	w.Header().Set(upstreamErrorHeader, "false")
-	w.Header().Set(errorReasonHeader, reason)
-	http.Error(w, http.StatusText(status)+": "+reason+" for integration "+integration, status)
+	proxyError(w, integration, status, reason, metric)
 }

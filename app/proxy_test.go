@@ -648,9 +648,7 @@ func TestProxyHandlerRateLimiterUsesIP(t *testing.T) {
 	if rr2.Header().Get("X-AT-Upstream-Error") != "false" {
 		t.Fatal("missing auth error header")
 	}
-	if rr2.Header().Get("X-AT-Error-Reason") != "caller rate limited" {
-		t.Fatalf("unexpected error reason: %s", rr2.Header().Get("X-AT-Error-Reason"))
-	}
+	checkLocalError(t, rr2, "caller rate limited")
 	if afterInternal := promCounterValue(t, `authtranslator_internal_responses_total{integration="rl-ip",code="429",reason="caller_rate_limited"}`); afterInternal != beforeInternal+1 {
 		t.Fatalf("expected caller rate limit metric to increment by 1, got before=%v after=%v", beforeInternal, afterInternal)
 	}
@@ -721,9 +719,7 @@ func TestProxyHandlerRetryAfterOutLimit(t *testing.T) {
 	if rr2.Header().Get("X-AT-Upstream-Error") != "false" {
 		t.Fatal("missing auth error header")
 	}
-	if rr2.Header().Get("X-AT-Error-Reason") != "integration rate limited" {
-		t.Fatalf("unexpected error reason: %s", rr2.Header().Get("X-AT-Error-Reason"))
-	}
+	checkLocalError(t, rr2, "integration rate limited")
 	if afterInternal := promCounterValue(t, `authtranslator_internal_responses_total{integration="rl-out",code="429",reason="integration_rate_limited"}`); afterInternal != beforeInternal+1 {
 		t.Fatalf("expected integration rate limit metric to increment by 1, got before=%v after=%v", beforeInternal, afterInternal)
 	}
@@ -761,9 +757,7 @@ func TestProxyHandlerRetryAfterMinimumInLimit(t *testing.T) {
 	if got := rr2.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("expected minimum Retry-After of 1, got %q", got)
 	}
-	if rr2.Header().Get("X-AT-Error-Reason") != "caller rate limited" {
-		t.Fatalf("unexpected error reason: %s", rr2.Header().Get("X-AT-Error-Reason"))
-	}
+	checkLocalError(t, rr2, "caller rate limited")
 }
 
 func TestProxyHandlerRetryAfterMinimumOutLimit(t *testing.T) {
@@ -796,9 +790,7 @@ func TestProxyHandlerRetryAfterMinimumOutLimit(t *testing.T) {
 	if got := rr2.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("expected minimum Retry-After of 1, got %q", got)
 	}
-	if rr2.Header().Get("X-AT-Error-Reason") != "integration rate limited" {
-		t.Fatalf("unexpected error reason: %s", rr2.Header().Get("X-AT-Error-Reason"))
-	}
+	checkLocalError(t, rr2, "integration rate limited")
 }
 
 func TestProxyHandlerNotFound(t *testing.T) {
@@ -814,9 +806,7 @@ func TestProxyHandlerNotFound(t *testing.T) {
 	if rr.Header().Get("X-AT-Upstream-Error") != "false" {
 		t.Fatal("missing auth error header")
 	}
-	if rr.Header().Get("X-AT-Error-Reason") != "integration not found" {
-		t.Fatalf("unexpected error reason: %s", rr.Header().Get("X-AT-Error-Reason"))
-	}
+	checkLocalError(t, rr, "integration not found")
 	if ct := rr.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
 		t.Fatalf("unexpected content type %s", ct)
 	}
@@ -865,9 +855,7 @@ func TestProxyHandlerAuthFailure(t *testing.T) {
 	if rr.Header().Get("X-AT-Upstream-Error") != "false" {
 		t.Fatal("missing auth error header")
 	}
-	if rr.Header().Get("X-AT-Error-Reason") != "authentication failed" {
-		t.Fatalf("unexpected error reason: %s", rr.Header().Get("X-AT-Error-Reason"))
-	}
+	checkLocalError(t, rr, "authentication failed")
 	if ct := rr.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
 		t.Fatalf("unexpected content type %s", ct)
 	}
@@ -961,9 +949,7 @@ func TestProxyHandlerBadGateway(t *testing.T) {
 	if rr.Header().Get("X-AT-Upstream-Error") != "false" {
 		t.Fatal("missing auth error header")
 	}
-	if rr.Header().Get("X-AT-Error-Reason") != "no proxy configured" {
-		t.Fatalf("unexpected error reason: %s", rr.Header().Get("X-AT-Error-Reason"))
-	}
+	checkLocalError(t, rr, "no proxy configured")
 	if ct := rr.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
 		t.Fatalf("unexpected content type %s", ct)
 	}
@@ -2155,7 +2141,7 @@ func TestRequestLogPrivacy(t *testing.T) {
 					t.Errorf("recorded %s in %s log", marker, format)
 				}
 			}
-			for _, event := range []string{i.Name, "request denied by denylist", "upstream proxy error"} {
+			for _, event := range []string{i.Name, "incoming request", "caller_id", "method", "upstream response", "status", "request denied by denylist", "upstream proxy error"} {
 				if !strings.Contains(output.String(), event) {
 					t.Errorf("missing event %q", event)
 				}
@@ -2770,5 +2756,144 @@ func TestProxyGzipReplacement(t *testing.T) {
 	}
 	if forwarded.Load() != 1 {
 		t.Fatalf("%d requests reached upstream", forwarded.Load())
+	}
+}
+
+func checkLocalError(t *testing.T, rr *httptest.ResponseRecorder, reason string) {
+	t.Helper()
+	want := http.StatusText(rr.Code) + ": " + reason + "\n"
+	if rr.Body.String() != want || rr.Header().Get(errorReasonHeader) != reason ||
+		rr.Header().Get(upstreamErrorHeader) != "false" || rr.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected local response %q with headers %v", rr.Body.String(), rr.Header())
+	}
+}
+
+func TestProxyErrorBoundaries(t *testing.T) {
+	t.Setenv("LOCAL_ERROR_CALLER", "credential")
+	i := &Integration{
+		Name: "private-route", Destination: "https://service.example", InRateLimit: 1, RateLimitWindow: "1h",
+		IncomingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{
+			"secrets": []string{"env:LOCAL_ERROR_CALLER"}, "caller_id": "private-identity",
+		}}},
+	}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	var hits int
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits++
+		if _, ok := metrics.UpstreamRoundtripStart(r.Context()); !ok || metrics.Caller(r.Context()) != "private-identity" {
+			t.Fatal("missing caller or timing at upstream handoff")
+		}
+		return &http.Response{
+			Request: r, StatusCode: http.StatusNotFound, Header: http.Header{"Cache-Control": {"max-age=60"}},
+			Body: io.NopCloser(strings.NewReader("upstream detail")),
+		}, nil
+	})
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://private-route/", nil)
+		req.Header.Set("Authorization", "Bearer credential")
+		rr := httptest.NewRecorder()
+		proxyHandler(rr, req)
+		if _, ok := metrics.UpstreamRoundtripStart(req.Context()); ok || metrics.Caller(req.Context()) != "" {
+			t.Fatal("proxy context leaked into server request")
+		}
+		return rr
+	}
+	if rr := send(); rr.Code != http.StatusNotFound || rr.Header().Get(upstreamErrorHeader) != "true" ||
+		rr.Header().Get("Cache-Control") != "max-age=60" || rr.Body.String() != "upstream detail" {
+		t.Fatal("rewrote upstream response", rr)
+	}
+	rr := send()
+	if hits != 1 || rr.Code != http.StatusTooManyRequests || rr.Header().Get("Retry-After") == "" {
+		t.Fatal("expected one upstream call and one local rejection", hits, rr)
+	}
+	checkLocalError(t, rr, "caller rate limited")
+}
+
+func BenchmarkProxyRejection(b *testing.B) {
+	old := logger
+	logger = slog.New(slog.DiscardHandler)
+	b.Cleanup(func() { logger = old })
+	for _, tc := range []struct {
+		name   string
+		limit  int
+		status int
+	}{
+		{"policy", 0, http.StatusForbidden},
+		{"rate", 1, http.StatusTooManyRequests},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			i := &Integration{Name: "rejection", Destination: "https://service.example", InRateLimit: tc.limit, RateLimitWindow: "1h"}
+			if err := AddIntegration(i); err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { DeleteIntegration(i.Name) })
+			if err := SetAllowlist(i.Name, nil); err != nil {
+				b.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "http://rejection/items", nil)
+			proxyHandler(httptest.NewRecorder(), req.Clone(req.Context()))
+			b.ReportAllocs()
+			for b.Loop() {
+				w := httptest.NewRecorder()
+				proxyHandler(w, req.Clone(req.Context()))
+				if w.Code != tc.status {
+					b.Fatal(w.Code)
+				}
+			}
+		})
+	}
+}
+
+// Exercise a named caller and a separate upstream credential. Include
+// production log formatting, keeping both disk and network out of the run.
+func BenchmarkProxyWithCredentials(b *testing.B) {
+	b.Setenv("BENCH_CALLER", "client")
+	b.Setenv("BENCH_UPSTREAM", "upstream")
+	i := &Integration{Name: "bench-credentials", Destination: "https://service.example",
+		IncomingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{
+			"secrets": []string{"env:BENCH_CALLER"}, "caller_id": "worker",
+		}}},
+		OutgoingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{
+			"secrets": []string{"env:BENCH_UPSTREAM"},
+		}}},
+	}
+	if err := AddIntegration(i); err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { DeleteIntegration(i.Name) })
+	i.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if metrics.Caller(r.Context()) != "worker" || r.Header.Get("Authorization") != "Bearer upstream" {
+			return nil, fmt.Errorf("unexpected identity")
+		}
+		return &http.Response{Request: r, Header: http.Header{}, Body: http.NoBody, StatusCode: http.StatusNoContent}, nil
+	})
+	req := httptest.NewRequest(http.MethodGet, "http://proxy/events", nil)
+	req.Header.Set(integrationHeader, i.Name)
+	req.Header.Set("Authorization", "Bearer client")
+	req.Header.Set("User-Agent", "service-client")
+	old := logger
+	b.Cleanup(func() { logger = old })
+	for _, tc := range []struct {
+		name    string
+		handler slog.Handler
+	}{
+		{"disabled", slog.DiscardHandler},
+		{"text", slog.NewTextHandler(io.Discard, nil)},
+		{"json", slog.NewJSONHandler(io.Discard, nil)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			logger = slog.New(tc.handler)
+			b.ReportAllocs()
+			for b.Loop() {
+				w := httptest.NewRecorder()
+				proxyHandler(w, req.Clone(req.Context()))
+				if w.Code != http.StatusNoContent {
+					b.Fatal(w.Code)
+				}
+			}
+		})
 	}
 }

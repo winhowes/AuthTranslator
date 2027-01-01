@@ -317,10 +317,7 @@ func prepareIntegration(i *Integration) error {
 			reason, metric = "invalid websocket response", "invalid_websocket_response"
 		}
 		logger.Warn(reason, "integration", i.Name)
-		metrics.IncInternalResponse(i.Name, http.StatusBadGateway, metric)
-		w.Header().Set(upstreamErrorHeader, "false")
-		w.Header().Set(errorReasonHeader, reason)
-		http.Error(w, "Bad Gateway: "+reason, http.StatusBadGateway)
+		proxyError(w, i.Name, http.StatusBadGateway, reason, metric)
 	}
 	i.proxy.ModifyResponse = func(resp *http.Response) error {
 		start := time.Now()

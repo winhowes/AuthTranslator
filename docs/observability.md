@@ -9,7 +9,7 @@ Both endpoints accept `GET` and `HEAD` on the proxy listener. Unknown or disable
 
 ## Identify a failed request
 
-Check `X-AT-Upstream-Error`. The proxy sets `true` for an upstream response outside 2xx, except a valid WebSocket upgrade. Local proxy errors use `false` and include `X-AT-Error-Reason`. The proxy removes conflicting upstream values, including in early hints and trailers.
+Check `X-AT-Upstream-Error`. The proxy sets `true` for an upstream response outside 2xx, except a valid WebSocket upgrade. Local proxy errors use `false`, `Cache-Control: no-store` and a short `X-AT-Error-Reason`. Their bodies omit caller and route details. The proxy removes conflicting upstream values, including in early hints and trailers.
 
 | Local status | First check |
 | --- | --- |
