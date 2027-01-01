@@ -617,7 +617,7 @@ func TestUpdatePreservesRuntimeSettings(t *testing.T) {
 		Name: "slack", Destination: "https://slack.com/", InRateLimit: 1, OutRateLimit: 7,
 		RateLimitWindow: "30s", RateLimitStrategy: "token_bucket",
 		IdleConnTimeout: "1s", TLSHandshakeTimeout: "2s", ResponseHeaderTimeout: "3s",
-		TLSInsecureSkipVerify: true, DisableKeepAlives: true, MaxIdleConns: 32, MaxIdleConnsPerHost: 5,
+		TLSCA: "file:/certs/private.pem", DisableKeepAlives: true, MaxIdleConns: 32, MaxIdleConnsPerHost: 5,
 	}
 	if err := writeConfig([]plugins.Integration{original}); err != nil {
 		t.Fatal(err)
@@ -641,8 +641,8 @@ func TestUpdatePreservesRuntimeSettings(t *testing.T) {
 	}
 	updateIntegration(plugins.Integration{Name: "slack", Destination: "https://new.example"})
 	list, err = readConfig()
-	if err != nil || len(list) != 1 || list[0].TLSInsecureSkipVerify {
-		t.Fatalf("TLS exception carried to different destination %v, %v", list, err)
+	if err != nil || len(list) != 1 || list[0].TLSCA != "" {
+		t.Fatalf("TLS trust bundle carried to different destination %v, %v", list, err)
 	}
 }
 

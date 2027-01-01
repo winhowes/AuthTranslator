@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,7 +9,7 @@ import (
 func TestProxyHandlerGRPC(t *testing.T) {
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor != 2 {
-			t.Fatalf("expected HTTP/2, got %s", r.Proto)
+			t.Errorf("expected HTTP/2, got %s", r.Proto)
 		}
 		w.Header().Set("Content-Type", "application/grpc")
 		w.WriteHeader(http.StatusOK)
@@ -19,11 +18,11 @@ func TestProxyHandlerGRPC(t *testing.T) {
 	upstream.StartTLS()
 	defer upstream.Close()
 
-	integ := Integration{Name: "grpcint", Destination: upstream.URL, InRateLimit: 1, OutRateLimit: 1, TLSInsecureSkipVerify: true}
+	integ := Integration{Name: "grpcint", Destination: upstream.URL, InRateLimit: 1, OutRateLimit: 1, TLSCA: upstreamCARef(t, upstream)}
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("add integration: %v", err)
 	}
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	proxy := httptest.NewUnstartedServer(http.HandlerFunc(proxyHandler))
 	proxy.EnableHTTP2 = true
@@ -31,7 +30,6 @@ func TestProxyHandlerGRPC(t *testing.T) {
 	defer proxy.Close()
 
 	client := proxy.Client()
-	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 
 	req, err := http.NewRequest(http.MethodPost, proxy.URL+"/", nil)
 	if err != nil {
@@ -45,6 +43,7 @@ func TestProxyHandlerGRPC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("do request: %v", err)
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
@@ -54,10 +53,13 @@ func TestProxyHandlerGRPC(t *testing.T) {
 }
 
 func TestProxyHandlerGRPCHeaders(t *testing.T) {
-	var gotCT, gotTE string
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotCT = r.Header.Get("Content-Type")
-		gotTE = r.Header.Get("TE")
+		if got := r.Header.Get("Content-Type"); got != "application/grpc" {
+			t.Errorf("Content-Type not forwarded: %q", got)
+		}
+		if got := r.Header.Get("TE"); got != "trailers" {
+			t.Errorf("TE header not forwarded: %q", got)
+		}
 		w.Header().Set("Content-Type", "application/grpc")
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -65,11 +67,11 @@ func TestProxyHandlerGRPCHeaders(t *testing.T) {
 	upstream.StartTLS()
 	defer upstream.Close()
 
-	integ := Integration{Name: "grpchdr", Destination: upstream.URL, InRateLimit: 1, OutRateLimit: 1, TLSInsecureSkipVerify: true}
+	integ := Integration{Name: "grpchdr", Destination: upstream.URL, InRateLimit: 1, OutRateLimit: 1, TLSCA: upstreamCARef(t, upstream)}
 	if err := AddIntegration(&integ); err != nil {
 		t.Fatalf("add integration: %v", err)
 	}
-	t.Cleanup(func() { integ.inLimiter.Stop(); integ.outLimiter.Stop() })
+	t.Cleanup(func() { DeleteIntegration(integ.Name) })
 
 	proxy := httptest.NewUnstartedServer(http.HandlerFunc(proxyHandler))
 	proxy.EnableHTTP2 = true
@@ -77,7 +79,6 @@ func TestProxyHandlerGRPCHeaders(t *testing.T) {
 	defer proxy.Close()
 
 	client := proxy.Client()
-	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 
 	req, err := http.NewRequest(http.MethodPost, proxy.URL+"/", nil)
 	if err != nil {
@@ -91,13 +92,8 @@ func TestProxyHandlerGRPCHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("do request: %v", err)
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
-	}
-	if gotCT != "application/grpc" {
-		t.Fatalf("Content-Type not forwarded: %q", gotCT)
-	}
-	if gotTE != "trailers" {
-		t.Fatalf("TE header not forwarded: %q", gotTE)
 	}
 }

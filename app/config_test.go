@@ -191,3 +191,18 @@ func TestConfigurationYAMLErrorsOmitValues(t *testing.T) {
 		t.Fatalf("expected line number without the scalar value, got %v", err)
 	}
 }
+
+func TestUpstreamTLSConfig(t *testing.T) {
+	for _, config := range []string{
+		"destination: https://example.org\n    tls_insecure_skip_verify: true",
+		"destination: wss://example.org\n    tls_insecure_skip_verify: true",
+		"destination: ws://example.org\n    tls_ca: env:UPSTREAM_CA",
+		"destination: http://example.org\n    tls_ca: env:UPSTREAM_CA",
+	} {
+		file := writeTempFile(t, "integrations:\n  - name: upstream\n    "+config+"\n")
+		defer os.Remove(file)
+		if _, err := loadConfig(file); err == nil {
+			t.Errorf("accepted incompatible upstream trust settings: %s", config)
+		}
+	}
+}

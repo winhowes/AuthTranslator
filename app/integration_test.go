@@ -4,14 +4,17 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -678,14 +681,23 @@ func TestIntegrationInvalidWindow(t *testing.T) {
 	}
 }
 
+func upstreamCARef(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	path := writeTempFile(t, string(cert))
+	t.Cleanup(func() { os.Remove(path) })
+	return "file:" + path
+}
+
 func TestIntegrationTransportSettings(t *testing.T) {
+	ca, _ := generateTLSFiles(t)
 	i := &Integration{
 		Name:                  "tr",
-		Destination:           "http://example.com",
+		Destination:           "https://example.com",
 		IdleConnTimeout:       "2s",
 		TLSHandshakeTimeout:   "1s",
 		ResponseHeaderTimeout: "3s",
-		TLSInsecureSkipVerify: true,
+		TLSCA:                 "file:" + ca,
 		MaxIdleConns:          5,
 		MaxIdleConnsPerHost:   3,
 	}
@@ -706,7 +718,7 @@ func TestIntegrationTransportSettings(t *testing.T) {
 	if tr.MaxIdleConns != 5 || tr.MaxIdleConnsPerHost != 3 {
 		t.Fatalf("idle connection limits not applied")
 	}
-	if tr.TLSClientConfig == nil || !tr.TLSClientConfig.InsecureSkipVerify {
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.RootCAs == nil || tr.TLSClientConfig.InsecureSkipVerify {
 		t.Fatalf("TLS settings not applied")
 	}
 }
@@ -813,6 +825,7 @@ func TestIntegrationPluginTransport(t *testing.T) {
 	i := &Integration{
 		Name:              "plug",
 		Destination:       "https://example.com",
+		TLSCA:             "env:CERT",
 		InRateLimit:       1,
 		OutRateLimit:      1,
 		IdleConnTimeout:   "1s",
@@ -822,8 +835,8 @@ func TestIntegrationPluginTransport(t *testing.T) {
 			Params: map[string]interface{}{"cert": "env:CERT", "key": "env:KEY"},
 		}},
 	}
-	for _, dest := range []string{"http://example.com", "ws://example.com", "https://example.com"} {
-		candidate := &Integration{Name: i.Name, Destination: dest, OutgoingAuth: i.OutgoingAuth, TLSInsecureSkipVerify: strings.HasPrefix(dest, "https:")}
+	for _, dest := range []string{"http://example.com", "ws://example.com"} {
+		candidate := &Integration{Name: i.Name, Destination: dest, OutgoingAuth: i.OutgoingAuth}
 		if err := prepareIntegration(candidate); err == nil || !strings.Contains(err.Error(), "server verification") {
 			t.Fatalf("accepted unverified mTLS destination %s: %v", dest, err)
 		}
@@ -854,6 +867,9 @@ func TestIntegrationPluginTransport(t *testing.T) {
 	}
 	if tr.TLSClientConfig == nil || len(tr.TLSClientConfig.Certificates) == 0 {
 		t.Fatalf("TLS certificates missing")
+	}
+	if tr.TLSClientConfig.RootCAs == nil || baseTr.TLSClientConfig.RootCAs != nil || tr.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("private trust roots not isolated on mTLS transport")
 	}
 	if !reflect.DeepEqual(tr.TLSClientConfig.Certificates, baseTr.TLSClientConfig.Certificates) {
 		t.Fatalf("certificates not preserved")
@@ -996,13 +1012,14 @@ func TestAddIntegrationDefaultStrategy(t *testing.T) {
 }
 
 func TestPrepareIntegrationTransportSettings(t *testing.T) {
+	ca, _ := generateTLSFiles(t)
 	i := &Integration{
 		Name:                  "transport",
 		Destination:           "https://example.com/base",
 		IdleConnTimeout:       "2s",
 		TLSHandshakeTimeout:   "3s",
 		ResponseHeaderTimeout: "4s",
-		TLSInsecureSkipVerify: true,
+		TLSCA:                 "file:" + ca,
 		DisableKeepAlives:     true,
 		MaxIdleConns:          10,
 		MaxIdleConnsPerHost:   5,
@@ -1023,7 +1040,7 @@ func TestPrepareIntegrationTransportSettings(t *testing.T) {
 	if !tr.DisableKeepAlives || tr.MaxIdleConns != 10 || tr.MaxIdleConnsPerHost != 5 {
 		t.Fatalf("transport numeric settings not applied: %+v", tr)
 	}
-	if tr.TLSClientConfig == nil || !tr.TLSClientConfig.InsecureSkipVerify {
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.RootCAs == nil || tr.TLSClientConfig.InsecureSkipVerify {
 		t.Fatalf("TLS settings not applied: %+v", tr.TLSClientConfig)
 	}
 }
@@ -1046,20 +1063,42 @@ func TestPrepareIntegrationOutgoingTransport(t *testing.T) {
 	}
 }
 
-func TestPrepareIntegrationTLSInsecureConfig(t *testing.T) {
-	oldConfig := http.DefaultTransport.(*http.Transport).TLSClientConfig
-	http.DefaultTransport.(*http.Transport).TLSClientConfig = nil
-	t.Cleanup(func() {
-		http.DefaultTransport.(*http.Transport).TLSClientConfig = oldConfig
-	})
-
-	integ := &Integration{Name: "tls-skip", Destination: "https://example.com", TLSInsecureSkipVerify: true}
-	if err := prepareIntegration(integ); err != nil {
-		t.Fatalf("prepareIntegration: %v", err)
+func TestPrepareIntegrationTransportTrust(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = roundTripFunc(nil)
+	newRoute := func() *Integration { return &Integration{Name: "private", Destination: "https://private.example"} }
+	if err := prepareIntegration(newRoute()); err == nil {
+		t.Fatal("accepted incompatible default transport")
 	}
-	tr, ok := integ.proxy.Transport.(*http.Transport)
-	if !ok || tr.TLSClientConfig == nil || !tr.TLSClientConfig.InsecureSkipVerify {
-		t.Fatalf("expected TLS client config with insecure skip verify enabled: %+v", integ.proxy.Transport)
+	http.DefaultTransport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	if err := prepareIntegration(newRoute()); err == nil {
+		t.Fatal("accepted a transport that skips verification")
+	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	http.DefaultTransport = &http.Transport{Protocols: protocols}
+	ca, _ := generateTLSFiles(t)
+	route := newRoute()
+	route.TLSCA = "file:" + ca
+	if err := prepareIntegration(route); err != nil {
+		t.Fatal(err)
+	}
+	for _, proxy := range []*httputil.ReverseProxy{route.proxy, route.webSocketProxy} {
+		cfg := proxy.Transport.(*http.Transport).TLSClientConfig
+		if cfg == nil || cfg.RootCAs == nil || cfg.InsecureSkipVerify {
+			t.Fatal("missing upstream trust roots")
+		}
+	}
+	if http.DefaultTransport.(*http.Transport).TLSClientConfig != nil {
+		t.Fatal("default transport modified")
+	}
+	for _, ref := range []string{"file:/nonexistent/sensitive-ca-path", "dangerousLiteral:sensitive-invalid-bundle"} {
+		route := newRoute()
+		route.TLSCA = ref
+		if err := prepareIntegration(route); err == nil || strings.Contains(err.Error(), "sensitive") {
+			t.Fatal("missing or invalid CA was accepted or disclosed")
+		}
 	}
 }
 
@@ -1360,5 +1399,27 @@ func TestUpdateIntegrationSharesInFlightRateLimits(t *testing.T) {
 	}
 	if !replacement.inLimiter.Allow("caller") || replacement.outLimiter.Allow(name) {
 		t.Fatal("reused a stopped limiter or lost the live limiter")
+	}
+}
+
+func TestUpstreamCARequiresMatchingHostname(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("request reached a server with the wrong hostname")
+	}))
+	defer srv.Close()
+	i := &Integration{Name: "mismatch", Destination: "https://other.invalid", TLSCA: upstreamCARef(t, srv)}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	tr := i.proxy.Transport.(*http.Transport)
+	tr.Proxy = nil
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	rec := httptest.NewRecorder()
+	proxyHandler(rec, httptest.NewRequest("GET", "http://mismatch/", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected a failed TLS handshake, got %d", rec.Code)
 	}
 }

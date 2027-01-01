@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/winhowes/AuthTranslator/app/secrets"
@@ -1493,5 +1494,89 @@ func TestReloadPreservesRateWindows(t *testing.T) {
 				t.Fatal("old window stayed active")
 			}
 		})
+	}
+}
+
+func TestReloadPrivateUpstreamCA(t *testing.T) {
+	preserveReloadPaths(t)
+	var hits atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("missing fixture credential")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	dir := t.TempDir()
+	*allowlistFile, *denylistFile, *configFile = dir+"/allow", dir+"/deny", dir+"/config"
+	ca := upstreamCARef(t, upstream)
+	config := fmt.Sprintf(`integrations:
+  - name: private-ca
+    destination: %s
+    tls_ca: %s
+    outgoing_auth:
+      - type: token
+        params:
+          header: Authorization
+          prefix: "Bearer "
+          secrets: [env:PRIVATE_CA_TEST_TOKEN]
+`, upstream.URL, ca)
+	t.Setenv("PRIVATE_CA_TEST_TOKEN", "fixture")
+	for file, data := range map[string]string{*allowlistFile: "[]", *denylistFile: "[]", *configFile: config} {
+		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reload(); err != nil {
+		t.Fatal(err)
+	}
+	defer DeleteIntegration("private-ca")
+	request := func(want int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		proxyHandler(rec, httptest.NewRequest("GET", "http://private-ca/", nil))
+		if rec.Code != want {
+			t.Fatalf("got %d, want %d", rec.Code, want)
+		}
+	}
+	request(204)
+	original, err := secrets.LoadSecret(t.Context(), ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotate := func(value string) error {
+		t.Helper()
+		if err := os.WriteFile(strings.TrimPrefix(ca, "file:"), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return reload()
+	}
+	if err := os.Rename(strings.TrimPrefix(ca, "file:"), dir+"/saved-ca"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reload(); err == nil || strings.Contains(err.Error(), strings.TrimPrefix(ca, "file:")) {
+		t.Fatalf("missing trust source accepted or disclosed: %v", err)
+	}
+	request(204)
+	if err := rotate("sensitive-invalid-ca"); err == nil || strings.Contains(err.Error(), "sensitive") {
+		t.Fatalf("invalid bundle was accepted or exposed: %v", err)
+	}
+	request(204)
+	other, _ := generateTLSFiles(t)
+	otherCA, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rotate(string(otherCA)); err != nil {
+		t.Fatal(err)
+	}
+	request(502)
+	if err := rotate(original); err != nil {
+		t.Fatal(err)
+	}
+	request(204)
+	if hits.Load() != 4 {
+		t.Fatal("credential reached an untrusted destination")
 	}
 }

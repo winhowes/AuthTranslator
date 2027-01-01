@@ -13,6 +13,12 @@
     "integration": {
       "type": "object",
       "required": ["name", "destination"],
+      "if": { "required": ["tls_ca"] },
+      "then": {
+        "properties": {
+          "destination": { "pattern": "^([Hh][Tt][Tt][Pp][Ss]|[Ww][Ss][Ss])://" }
+        }
+      },
       "properties": {
         "name": { "type": "string", "pattern": "^[a-zA-Z0-9._-]+$" },
         "destination": {
@@ -41,7 +47,7 @@
         "idle_conn_timeout": { "type": "string" },
         "tls_handshake_timeout": { "type": "string" },
         "response_header_timeout": { "type": "string" },
-        "tls_insecure_skip_verify": { "type": "boolean" },
+        "tls_ca": { "type": "string", "pattern": "^[^:]+:.+" },
         "disable_keep_alives": { "type": "boolean" },
         "max_idle_conns": { "type": "integer", "minimum": 0 },
         "max_idle_conns_per_host": { "type": "integer", "minimum": 0 }

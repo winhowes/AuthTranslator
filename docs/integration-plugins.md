@@ -98,7 +98,7 @@ integrations:
     << generated block >>
 ```
 
-From here you can tweak fields—e.g. turn on `tls_insecure_skip_verify` for a dev sandbox. For deeper customization guidance, review the [config walkthrough](config-yaml.md).
+For a development service with a private CA, set [`tls_ca`](config-yaml.md#upstream-tls) to a reference to the issuing CA bundle. The server certificate must match the destination hostname.
 
 ---
 
