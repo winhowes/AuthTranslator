@@ -85,6 +85,10 @@ The metadata clients reject redirects, responses over 1 MiB and invalid or expir
 
 Set `audience` to the client ID or service URL that should receive this [Google ID token](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token). AuthTranslator checks the RS256 signature against Google's signing keys, the Google issuer, the configured audience, and a required expiry and subject. It checks `iat` and `nbf` when present. The caller ID comes from the verified `sub`. Empty, wildcard, whitespace-padded or control-character identities are rejected across Google, JWT and OAuth verification.
 
+AuthTranslator shares signing keys across Google integrations. It uses the [provider’s cache directives](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token), accounts for response age and limits reuse to 24 hours. Without an explicit lifetime it uses one hour. It does not retain responses marked `no-cache` or `no-store`.
+
+An [unfamiliar signing key ID](https://openid.net/specs/openid-connect-core-1_0.html#RotateSigKeys) can trigger an early refresh of the Google key set. Concurrent requests share one fetch. Further unknown IDs cannot trigger another early refresh for 30 seconds. A newly added key may take that long to be recognized. Known keys remain usable until expiry during a failed refresh. The proxy never extends an expired key set.
+
 ### Inbound `jwt`
 
 ```yaml
