@@ -109,3 +109,19 @@ jobs:
           files: coverage.out,examples.out
           disable_search: true
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  wincred:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+      - name: Check Windows Credential Manager with strict pointer validation
+        shell: bash
+        run: |
+          go vet ./app/secrets/plugins/wincred
+          go test -count=1 -gcflags=all=-d=checkptr=2 -coverprofile=wincred.out ./app/secrets/plugins/wincred
+          awk -f .github/check-coverage.awk wincred.out

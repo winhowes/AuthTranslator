@@ -25,7 +25,7 @@ The proxy reads the value from its own environment. With the [default token sett
 | `aws:BASE64` | Legacy **local** AES-256-GCM envelope. Encode the 12-byte nonce, ciphertext and 16-byte tag together in base64. Set `AWS_KMS_KEY` to a base64-encoded 32-byte key. No AWS KMS call is made. |
 | `keychain:github-cli#octocat` | macOS Keychain via `security` with `service#account`. |
 | `secretservice:service=reports,user=bot` | Linux Secret Service via `secret-tool` with comma-separated attributes. |
-| `wincred:reports#utf16le` | Windows Credential Manager generic credential. Choose `#raw` (default), `#utf8` or `#utf16le`. |
+| `wincred:reports#utf16le` | Windows Credential Manager generic credential for the account running the proxy. Choose `#raw` (default), `#utf8` or `#utf16le`. |
 
 Use `dangerousLiteral:` only for public text such as a placeholder. Anyone with the configuration can read its value. For [substitutions](auth-plugins.md#outbound-find_replace), an empty replacement deletes the match.
 
