@@ -3,13 +3,13 @@ package envoy_xfcc
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/go-json-experiment/json/jsontext"
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
@@ -118,107 +118,48 @@ func logAuthFailure(ctx context.Context, r *http.Request, header, reason string)
 }
 
 func extractCallerIdentityFromValues(values []string, cfg *inParams) (string, bool) {
-	if len(values) == 0 {
-		return "", false
-	}
-	format := headerFormatUnknown
-	jsonURIs := []string{}
+	var format xfccHeaderFormat
+	ids := identities{cfg: cfg}
 	for _, raw := range values {
-		valueFormat := detectHeaderFormat(raw)
-		if valueFormat == headerFormatUnknown || !utf8.ValidString(raw) {
+		current := detectHeaderFormat(raw)
+		if current == headerFormatUnknown || format != headerFormatUnknown && current != format {
 			return "", false
 		}
-		if format == headerFormatUnknown {
-			format = valueFormat
-		}
-		if format != valueFormat {
-			return "", false
-		}
-		if valueFormat == headerFormatJSON {
-			uris, ok := extractJSONURIs(raw)
-			if !ok {
+		format = current
+		if format == headerFormatJSON {
+			if !ids.readJSON(raw) {
 				return "", false
 			}
-			jsonURIs = append(jsonURIs, uris...)
+		} else if !utf8.ValidString(raw) || !ids.readText(raw) {
+			return "", false
 		}
 	}
-
+	if !authplugins.ValidIdentityURI(ids.caller) || !isAllowedIdentity(ids.caller, cfg) {
+		return "", false
+	}
 	if format == headerFormatText {
-		return extractCallerIdentity(joinHeaderValues(values), cfg)
+		// A small substring can otherwise keep a whole PEM header alive.
+		return strings.Clone(ids.caller), true
 	}
-	return selectIdentity(jsonURIs, cfg)
+	return ids.caller, true
 }
 
-func extractCallerIdentity(raw string, cfg *inParams) (string, bool) {
-	if strings.TrimSpace(raw) == "" {
-		return "", false
-	}
-	elements, ok := splitXFCC(raw, ',')
-	if !ok {
-		return "", false
-	}
-	candidates := []string{}
-	for _, elem := range elements {
-		fields, ok := splitXFCC(elem, ';')
-		if !ok {
-			return "", false
-		}
-		elementURI := ""
-		for _, field := range fields {
-			key, value, found := strings.Cut(field, "=")
-			key = strings.TrimSpace(key)
-			if !found || key == "" {
-				return "", false
-			}
-			if !strings.EqualFold(key, "URI") {
-				continue
-			}
-			uri, ok := decodeFieldValue(value)
-			if !ok || uri == "" {
-				return "", false
-			}
-			if elementURI != "" {
-				return "", false
-			}
-			elementURI = uri
-		}
-
-		if elementURI == "" {
-			continue
-		}
-		candidates = append(candidates, elementURI)
-	}
-	// A text URI may be a small slice of a PEM certificate header.
-	// Do not retain the whole header on a long-lived connection.
-	id, ok := selectIdentity(candidates, cfg)
-	return strings.Clone(id), ok
+// Apply the same uniqueness rule to every URI SAN across certificates
+// and header lines. Ignored identities are explicit, exact configuration.
+type identities struct {
+	cfg    *inParams
+	caller string
 }
 
-func selectIdentity(candidates []string, cfg *inParams) (string, bool) {
-	selected := ""
-	for _, candidate := range candidates {
-		if cfg.ignored[candidate] {
-			continue
-		}
-		if selected != "" {
-			return "", false
-		}
-		selected = candidate
+func (ids *identities) add(uri string) bool {
+	if ids.cfg.ignored[uri] {
+		return true
 	}
-	if !authplugins.ValidIdentityURI(selected) {
-		return "", false
+	if uri == "" || ids.caller != "" {
+		return false
 	}
-	if !isAllowedIdentity(selected, cfg) {
-		return "", false
-	}
-	return selected, true
-}
-
-func joinHeaderValues(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	return strings.Join(values, ",")
+	ids.caller = uri
+	return true
 }
 
 type xfccHeaderFormat int
@@ -240,130 +181,127 @@ func detectHeaderFormat(raw string) xfccHeaderFormat {
 	return headerFormatText
 }
 
-func extractJSONURIs(raw string) ([]string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil, false
+// Envoy sends a JSON array of certificates. Also accept a single object.
+// Skip certificate and chain values in place while validating their JSON.
+func (ids *identities) readJSON(raw string) bool {
+	d := jsontext.NewDecoder(bytes.NewBufferString(strings.TrimSpace(raw)))
+	t, err := d.ReadToken()
+	if err != nil {
+		return false
 	}
-	if strings.HasPrefix(trimmed, "[") {
-		var arr []json.RawMessage
-		if err := json.Unmarshal([]byte(trimmed), &arr); err != nil {
-			return nil, false
-		}
-		uris := []string{}
-		for _, element := range arr {
-			uri, ok := extractURIFromJSONObject(element)
-			if !ok {
-				return nil, false
+	array := t.Kind() == '['
+	for {
+		if array {
+			t, err = d.ReadToken()
+			if err != nil {
+				return false
 			}
-			if uri != "" {
-				uris = append(uris, uri)
+			if t.Kind() == ']' {
+				break
 			}
 		}
-		return uris, true
+		if t.Kind() != '{' || !ids.readCertificate(d) {
+			return false
+		}
+		if !array {
+			break
+		}
 	}
-
-	uri, ok := extractURIFromJSONObject(json.RawMessage(trimmed))
-	if !ok {
-		return nil, false
-	}
-	if uri == "" {
-		return []string{}, true
-	}
-	return []string{uri}, true
+	_, err = d.ReadToken()
+	return err == io.EOF
 }
 
-func extractURIFromJSONObject(raw json.RawMessage) (string, bool) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	start, err := dec.Token()
-	if err != nil {
-		return "", false
-	}
-	startDelim, ok := start.(json.Delim)
-	if !ok || startDelim != '{' {
-		return "", false
-	}
-
-	var uriRaw json.RawMessage
-	seenURIKey := false
-	for dec.More() {
-		keyToken, err := dec.Token()
+func (ids *identities) readCertificate(d *jsontext.Decoder) bool {
+	seen := false
+	for {
+		key, err := d.ReadToken()
 		if err != nil {
-			return "", false
+			return false
 		}
-		key := keyToken.(string)
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return "", false
+		if key.Kind() == '}' {
+			return true
 		}
-		if !strings.EqualFold(key, "URI") {
+		if !strings.EqualFold(key.String(), "uri") {
+			if d.SkipValue() != nil {
+				return false
+			}
 			continue
 		}
-		if seenURIKey {
-			return "", false
+		// Even case-distinct URI keys would give ambiguous instructions.
+		if seen || !ids.readURIs(d) {
+			return false
 		}
-		seenURIKey = true
-		uriRaw = value
+		seen = true
 	}
-	end, err := dec.Token()
-	if err != nil {
-		return "", false
-	}
-	_ = end
-	if _, err := dec.Token(); err != io.EOF {
-		return "", false
-	}
-	if !seenURIKey {
-		return "", true
-	}
-	var uri string
-	if err := json.Unmarshal(uriRaw, &uri); err == nil {
-		if strings.TrimSpace(uri) == "" {
-			return "", false
-		}
-		return uri, true
-	}
-	var uriList []string
-	if err := json.Unmarshal(uriRaw, &uriList); err == nil {
-		if len(uriList) != 1 || strings.TrimSpace(uriList[0]) == "" {
-			return "", false
-		}
-		return uriList[0], true
-	}
-	return "", false
 }
 
-func splitXFCC(raw string, sep rune) ([]string, bool) {
-	parts := []string{}
-	start := 0
-	inQuotes := false
-	escaped := false
-	for i, r := range raw {
-		switch {
-		case inQuotes && escaped:
-			escaped = false
-		case inQuotes && r == '\\':
-			escaped = true
-		case r == '"':
-			inQuotes = !inQuotes
-		case !inQuotes && r == sep:
-			part := strings.TrimSpace(raw[start:i])
-			if part == "" {
-				return nil, false
-			}
-			parts = append(parts, part)
-			start = i + 1
+func (ids *identities) readURIs(d *jsontext.Decoder) bool {
+	t, err := d.ReadToken()
+	if err != nil {
+		return false
+	}
+	if t.Kind() != '[' {
+		return t.Kind() == '"' && ids.add(t.String())
+	}
+	for {
+		t, err = d.ReadToken()
+		if err != nil {
+			return false
+		}
+		if t.Kind() == ']' {
+			return true
+		}
+		if t.Kind() != '"' || !ids.add(t.String()) {
+			return false
 		}
 	}
-	if inQuotes || escaped {
-		return nil, false
+}
+
+// Both commas and semicolons separate fields outside a quoted value.
+// Parse each line independently so quotes cannot obscure another line.
+func (ids *identities) readText(raw string) bool {
+	start := 0
+	quoted, escaped, closed := false, false, false
+	for i, r := range raw {
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && r == '\\':
+			escaped = true
+		case r == '"':
+			if !quoted {
+				// Only a complete quoted value may contain separators.
+				_, before, ok := strings.Cut(raw[start:i], "=")
+				if !ok || strings.TrimSpace(before) != "" {
+					return false
+				}
+			}
+			quoted = !quoted
+			closed = !quoted
+		case !quoted && (r == ';' || r == ','):
+			if !ids.readField(raw[start:i]) {
+				return false
+			}
+			start = i + 1
+			closed = false
+		case closed && r != ' ' && r != '\t':
+			return false
+		}
 	}
-	last := strings.TrimSpace(raw[start:])
-	if last == "" {
-		return nil, false
+	return !quoted && ids.readField(raw[start:])
+}
+
+func (ids *identities) readField(field string) bool {
+	key, value, ok := strings.Cut(field, "=")
+	key = strings.TrimSpace(key)
+	if !ok || key == "" {
+		return false
 	}
-	parts = append(parts, last)
-	return parts, true
+	if !strings.EqualFold(key, "URI") {
+		return true
+	}
+	uri, ok := decodeFieldValue(value)
+	return ok && ids.add(uri)
 }
 
 func decodeFieldValue(v string) (string, bool) {
