@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/winhowes/AuthTranslator/app/auth"
-	"github.com/winhowes/AuthTranslator/app/secrets"
+	"github.com/winhowes/AuthTranslator/app/internal/tlsconfig"
 )
 
 // outParams holds the client credentials and transport for one configuration.
@@ -54,17 +54,9 @@ func (m *MTLSAuthOut) ParseParams(mp map[string]interface{}) (interface{}, error
 	if p.Cert == "" || p.Key == "" {
 		return nil, fmt.Errorf("missing cert or key")
 	}
-	certPEM, err := secrets.LoadFresh(context.Background(), p.Cert)
+	tlsCert, err := tlsconfig.ClientCertificate(p.Cert, p.Key)
 	if err != nil {
-		return nil, fmt.Errorf("cannot load client certificate")
-	}
-	keyPEM, err := secrets.LoadFresh(context.Background(), p.Key)
-	if err != nil {
-		return nil, fmt.Errorf("cannot load client key")
-	}
-	tlsCert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
-	if err != nil {
-		return nil, fmt.Errorf("invalid client certificate or key")
+		return nil, err
 	}
 	t := defaultLikeTransport()
 	if t.TLSClientConfig == nil {

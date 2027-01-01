@@ -35,7 +35,7 @@ go run ./cmd/integrations oauth2 -name orders -destination https://orders.exampl
 go run ./app -check
 ```
 
-Use `-refresh-token env:REFRESH_TOKEN` for a refresh grant. See [OAuth options](oauth2.md) for assertions and token exchange. The [JWT signer](auth-plugins.md#outbound-jwt) needs key material at runtime. A pre-issued token belongs in `token`.
+Use `-refresh-token env:REFRESH_TOKEN` for a refresh grant. Set `-tls-ca` or the `-tls-cert` and `-tls-key` pair for [token endpoint TLS](oauth2.md#private-cas-and-mutual-tls). See [OAuth options](oauth2.md) for assertions and token exchange. The [JWT signer](auth-plugins.md#outbound-jwt) needs key material at runtime. A pre-issued token belongs in `token`.
 
 ## Integration presets
 
@@ -66,7 +66,7 @@ go run ./cmd/integrations rotate -name orders \
 go run ./app -check
 ```
 
-`rotate` replaces every exact match in auth secret lists, OAuth credentials and assertions, outbound mTLS and `find_replace` on that route. Other settings, including claims, scopes and `tls_ca`, stay in place. A missing route or reference leaves the file untouched. Provision the new value before [reloading](runtime.md#hot-reload).
+`rotate` replaces every exact match in auth secret lists, OAuth credentials, assertions and provider TLS, outbound mTLS and `find_replace` on that route. Other settings, including claims, scopes and the destination’s `tls_ca`, stay in place. A missing route or reference leaves the file untouched. Provision the new value before [reloading](runtime.md#hot-reload).
 
 ### Update a preset
 

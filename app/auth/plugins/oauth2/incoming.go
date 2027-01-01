@@ -37,7 +37,7 @@ func (p *incomingParams) IncomingFields() authplugins.IncomingFields {
 func (*Introspection) Name() string             { return "oauth2" }
 func (*Introspection) RequiredParams() []string { return []string{"introspection_url"} }
 func (*Introspection) OptionalParams() []string {
-	return []string{"client_id", "client_secret", "client_auth", "client_assertion", "header", "prefix", "issuer", "audience", "caller_claim", "required_scopes"}
+	return []string{"client_id", "client_secret", "client_auth", "client_assertion", "tls_ca", "tls_cert", "tls_key", "header", "prefix", "issuer", "audience", "caller_claim", "required_scopes"}
 }
 
 func (*Introspection) ParseParams(m map[string]any) (any, error) {
@@ -51,9 +51,7 @@ func (*Introspection) ParseParams(m map[string]any) (any, error) {
 	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
 		return nil, err
 	}
-	if p.ClientAuth == "" {
-		p.ClientAuth = "basic"
-	}
+	p.defaultAuth("basic")
 	if p.ClientAuth == "none" || (p.ClientAuth == "body" && p.ClientSecret == "") {
 		return nil, errors.New("introspection requires client authentication")
 	}
@@ -98,7 +96,7 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 	if err != nil {
 		return false
 	}
-	claims, err := post(req)
+	claims, err := p.post(req)
 	if _, failed := claims["error"]; err != nil || claims["active"] != true || failed {
 		return false
 	}

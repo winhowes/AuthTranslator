@@ -62,7 +62,7 @@ func (o *OAuth2) RequiredParams() []string { return []string{"token_url"} }
 func (o *OAuth2) OptionalParams() []string {
 	return []string{
 		"grant_type", "client_id", "client_secret", "refresh_token", "scope", "scopes", "audience", "resource",
-		"client_auth", "client_assertion", "header", "prefix", "extra_params", "assertion",
+		"client_auth", "client_assertion", "tls_ca", "tls_cert", "tls_key", "header", "prefix", "extra_params", "assertion",
 		"subject_token", "subject_token_from_caller", "subject_token_type", "actor_token", "actor_token_type", "requested_token_type",
 	}
 }
@@ -85,9 +85,7 @@ func (o *OAuth2) ParseParams(m map[string]any) (any, error) {
 			p.GrantType = "client_credentials"
 		}
 	}
-	if p.ClientAuth == "" {
-		p.ClientAuth = "body"
-	}
+	p.defaultAuth("body")
 	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
 		return nil, err
 	}
@@ -165,8 +163,8 @@ func validTokenType(value string) bool {
 func (p *oauth2Params) prepareGrant() error {
 	switch p.GrantType {
 	case "client_credentials":
-		if p.ClientID == "" || (p.ClientSecret == "" && p.ClientAuth != "private_key_jwt") {
-			return errors.New("client_credentials grant requires client_id and client_secret or private_key_jwt")
+		if p.ClientID == "" || (p.ClientSecret == "" && p.ClientAuth != "private_key_jwt" && !p.certificateAuth()) {
+			return errors.New("client_credentials requires client_id and client_secret, private_key_jwt or TLS client authentication")
 		}
 	case "refresh_token":
 		if p.RefreshToken == "" {
@@ -359,7 +357,7 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 }
 
 func requestToken(req *http.Request, cfg *oauth2Params, now time.Time) (issuedToken, error) {
-	fields, err := post(req)
+	fields, err := cfg.post(req)
 	if err != nil {
 		return issuedToken{}, err
 	}

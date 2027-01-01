@@ -1217,6 +1217,7 @@ func TestOAuthIntegrationValidatesNestedReferences(t *testing.T) {
 		params   map[string]any
 	}{
 		{true, map[string]any{"introspection_url": "https://oauth.test/check", "client_id": "proxy", "client_secret": "bogus:secret"}},
+		{false, map[string]any{"client_id": "service", "tls_cert": "bogus:private", "tls_key": "env:KEY"}},
 		{false, map[string]any{"grant_type": "refresh_token", "refresh_token": "bogus:refresh"}},
 		{false, map[string]any{"grant_type": "token_exchange", "subject_token": "bogus:subject"}},
 		{false, map[string]any{"grant_type": "jwt_bearer", "assertion": map[string]any{"secrets": []string{"bogus:key"}, "issuer": "issuer", "subject": "sub"}}},
@@ -1593,5 +1594,28 @@ func TestWildcardOriginPortEquivalence(t *testing.T) {
 		if i.destinationURL.String() != i.Destination {
 			t.Fatal("mutated shared destination")
 		}
+	}
+}
+
+func TestProviderTLSPreparation(t *testing.T) {
+	server := httptest.NewTLSServer(nil)
+	defer server.Close()
+	params := map[string]any{"client_id": "worker", "client_secret": "env:NOT_NEEDED", "tls_ca": "env:PROVIDER_ROOTS", "token_url": server.URL}
+	route := func() *Integration {
+		return &Integration{Name: "provider-tls", Destination: "https://example.org", OutgoingAuth: []AuthPluginConfig{{Type: "oauth2", Params: params}}}
+	}
+	t.Setenv("PROVIDER_ROOTS", "private-material")
+	if err := prepareIntegration(route()); err == nil || !strings.Contains(err.Error(), "tls_ca") || strings.Contains(err.Error(), "private-material") {
+		t.Fatalf("invalid provider roots: %v", err)
+	}
+	t.Setenv("PROVIDER_ROOTS", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})))
+	i := route()
+	if err := prepareIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	defer i.stop()
+	tr := i.proxy.Transport.(upstreamTransport)
+	if tr.TLSClientConfig != nil && tr.TLSClientConfig.RootCAs != nil {
+		t.Fatal("provider CA leaked to the API transport")
 	}
 }

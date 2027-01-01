@@ -1,9 +1,7 @@
 package main
 
 import (
-	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +18,7 @@ import (
 
 	"github.com/winhowes/AuthTranslator/app/auth"
 	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
+	"github.com/winhowes/AuthTranslator/app/internal/tlsconfig"
 	"github.com/winhowes/AuthTranslator/app/metrics"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	"github.com/winhowes/AuthTranslator/internal/endpoint"
@@ -126,6 +125,11 @@ func parseAuthConfig(p authConfigParser, params map[string]any) (any, error) {
 	for _, ref := range collectSecretRefs(cfg) {
 		if err := secrets.ValidateSecret(ref); err != nil {
 			return nil, fmt.Errorf("%w. Use a secret reference such as env:NAME", err)
+		}
+	}
+	if provider, ok := cfg.(authplugins.ProviderConfig); ok {
+		if err := provider.PrepareProvider(); err != nil {
+			return nil, err
 		}
 	}
 	return cfg, nil
@@ -438,15 +442,9 @@ func prepareIntegration(i *Integration) error {
 		return errors.New("upstream TLS requires server certificate verification")
 	}
 	if i.TLSCA != "" {
-		// A replacement must read its own trust bundle, even when a request
-		// still uses a cached value from the previous configuration.
-		bundle, err := secrets.LoadFresh(context.Background(), i.TLSCA)
+		roots, err := tlsconfig.Roots(i.TLSCA)
 		if err != nil {
-			return errors.New("cannot load upstream tls_ca")
-		}
-		roots := x509.NewCertPool()
-		if !roots.AppendCertsFromPEM([]byte(bundle)) {
-			return errors.New("upstream tls_ca requires a PEM certificate bundle")
+			return fmt.Errorf("upstream: %w", err)
 		}
 		if tr.TLSClientConfig == nil {
 			tr.TLSClientConfig = &tls.Config{}
@@ -486,6 +484,13 @@ func (i *Integration) stopReplaced(next *Integration) {
 	}
 	if i.outLimiter != nil && (next == nil || i.outLimiter != next.outLimiter) {
 		i.outLimiter.Stop()
+	}
+	for _, chain := range [][]AuthPluginConfig{i.IncomingAuth, i.OutgoingAuth} {
+		for _, step := range chain {
+			if provider, ok := step.parsed.(authplugins.ProviderConfig); ok {
+				provider.CloseIdleConnections()
+			}
+		}
 	}
 	for _, p := range []*httputil.ReverseProxy{i.proxy, i.webSocketProxy} {
 		if p != nil {
