@@ -1,6 +1,6 @@
 # Built-in Capabilities
 
-A capability expands into HTTP allow rules for a specific action. Use `go run ./cmd/allowlist list` to see the installed actions and parameters.
+A capability expands into HTTP allow rules for a specific action. Run `go run ./cmd/allowlist list` to see all actions or `go run ./cmd/allowlist list github` for one preset.
 
 ## Named routes
 
@@ -81,7 +81,12 @@ Capabilities not listed above may be added by custom plugins. Use the CLI to dis
 
 ## Restricting a grant to named resources
 
-The CLI and the proxy validate capability parameters before accepting a change. An invalid reload leaves the active policy in place. Check the following fields before upgrading.
+To allow issue creation in two repositories, pass both in one [edit](cli.md#caller-permissions). Rerun with just one `-params` to keep only that repository.
+
+```sh
+go run ./cmd/allowlist add -integration github -caller bot \
+  -capability create_issue -params repo=team/api -params repo=team/web
+```
 
 | Capability group | Accepted scope | Example for `-params` |
 | --- | --- | --- |

@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 
 	yaml "go.yaml.in/yaml/v4"
@@ -26,20 +26,22 @@ var (
 
 func usage() {
 	fmt.Fprintf(flag.CommandLine.Output(), "Usage: allowlist [options] <command>\n\n")
-	fmt.Fprintf(flag.CommandLine.Output(), "Commands:\n  list   show plugin capabilities\n  add    update the allowlist\n  remove delete an entry from the allowlist\n\nOptions:\n")
+	fmt.Fprintf(flag.CommandLine.Output(), "Commands:\n  list [preset]  show available capabilities\n  add            set grants for a caller and capability\n  remove         revoke those grants\n\nOptions:\n")
 	flag.PrintDefaults()
 }
 
 func main() {
 	flag.Usage = usage
 	flag.Parse()
-	if flag.NArg() < 1 || (flag.Arg(0) == "list" && flag.NArg() != 1) {
+	if flag.NArg() < 1 {
 		usage()
 		os.Exit(1)
 	}
 	switch flag.Arg(0) {
 	case "list":
-		listCaps()
+		if !listCaps(flag.Args()[1:]) {
+			os.Exit(1)
+		}
 	case "add":
 		if !addEntry(flag.Args()[1:]) {
 			os.Exit(1)
@@ -54,26 +56,39 @@ func main() {
 	}
 }
 
-func listCaps() {
+func listCaps(args []string) bool {
 	list := plugins.List()
-	integrations := make([]string, 0, len(list))
-	for integ := range list {
-		integrations = append(integrations, integ)
-	}
-	sort.Strings(integrations)
-	for _, integ := range integrations {
-		caps := list[integ]
-		fmt.Println(integ + ":")
-		names := make([]string, 0, len(caps))
-		for name := range caps {
-			names = append(names, name)
+	var presets []string
+	switch len(args) {
+	case 0:
+		presets = slices.Sorted(maps.Keys(list))
+	case 1:
+		preset := strings.ToLower(args[0])
+		if preset == "-h" || preset == "-help" || preset == "--help" {
+			fmt.Fprintln(flag.CommandLine.Output(), "Usage: allowlist list [preset]")
+			return true
 		}
-		sort.Strings(names)
-		for _, name := range names {
-			spec := caps[name]
-			fmt.Printf("  %s (params: %s)\n", name, strings.Join(spec.Params, ","))
+		if _, ok := list[preset]; !ok {
+			fmt.Fprintf(os.Stderr, "unknown preset %q, run allowlist list to see all capabilities\n", args[0])
+			return false
+		}
+		presets = []string{preset}
+	default:
+		usage()
+		return false
+	}
+	for _, preset := range presets {
+		caps := list[preset]
+		fmt.Println(preset + ":")
+		for _, name := range slices.Sorted(maps.Keys(caps)) {
+			if params := caps[name].Params; len(params) > 0 {
+				fmt.Printf("  %s (params: %s)\n", name, strings.Join(params, ","))
+			} else {
+				fmt.Println("  " + name)
+			}
 		}
 	}
+	return true
 }
 
 func validTarget(integration, caller string) bool {
@@ -88,38 +103,76 @@ func validTarget(integration, caller string) bool {
 	return true
 }
 
-func addEntry(args []string) bool {
-	fs := flag.NewFlagSet("add", flag.ExitOnError)
+type grantEdit struct {
+	integration, caller, capability string
+	groups                          []string
+}
+
+func parseEdit(command string, args []string) (grantEdit, bool) {
+	var edit grantEdit
+	fs := flag.NewFlagSet(command, flag.ExitOnError)
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: allowlist add [flags]\n\n")
+		fmt.Fprintf(fs.Output(), "Usage: allowlist %s [flags]\n\n", command)
 		fs.PrintDefaults()
 	}
-	integ := fs.String("integration", "", "integration name")
-	caller := fs.String("caller", "", "caller id")
-	capName := fs.String("capability", "", "capability name, e.g. post_as or slack.post_as for a named route")
-	paramList := fs.String("params", "", "comma separated key=value")
+	fs.StringVar(&edit.integration, "integration", "", "integration name")
+	fs.StringVar(&edit.caller, "caller", "", "caller ID")
+	fs.StringVar(&edit.capability, "capability", "", "capability name, e.g. post_as or slack.post_as for a named route")
+	if command == "add" {
+		fs.Func("params", "comma-separated key=value pairs, repeat for multiple grants", func(group string) error {
+			edit.groups = append(edit.groups, group)
+			return nil
+		})
+	}
 	fs.Parse(args)
-	if fs.NArg() != 0 || *integ == "" || *caller == "" || *capName == "" {
+	if fs.NArg() != 0 || edit.integration == "" || edit.caller == "" || edit.capability == "" {
 		fmt.Println("-integration, -caller and -capability required, no positional arguments allowed")
 		fs.Usage()
-		return false
+		return edit, false
 	}
-	wantName := endpoint.IntegrationName(*integ)
-	if !validTarget(wantName, *caller) {
-		return false
-	}
-	params, err := parseParams(*paramList)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return false
-	}
+	edit.integration = endpoint.IntegrationName(edit.integration)
+	edit.capability = plugins.CapabilityName(edit.integration, edit.capability)
+	return edit, validTarget(edit.integration, edit.caller)
+}
 
-	grant := plugins.CapabilityConfig{Name: plugins.CapabilityName(wantName, *capName), Params: params}
-	if err := plugins.ValidateCapability(wantName, grant); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+// A capability can occur multiple times with different resource limits.
+// Replace the whole set at the first match and preserve unrelated grants.
+func (e grantEdit) replace(c *plugins.CallerConfig, grants []plugins.CapabilityConfig) bool {
+	matches := func(g plugins.CapabilityConfig) bool {
+		return plugins.CapabilityName(e.integration, g.Name) == e.capability
+	}
+	first := slices.IndexFunc(c.Capabilities, matches)
+	if first < 0 {
+		c.Capabilities = append(c.Capabilities, grants...)
+		return len(grants) > 0
+	}
+	rest := slices.DeleteFunc(c.Capabilities, matches)
+	c.Capabilities = slices.Insert(rest, first, grants...)
+	return true
+}
+
+func addEntry(args []string) bool {
+	edit, ok := parseEdit("add", args)
+	if !ok {
 		return false
 	}
-
+	if len(edit.groups) == 0 {
+		edit.groups = []string{""}
+	}
+	grants := make([]plugins.CapabilityConfig, 0, len(edit.groups))
+	for i, group := range edit.groups {
+		params, err := parseParams(group)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "grant %d: %v\n", i+1, err)
+			return false
+		}
+		grant := plugins.CapabilityConfig{Name: edit.capability, Params: params}
+		if err := plugins.ValidateCapability(edit.integration, grant); err != nil {
+			fmt.Fprintf(os.Stderr, "grant %d: %v\n", i+1, err)
+			return false
+		}
+		grants = append(grants, grant)
+	}
 	entries, err := readEntries(true)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -128,41 +181,30 @@ func addEntry(args []string) bool {
 	// find integration
 	var entry *plugins.AllowlistEntry
 	for i := range entries {
-		if strings.EqualFold(entries[i].Integration, wantName) {
+		if strings.EqualFold(entries[i].Integration, edit.integration) {
 			entry = &entries[i]
 			break
 		}
 	}
 	if entry == nil {
-		entries = append(entries, plugins.AllowlistEntry{Integration: wantName})
+		entries = append(entries, plugins.AllowlistEntry{Integration: edit.integration})
 		entry = &entries[len(entries)-1]
 	} else {
-		entry.Integration = wantName
+		entry.Integration = edit.integration
 	}
 	// find caller
 	var callerCfg *plugins.CallerConfig
 	for i := range entry.Callers {
-		if callerID(entry.Callers[i]) == *caller {
+		if callerID(entry.Callers[i]) == edit.caller {
 			callerCfg = &entry.Callers[i]
 			break
 		}
 	}
 	if callerCfg == nil {
-		entry.Callers = append(entry.Callers, plugins.CallerConfig{ID: *caller})
+		entry.Callers = append(entry.Callers, plugins.CallerConfig{ID: edit.caller})
 		callerCfg = &entry.Callers[len(entry.Callers)-1]
 	}
-	replaced := false
-	for i := range callerCfg.Capabilities {
-		if plugins.CapabilityName(wantName, callerCfg.Capabilities[i].Name) == grant.Name {
-			callerCfg.Capabilities[i] = grant
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		callerCfg.Capabilities = append(callerCfg.Capabilities, grant)
-	}
-
+	edit.replace(callerCfg, grants)
 	saveEntries(entries)
 	return true
 }
@@ -313,26 +355,10 @@ func parseParamValue(raw string) (interface{}, error) {
 }
 
 func removeEntry(args []string) bool {
-	fs := flag.NewFlagSet("remove", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: allowlist remove [flags]\n\n")
-		fs.PrintDefaults()
-	}
-	integ := fs.String("integration", "", "integration name")
-	caller := fs.String("caller", "", "caller id")
-	capName := fs.String("capability", "", "capability name, e.g. post_as or slack.post_as for a named route")
-	fs.Parse(args)
-
-	if fs.NArg() != 0 || *integ == "" || *caller == "" || *capName == "" {
-		fmt.Println("-integration, -caller and -capability required, no positional arguments allowed")
-		fs.Usage()
+	edit, ok := parseEdit("remove", args)
+	if !ok {
 		return false
 	}
-	wantName := endpoint.IntegrationName(*integ)
-	if !validTarget(wantName, *caller) {
-		return false
-	}
-
 	entries, err := readEntries(false)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -341,27 +367,22 @@ func removeEntry(args []string) bool {
 
 	for ei := range entries {
 		entry := &entries[ei]
-		if !strings.EqualFold(entry.Integration, wantName) {
+		if !strings.EqualFold(entry.Integration, edit.integration) {
 			continue
 		}
 		for ci := range entry.Callers {
 			c := &entry.Callers[ci]
-			if callerID(*c) != *caller {
+			if callerID(*c) != edit.caller {
 				continue
 			}
-			prev := len(c.Capabilities)
-			name := plugins.CapabilityName(wantName, *capName)
-			c.Capabilities = slices.DeleteFunc(c.Capabilities, func(cap plugins.CapabilityConfig) bool {
-				return plugins.CapabilityName(wantName, cap.Name) == name
-			})
-			if len(c.Capabilities) == prev {
+			if !edit.replace(c, nil) {
 				return true
 			}
 			if len(c.Capabilities) == 0 && c.Rules == nil {
 				wildcard := slices.ContainsFunc(entry.Callers, func(other plugins.CallerConfig) bool {
 					return callerID(other) == "*"
 				})
-				if *caller != "*" && wildcard {
+				if edit.caller != "*" && wildcard {
 					// Removing the caller would grant the wildcard's permissions.
 					c.Rules = plugins.Rules{}
 				} else {
@@ -369,7 +390,7 @@ func removeEntry(args []string) bool {
 					entry.Callers = slices.Delete(entry.Callers, ci, ci+1)
 				}
 			}
-			entry.Integration = wantName
+			entry.Integration = edit.integration
 			saveEntries(entries)
 			return true
 		}

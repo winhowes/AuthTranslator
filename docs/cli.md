@@ -84,11 +84,13 @@ Use `go run ./cmd/integrations delete slack` to remove a route. Remove its polic
 ## Caller permissions
 
 ```sh
-go run ./cmd/allowlist list
+go run ./cmd/allowlist list slack
 go run ./cmd/allowlist remove -integration slack -caller bot -capability post_channels
 ```
 
-`list` prints [installed capabilities](capabilities.md) and their parameters. With a custom route name, qualify the action, for example `-integration slack-prod -capability slack.post_channels`. See [named routes](capabilities.md#named-routes). `add` creates or replaces a grant by integration, caller and capability. `remove` revokes the named grant. Both edit `allowlist.yaml` unless you put `-file PATH` before the command.
+Omit the preset after `list` to see [all capabilities](capabilities.md). For a [named route](capabilities.md#named-routes), use `-integration slack-prod -capability slack.post_channels`. Put `-file PATH` before `add` or `remove` to edit a file other than `allowlist.yaml`.
+
+`add` replaces **all grants for that integration, caller and capability**. Repeat `-params` for each resource to keep. A single invalid grant cancels the edit. `remove` revokes the whole set.
 
 Use each key once in `-params`. Separate pairs with commas, as in `'username=bot,channels=["C123","C456"]'`. Arrays, objects, quoted strings, `true`, `false` and `null` use JSON syntax. Other values are strings. Use [literal resource IDs](capabilities.md#restricting-a-grant-to-named-resources).
 
