@@ -90,7 +90,7 @@ Secrets can be pulled from several providers:
 * **file:** path to an on‑disk file
 * **k8s:** Kubernetes secrets
 * **gcp:** Google Cloud KMS
-* **aws:** AWS Secrets Manager
+* **aws:** legacy local encrypted values using `AWS_KMS_KEY`
 * **azure:** Azure Key Vault
 * **vault:** HashiCorp Vault
 

@@ -51,8 +51,14 @@ var secretCache = struct {
 	m map[string]cachedSecret
 }{m: make(map[string]cachedSecret)}
 
-// ClearCache empties the cached secret values.
+// ClearCache retires provider tokens and cached secret values on reload.
+// Do not hold the request cache lock while calling a backend.
 func ClearCache() {
+	for _, p := range registry {
+		if c, ok := p.(interface{ ClearProviderTokens() }); ok {
+			c.ClearProviderTokens()
+		}
+	}
 	secretCache.Lock()
 	secretCache.m = make(map[string]cachedSecret)
 	secretCache.Unlock()

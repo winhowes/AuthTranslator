@@ -323,3 +323,25 @@ func TestGCPKMSRequestBoundaries(t *testing.T) {
 		t.Fatalf("got %d requests", calls)
 	}
 }
+
+func BenchmarkGoogleKMSRead(b *testing.B) {
+	old := HTTPClient
+	b.Cleanup(func() { HTTPClient = old })
+	n := 0
+	HTTPClient = &http.Client{Transport: contextTransport(func(req *http.Request) (*http.Response, error) {
+		body := `{"plaintext":"c2VjcmV0"}`
+		if req.URL.Host == "metadata.google.internal" {
+			n++
+			body = `{"access_token":"test","expires_in":3600}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	p := gcpKMSPlugin{}
+	b.ReportAllocs()
+	for b.Loop() {
+		if got, err := p.Load(b.Context(), "projects/p/locations/l/keyRings/r/cryptoKeys/k:cipher"); err != nil || got != "secret" {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(n), "tokens")
+}

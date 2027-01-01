@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"testing"
+
+	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
 func encryptAWS(t *testing.T, key []byte, plaintext string) string {
@@ -47,6 +49,7 @@ func TestAWSKMSPluginLoad(t *testing.T) {
 }
 
 func TestAWSKMSPluginLoadMissingKey(t *testing.T) {
+	t.Setenv("AWS_KMS_KEY", "")
 	p := &awsKMSPlugin{}
 	if _, err := p.Load(context.Background(), "deadbeef"); err == nil {
 		t.Fatal("expected error when key missing")
@@ -147,5 +150,36 @@ func TestAWSKMSPluginGCMError(t *testing.T) {
 	defer func() { newAESCipher = old }()
 	if _, err := p.Load(context.Background(), id); err == nil {
 		t.Fatal("expected gcm error")
+	}
+}
+
+func TestLegacyKeyRotation(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	one, two := make([]byte, 32), make([]byte, 32)
+	one[0], two[0] = 1, 2
+	ref1 := "aws:" + encryptAWS(t, one, "first")
+	ref2 := "aws:" + encryptAWS(t, two, "second")
+	t.Setenv("AWS_KMS_KEY", "")
+	if _, err := secrets.LoadSecret(t.Context(), ref1); err == nil {
+		t.Fatal("expected a key error")
+	}
+	t.Setenv("AWS_KMS_KEY", base64.StdEncoding.EncodeToString(one))
+	if got, err := secrets.LoadSecret(t.Context(), ref1); err != nil || got != "first" {
+		t.Fatalf("failed to recover after a missing key: %v", err)
+	}
+	t.Setenv("AWS_KMS_KEY", base64.StdEncoding.EncodeToString(two))
+	if got, err := secrets.LoadFresh(t.Context(), ref2); err != nil || got != "second" {
+		t.Fatalf("fresh read ignored rotated key: %v", err)
+	}
+	if got, err := secrets.LoadSecret(t.Context(), ref1); err != nil || got != "first" {
+		t.Fatal("changed active cache during fresh read")
+	}
+	secrets.ClearCache()
+	if _, err := secrets.LoadSecret(t.Context(), ref1); err == nil {
+		t.Fatal("used stale key after reload")
+	}
+	if got, err := secrets.LoadSecret(t.Context(), ref2); err != nil || got != "second" {
+		t.Fatalf("rotated key unavailable: %v", err)
 	}
 }
