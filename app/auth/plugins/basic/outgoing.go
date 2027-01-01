@@ -16,7 +16,7 @@ type outParams = inParams
 type BasicAuthOut struct{}
 
 func (p *inParams) OutgoingFields() authplugins.OutgoingFields {
-	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+	return authplugins.OutgoingFields{CredentialRefs: p.Secrets, Headers: []string{p.Header}}
 }
 
 func (b *BasicAuthOut) Name() string             { return "basic" }

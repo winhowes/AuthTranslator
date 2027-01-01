@@ -25,6 +25,7 @@ Each item under `integrations` defines one route. Names ignore case. Caller IDs 
 | `destination` | Required | HTTP, HTTPS, WS or WSS URL with optional [base path, fixed query or host wildcard](config-yaml.md#destinations) |
 | `incoming_auth` | `[]` | All configured checks must pass. An empty list accepts requests without authentication. |
 | `outgoing_auth` | `[]` | Ordered credential, signing and request transformations |
+| `credential_selection` | `random` | [Choose an upstream credential](config-yaml.md#multiple-secrets) per request, caller or session |
 | `in_rate_limit` | `0` | Requests per caller or direct peer IP |
 | `out_rate_limit` | `0` | Requests shared across the integration |
 | `rate_limit_window` | `1m` | Positive window or full bucket refill time |

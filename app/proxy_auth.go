@@ -7,6 +7,7 @@ import (
 
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/metrics"
+	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
 // Verify each credential before stripping it. The last identifying step
@@ -53,13 +54,44 @@ func (step *AuthPluginConfig) challenge(realm string) string {
 	}
 }
 
+var (
+	errAffinityCaller = errors.New("sticky credentials require a verified caller ID")
+	errAffinityHeader = errors.New("expected one X-AT-Affinity header")
+)
+
+// Use the post-policy identity. A client header can subdivide a shared
+// login only on routes that opt into it. It never supplies a caller ID.
 func (i *Integration) addCredentials(r *http.Request) (string, error) {
+	values := r.Header[affinityHeader]
+	delete(r.Header, affinityHeader)
+	selected := r.Context()
+	if i.credentials != nil {
+		caller := metrics.Caller(selected)
+		var session string
+		switch i.CredentialSelection {
+		case secrets.Sticky:
+			if caller == "" || caller == "*" {
+				return "credential_selection", errAffinityCaller
+			}
+		case secrets.StickyHeader:
+			if len(values) != 1 || strings.TrimSpace(values[0]) == "" || strings.Contains(values[0], ",") {
+				return "credential_selection", errAffinityHeader
+			}
+			session = values[0]
+		}
+		selected = i.credentials.Select(selected, caller, session)
+	}
+
 	for _, step := range i.OutgoingAuth {
 		p := authplugins.GetOutgoing(step.Type)
 		if p == nil {
 			return step.Type, errors.New("outgoing plugin unavailable")
 		}
-		if err := p.AddAuth(r.Context(), r, step.parsed); err != nil {
+		ctx := r.Context()
+		if step.pooled {
+			ctx = selected
+		}
+		if err := p.AddAuth(ctx, r, step.parsed); err != nil {
 			return step.Type, err
 		}
 	}
@@ -70,6 +102,10 @@ func (i *Integration) addCredentials(r *http.Request) (string, error) {
 // can contain secret references, request bytes or provider responses.
 func outgoingFailure(err error) (int, string) {
 	switch {
+	case errors.Is(err, errAffinityCaller):
+		return http.StatusForbidden, errAffinityCaller.Error()
+	case errors.Is(err, errAffinityHeader):
+		return http.StatusBadRequest, errAffinityHeader.Error()
 	case errors.Is(err, authplugins.ErrCallerRequired):
 		return http.StatusForbidden, "caller cannot be delegated"
 	case errors.Is(err, authplugins.ErrBodyTooLarge):

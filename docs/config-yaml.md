@@ -47,9 +47,22 @@ Reload after rotating the bundle. An unreadable source or a bundle without a rea
 
 ## Multiple secrets
 
-Use `secrets: [env:CURRENT, env:NEXT]` for interchangeable credentials with the same permissions. Incoming `token` and `jwt` checks accept either key. Keep old verification keys until previously issued tokens expire.
+Use `secrets: [env:KEY_A, env:KEY_B]` for keys with equivalent access. Incoming `token` and `jwt` accept either key during rotation. Keep verification keys until outstanding tokens expire.
 
-Outgoing `token`, `basic`, `jwt`, `hmac_signature` and `url_path` start at a random entry. The proxy skips unavailable, empty or malformed values and tries each reference at most once. It signs and sends only after selecting a usable credential. An upstream rejection never triggers a retry with another key. [OAuth grants](oauth2.md) use separate references.
+For outgoing `token`, `basic`, `jwt`, `hmac_signature` and `url_path`, set `credential_selection` beside `destination`. [OAuth grants](oauth2.md) use separate references.
+
+| Mode | How the proxy picks a key |
+| --- | --- |
+| `random` (default) | Start at a random key in each list. |
+| `round_robin` | Cycle through the list per proxy and integration. Reload starts a new cycle. |
+| `sticky` | Keep the same key per verified caller ID. Missing ID returns 403. |
+| `sticky_header` | Group requests by caller and session. Send one nonempty, comma-free `X-AT-Affinity` value or receive 400. |
+
+For a [stateful API](cli.md#stateful-apis), use a stable caller or session ID. The proxy strips `X-AT-Affinity`. Different clients can share a key. Affinity grants no permissions. JWTs are signed afresh.
+
+Sticky choices survive reconnects, restarts, replicas and list reordering. Changing the integration name or key references can reassign clients. In nonrandom modes, align paired lists by position and length. A single key applies to every pair.
+
+An unavailable or invalid sticky or paired credential returns 502. Random selection and single-list round robin skip unusable entries before sending. Upstream rejection never triggers a retry.
 
 ## Request headers and trailers
 

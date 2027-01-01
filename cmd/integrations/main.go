@@ -181,6 +181,9 @@ func updateIntegration(i plugins.Integration) {
 				existing.TLSCA = i.TLSCA
 			}
 			existing.Name, existing.Destination = i.Name, i.Destination
+			if i.CredentialSelection != "" {
+				existing.CredentialSelection = i.CredentialSelection
+			}
 			if len(i.IncomingAuth) != 0 {
 				preserveCallerOptions(existing.IncomingAuth, i.IncomingAuth)
 				existing.IncomingAuth = i.IncomingAuth

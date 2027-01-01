@@ -542,3 +542,59 @@ func TestPresetHelp(t *testing.T) {
 		})
 	}
 }
+
+func TestCredentialFlags(t *testing.T) {
+	for _, tc := range []struct {
+		command, key string
+		extra        []string
+	}{
+		{"token", "-token", []string{"-destination", "wss://service.example"}},
+		{"jwt", "-signing-key", []string{"-destination", "https://service.example", "-algorithm", "RS256"}},
+		{"openai", "-token", nil},
+		{"twilio", "-token", nil},
+		{"linear", "-api-key", nil},
+		{"slack", "-token", nil},
+		{"datadog", "-api-key", []string{"-app-key", "env:C", "-app-key", "env:D"}},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			args := []string{tc.key, "env:A", "-caller-token", "env:IN", "-credential-selection", "sticky_header", tc.key, "env:B"}
+			route, err := Get(tc.command)(append(args, tc.extra...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ValidateCaller(route); err != nil {
+				t.Fatal(err)
+			}
+			if route.CredentialSelection != "sticky_header" || !reflect.DeepEqual(route.OutgoingAuth[0].Params["secrets"], []string{"env:A", "env:B"}) {
+				t.Fatal("credential order or mode changed")
+			}
+			if tc.command == "datadog" && !reflect.DeepEqual(route.OutgoingAuth[1].Params["secrets"], []string{"env:C", "env:D"}) {
+				t.Fatal("paired credential list lost")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		command, match string
+		args           []string
+	}{
+		{"openai", "-token", []string{"-token", "PRIVATE", "-token", "env:OK"}},
+		{"openai", "-token", []string{"-token", "env:OK", "-token", "PRIVATE"}},
+		{"openai", "-credential-selection", []string{"-token", "env:A", "-credential-selection", "PRIVATE"}},
+		{"openai", "-credential-selection", []string{"-token", "env:A", "-credential-selection="}},
+		{"openai", "caller ID", []string{"-token", "env:A", "-token", "env:B", "-credential-selection", "sticky", "-caller-token", "env:IN"}},
+		{"openai", "caller header", []string{"-token", "env:A", "-token", "env:B", "-credential-selection", "sticky_header", "-caller-token", "env:IN", "-caller-header", "x-at-affinity"}},
+		{"datadog", "equal lengths", []string{"-api-key", "env:A", "-api-key", "env:B", "-app-key", "env:C", "-app-key", "env:D", "-app-key", "env:E", "-credential-selection", "round_robin"}},
+	} {
+		route, err := Get(tc.command)(tc.args)
+		if err == nil {
+			err = ValidateCaller(route)
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.match) || strings.Contains(err.Error(), "PRIVATE") {
+			t.Errorf("expected redacted %s error, got %v", tc.match, err)
+		}
+	}
+	invalid := Integration{CredentialSelection: "round_robin", OutgoingAuth: []AuthPluginConfig{{Type: "passthrough"}, {Type: "token", Params: map[string]any{"secrets": "wrong"}}}}
+	if err := ValidateCaller(invalid); err == nil || !strings.Contains(err.Error(), "outgoing token") {
+		t.Fatal("expected invalid upstream settings")
+	}
+}

@@ -2537,3 +2537,26 @@ func TestCheckAuthentication(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckCredentialSelection(t *testing.T) {
+	for _, tc := range []struct{ mode, header, want string }{
+		{"sticky", "X-Client", "need a caller ID"},
+		{"sticky_header", "x-at-affinity", "removes X-AT-Affinity"},
+		{"invalid", "X-Client", "credential_selection must be"},
+	} {
+		refs := []string{"env:PRIVATE_A", "env:PRIVATE_B"}
+		i := &Integration{Name: "checked", Destination: "https://example.org", CredentialSelection: tc.mode,
+			IncomingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{"secrets": refs, "header": tc.header}}},
+			OutgoingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{"secrets": refs}}}}
+		var report strings.Builder
+		if err := prepareIntegration(i); err != nil {
+			report.WriteString(err.Error())
+		} else {
+			t.Cleanup(i.stop)
+			i.checkAuthentication(&report)
+		}
+		if text := report.String(); !strings.Contains(text, tc.want) || strings.Contains(text, "PRIVATE") {
+			t.Fatal(text)
+		}
+	}
+}

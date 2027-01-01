@@ -15,7 +15,7 @@ import (
 type TokenAuthOut struct{}
 
 func (p *params) OutgoingFields() authplugins.OutgoingFields {
-	return authplugins.OutgoingFields{Headers: []string{p.Header}}
+	return authplugins.OutgoingFields{CredentialRefs: p.Secrets, Headers: []string{p.Header}}
 }
 
 func (t *TokenAuthOut) Name() string             { return "token" }

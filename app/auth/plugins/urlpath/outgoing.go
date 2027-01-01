@@ -16,6 +16,10 @@ type outParams struct {
 	Secrets []string `json:"secrets"`
 }
 
+func (p *outParams) OutgoingFields() authplugins.OutgoingFields {
+	return authplugins.OutgoingFields{CredentialRefs: p.Secrets}
+}
+
 type URLPathAuthOut struct{}
 
 func (u *URLPathAuthOut) Name() string             { return "url_path" }

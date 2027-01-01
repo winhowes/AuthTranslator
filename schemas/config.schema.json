@@ -29,6 +29,7 @@
             { "pattern": "^[a-zA-Z][a-zA-Z0-9+.-]*://[^/]*\\*[^/]*(/.*)?$" }
           ]
         },
+        "credential_selection": { "enum": ["random", "round_robin", "sticky", "sticky_header"] },
         "in_rate_limit": { "type": "integer" },
         "out_rate_limit": { "type": "integer" },
         "rate_limit_window": { "type": "string" },

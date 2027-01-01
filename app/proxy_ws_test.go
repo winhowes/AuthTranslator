@@ -974,3 +974,76 @@ func TestBrowserCookieHandshake(t *testing.T) {
 		t.Fatalf("got %d requests", hits)
 	}
 }
+
+func TestWebSocketCredentialAffinity(t *testing.T) {
+	seen := make(chan string, 3)
+	observe := func(r *http.Request) {
+		if len(r.Header.Values(affinityHeader)) != 0 || r.Header.Get("X-Client") != "" {
+			t.Error("upstream received caller or session data")
+		}
+		seen <- r.Header.Get("Authorization")
+	}
+	ws := websocket.Handler(func(c *websocket.Conn) {
+		observe(c.Request())
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		_ = websocket.Message.Send(c, "ready")
+	})
+	upstream := startUpgradeServer(t, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "" {
+			ws.ServeHTTP(w, r)
+			return
+		}
+		observe(r)
+		w.WriteHeader(204)
+	}))
+	i := &Integration{Name: "session-socket", Destination: upstream.URL, TLSCA: upstreamCARef(t, upstream), CredentialSelection: "sticky_header",
+		IncomingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{"header": "X-Client", "secrets": []string{"dangerousLiteral:caller"}}}},
+		OutgoingAuth: []AuthPluginConfig{{Type: "token", Params: map[string]any{"secrets": []string{"dangerousLiteral:key1", "dangerousLiteral:key2"}}}}}
+	if err := AddIntegration(i); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(i.Name) })
+	proxy := startUpgradeServer(t, false, http.HandlerFunc(proxyHandler))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", proxy.URL+"/start", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(integrationHeader, i.Name)
+	req.Header.Set("X-Client", "caller")
+	req.Header.Set(affinityHeader, "session-id")
+	resp, err := proxy.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Fatal(resp.StatusCode)
+	}
+	first := <-seen
+	if first != "Bearer key1" && first != "Bearer key2" {
+		t.Fatal("unexpected HTTP credential")
+	}
+	for range 2 {
+		cfg, err := websocket.NewConfig("ws://"+proxy.Listener.Addr().String()+"/events", "https://app.example")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Header = req.Header.Clone()
+		c, err := cfg.DialContext(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		var msg string
+		err = websocket.Message.Receive(c, &msg)
+		c.Close()
+		if err != nil || msg != "ready" {
+			t.Fatal(msg, err)
+		}
+		if <-seen != first {
+			t.Fatal("credential changed on WebSocket reconnect")
+		}
+	}
+}
