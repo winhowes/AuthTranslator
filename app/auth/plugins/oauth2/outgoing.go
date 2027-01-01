@@ -101,9 +101,8 @@ func (o *OAuth2) ParseParams(m map[string]any) (any, error) {
 			}
 		}
 		p.Scope = strings.Join(p.Scopes, " ")
-	}
-	if p.Scope != "" {
-		for _, s := range strings.Split(p.Scope, " ") {
+	} else if p.Scope != "" {
+		for s := range strings.SplitSeq(p.Scope, " ") {
 			if !validScope(s) {
 				return nil, errors.New("invalid scope")
 			}

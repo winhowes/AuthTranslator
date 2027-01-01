@@ -38,7 +38,7 @@ func resetCache() {
 	secrets.ClearCache()
 }
 
-func withTestClient(t *testing.T, client *http.Client) {
+func withTestClient(t testing.TB, client *http.Client) {
 	t.Helper()
 	oldClient := HTTPClient
 	HTTPClient = client
@@ -719,6 +719,22 @@ func TestOAuth2SecretRefsAndDefaults(t *testing.T) {
 	refs := parsed.SecretRefs()
 	if len(refs) != 2 || refs[0] != "env:CLIENT_SECRET" || refs[1] != "env:REFRESH_TOKEN" {
 		t.Fatalf("unexpected refs: %v", refs)
+	}
+}
+
+func TestOAuth2ProviderJSON(t *testing.T) {
+	for _, raw := range []string{
+		`null`, `[]`, `{"access_token":"provider-data\ud800"}`,
+		`{"provider-data":1,"provider-data":2}`, `{"access_token":"provider-data","expires_in":3e}`,
+	} {
+		if fields, err := oauthObject([]byte(raw)); err == nil || fields != nil || strings.Contains(err.Error(), "provider-data") {
+			t.Error("expected a sanitized provider error")
+		}
+	}
+	fields, err := oauthObject([]byte(`{"id":9007199254740993,"ID":1.200e2,"sub":"\ud83d\ude80\ufffd","ext":[1e400]}`))
+	if err != nil || fields["id"] != json.Number("9007199254740993") || fields["ID"] != json.Number("1.200e2") ||
+		fields["sub"] != "\U0001f680\ufffd" || fields["ext"].([]any)[0] != json.Number("1e400") {
+		t.Errorf("provider fields lost their original values: %#v %v", fields, err)
 	}
 }
 

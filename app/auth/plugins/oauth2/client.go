@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
@@ -182,37 +182,26 @@ func post(req *http.Request) (map[string]any, error) {
 	return oauthObject(body)
 }
 
-// OAuth responses use case-sensitive parameter names. Decode each member
-// once and reject duplicate parameters before interpreting any credentials
-// or authorization decisions. Never include provider data in errors.
+// Keep exact numeric text for lifetimes and introspection claims. The
+// default v2 decoder handles all other values, including Unicode validation
+// and rejection of duplicate names before a credential can be used.
+var exactNumbers = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(d *jsontext.Decoder, v *any) error {
+	if d.PeekKind() != '0' {
+		return errors.ErrUnsupported
+	}
+	token, err := d.ReadToken()
+	if err != nil {
+		return err
+	}
+	*v = json.Number(token.String())
+	return nil
+}))
+
 func oauthObject(body []byte) (map[string]any, error) {
-	invalid := errors.New("invalid OAuth endpoint response")
-	d := json.NewDecoder(bytes.NewReader(body))
-	d.UseNumber()
-	if first, err := d.Token(); err != nil || first != json.Delim('{') || !utf8.Valid(body) {
-		return nil, invalid
-	}
-	fields := make(map[string]any)
-	for d.More() {
-		token, err := d.Token()
-		name, ok := token.(string)
-		if err != nil || !ok {
-			return nil, invalid
-		}
-		if _, exists := fields[name]; exists {
-			return nil, invalid
-		}
-		var value any
-		if err := d.Decode(&value); err != nil {
-			return nil, invalid
-		}
-		fields[name] = value
-	}
-	if end, err := d.Token(); err != nil || end != json.Delim('}') {
-		return nil, invalid
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return nil, invalid
+	var fields map[string]any
+	if err := jsonv2.Unmarshal(body, &fields, exactNumbers); err != nil || fields == nil {
+		// Errors can contain secrets or other provider data.
+		return nil, errors.New("invalid OAuth endpoint response")
 	}
 	return fields, nil
 }

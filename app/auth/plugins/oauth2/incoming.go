@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	jose "github.com/golang-jwt/jwt/v5"
@@ -27,6 +26,7 @@ type incomingParams struct {
 	Audience         string   `json:"audience"`
 	CallerClaim      string   `json:"caller_claim"`
 	RequiredScopes   []string `json:"required_scopes"`
+	scopeIndex       map[string]int
 	validator        *jose.Validator
 }
 
@@ -59,9 +59,13 @@ func (*Introspection) ParseParams(m map[string]any) (any, error) {
 	if p.CallerClaim == "" {
 		p.CallerClaim = "sub"
 	}
+	p.scopeIndex = make(map[string]int, len(p.RequiredScopes))
 	for _, scope := range p.RequiredScopes {
 		if !validScope(scope) {
 			return nil, errors.New("invalid required scope")
+		}
+		if _, exists := p.scopeIndex[scope]; !exists {
+			p.scopeIndex[scope] = len(p.scopeIndex)
 		}
 	}
 	opts := []jose.ParserOption{jose.WithIssuedAt()}
@@ -105,13 +109,10 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 			return false
 		}
 	}
-	if len(p.RequiredScopes) > 0 {
+	if len(p.scopeIndex) > 0 {
 		scope, _ := claims["scope"].(string)
-		granted := strings.Split(scope, " ")
-		for _, want := range p.RequiredScopes {
-			if !slices.Contains(granted, want) {
-				return false
-			}
+		if !p.hasScopes(scope) {
+			return false
 		}
 	}
 	id, ok := claims[p.CallerClaim].(string)
@@ -120,6 +121,23 @@ func (*Introspection) Authenticate(ctx context.Context, r *http.Request, params 
 	}
 	authplugins.SetVerifiedToken(r, p, token, id)
 	return true
+}
+
+// Scan once, using space proportional only to configured requirements.
+// Repeated grants only count once, even when requirements are duplicated.
+func (p *incomingParams) hasScopes(scope string) bool {
+	remaining := len(p.scopeIndex)
+	seen := make([]bool, remaining)
+	for granted := range strings.SplitSeq(scope, " ") {
+		if index, required := p.scopeIndex[granted]; required && !seen[index] {
+			seen[index] = true
+			remaining--
+			if remaining == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (*Introspection) Identify(r *http.Request, params any) (string, bool) {

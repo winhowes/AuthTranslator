@@ -19,7 +19,7 @@ incoming_auth:
       caller_claim: sub
 ```
 
-The proxy posts the bearer token and `token_type_hint=access_token` to an authenticated [introspection endpoint](https://www.rfc-editor.org/rfc/rfc7662). A response must have `active: true` and a nonempty string identity. Token and introspection responses must each contain one UTF-8 JSON object with unique, case-sensitive top-level parameter names. Use `caller_claim: client_id` if the issuer returns a service ID instead of a subject. When supplied, the token type must be bearer and `exp`, `nbf` and `iat` must be valid.
+The proxy posts the bearer token and `token_type_hint=access_token` to an authenticated [introspection endpoint](https://www.rfc-editor.org/rfc/rfc7662). A response must have `active: true` and a nonempty string identity. Token and introspection responses must each contain one UTF-8 JSON object. Names are case-sensitive and must be unique within each object. Malformed Unicode escapes fail validation so the proxy never rewrites an identity. Use `caller_claim: client_id` if the issuer returns a service ID instead of a subject. When supplied, the token type must be bearer and `exp`, `nbf` and `iat` must be valid.
 
 Set `issuer` and `audience` to the values issued for this proxy. When configured, each must be present and match. All configured `required_scopes` must be present as individual entries in the space-delimited `scope` response. The selected ID drives rate limiting and caller policies. The original header is stripped.
 

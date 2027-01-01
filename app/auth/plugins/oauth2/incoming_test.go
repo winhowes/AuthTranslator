@@ -3,10 +3,12 @@ package oauth2
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,6 +154,86 @@ func TestIntrospectionCallerAndRevocation(t *testing.T) {
 	}
 }
 
+func TestIntrospectionScopeMembership(t *testing.T) {
+	resetCache()
+	t.Setenv("INTROSPECT_PASSWORD", "secret")
+	var body string
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return oauthResponse(body), nil
+	})})
+	p := Introspection{}
+	many := make([]string, 129)
+	for i := range many {
+		many[i] = fmt.Sprintf("permission:%d", i)
+	}
+	for _, tc := range []struct {
+		required []string
+		granted  string
+		want     bool
+	}{
+		{nil, "", true},
+		{[]string{"read"}, "write  read ", true},
+		{[]string{"read"}, "READ read:all", false},
+		{[]string{"read", "read"}, "read", true},
+		{[]string{"read", "write"}, "read read read", false},
+		{[]string{"read", "write"}, "write\tread", false},
+		{[]string{"read", "write"}, "read read write", true},
+		{many, strings.Join(many, " "), true},
+		{many, strings.Join(many[1:], " ") + " permission:1", false},
+	} {
+		cfg, err := p.ParseParams(map[string]any{"introspection_url": "https://issuer.example/check", "client_id": "rs", "client_secret": "env:INTROSPECT_PASSWORD", "required_scopes": tc.required})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = fmt.Sprintf(`{"active":true,"sub":"user","scope":%q}`, tc.granted)
+		r := &http.Request{Header: http.Header{"Authorization": {"Bearer opaque"}}}
+		if p.Authenticate(t.Context(), r, cfg) != tc.want {
+			t.Errorf("unexpected scope decision for %d requirements and %q", len(tc.required), tc.granted)
+		}
+	}
+}
+
+func BenchmarkOAuth2IntrospectionScopes(b *testing.B) {
+	resetCache()
+	b.Setenv("INTROSPECT_PASSWORD", "secret")
+	p := Introspection{}
+	required := make([]string, 32)
+	for i := range required {
+		required[i] = fmt.Sprintf("scope:%02d", i)
+	}
+	long := strings.Repeat("scope:xy ", 8192)
+	for _, tc := range []struct {
+		name     string
+		required []string
+		granted  string
+		want     bool
+	}{
+		{"small", required[:2], "scope:01 scope:02 scope:00", true},
+		{"first", required[:1], "scope:00 " + long, true},
+		{"late", required, long + strings.Join(required, " "), true},
+		{"missing", required, long + strings.Join(required[1:], " "), false},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			cfg, err := p.ParseParams(map[string]any{"introspection_url": "https://issuer.example/check", "client_id": "rs", "client_secret": "env:INTROSPECT_PASSWORD", "required_scopes": tc.required})
+			if err != nil {
+				b.Fatal(err)
+			}
+			body := fmt.Sprintf(`{"active":true,"sub":"user","scope":%q}`, tc.granted)
+			withTestClient(b, &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				return oauthResponse(body), nil
+			})})
+			h := http.Header{"Authorization": {"Bearer opaque"}}
+			b.ReportAllocs()
+			for b.Loop() {
+				r := &http.Request{Header: h}
+				if p.Authenticate(b.Context(), r, cfg) != tc.want {
+					b.Fatal("wrong scope decision")
+				}
+			}
+		})
+	}
+}
+
 func TestIntrospectionRequiresSingleUnambiguousResponse(t *testing.T) {
 	resetCache()
 	t.Setenv("INTROSPECT_PASSWORD", "secret")
@@ -182,6 +264,8 @@ func TestIntrospectionRequiresSingleUnambiguousResponse(t *testing.T) {
 		`{"active":true,"sub":"user","iat":-1e80}`,
 		`{"active":true,"sub":"user","error":null}`, `{"active":true,"sub":"user"}{}`,
 		"{\"active\":true,\"sub\":\"in\xffvalid\"}",
+		`{"active":true,"sub":"a\ud800"}`, `{"active":true,"sub":"a\udfff"}`,
+		`{"active":true,"sub":"user","attrs":{"id":1,"\u0069d":2}}`,
 	} {
 		body = v
 		if p.Authenticate(t.Context(), r, cfg) {
