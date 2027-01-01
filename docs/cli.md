@@ -17,6 +17,26 @@ go run ./app -check -config config.yaml -allowlist allowlist.yaml
 
 Replace the channel IDs before use. The bot sends `Authorization: Bearer <CALLER_TOKEN>` and `X-AT-Int: slack`. AuthTranslator checks access, removes the caller credential and sends the separate Slack token. See [Getting started](getting-started.md) to run the proxy.
 
+## Custom APIs
+
+Use `token`, `jwt` or `oauth2` for any HTTP or WebSocket destination. Choose one command per route.
+
+```sh
+go run ./cmd/integrations token -name events -destination wss://events.example.org/live \
+  -caller-token env:EVENTS_CALLER -token env:EVENTS_KEY -header X-API-Key
+
+go run ./cmd/integrations jwt -name reports -destination https://reports.example.org \
+  -caller-token env:REPORTS_CALLER -caller-id worker -subject-from-caller \
+  -signing-key file:/run/secrets/key.pem -algorithm RS256 -audience reports -ttl 2m
+
+go run ./cmd/integrations oauth2 -name orders -destination https://orders.example.org/v1 \
+  -caller-token env:ORDERS_CALLER -token-url https://id.example.org/token \
+  -client-id orders -client-secret env:CLIENT_SECRET -scope orders.read
+go run ./app -check
+```
+
+Use `-refresh-token env:REFRESH_TOKEN` for a refresh grant. See [OAuth options](oauth2.md) for assertions and token exchange. The [JWT signer](auth-plugins.md#outbound-jwt) needs key material at runtime. A pre-issued token belongs in `token`.
+
 ## Integration presets
 
 ```sh
@@ -43,7 +63,7 @@ go run ./cmd/integrations update slack \
   -caller-token env:CALLER_TOKEN_V2 -token env:SLACK_TOKEN_V2
 ```
 
-`update` creates a missing integration or refreshes the preset's destination and supplied credentials. A new `-caller-token` replaces the caller secret list and keeps the caller ID, header and prefix. Specifying a header resets its prefix unless you also supply `-caller-prefix`. Edit [YAML](config-yaml.md) for overlapping rotation keys or custom chains.
+`update` creates a missing route or replaces its destination and outgoing settings. Repeat any custom options you want to keep. A new `-caller-token` replaces the caller secret list and keeps the caller ID, header and prefix. Specifying a header resets its prefix unless you also supply `-caller-prefix`. Edit [YAML](config-yaml.md) for overlapping rotation keys or custom chains.
 
 Existing rate limits, timeouts and pool settings survive updates. A destination change clears `tls_ca`. An outbound-only update keeps existing inbound checks. The helper refuses to replace a different chain of plugin types.
 

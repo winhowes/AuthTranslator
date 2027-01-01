@@ -10,6 +10,8 @@ go run ./cmd/integrations slack \
 
 For inbound Slack webhooks, replace the caller options with `-signing-secret env:SLACK_SIGNING`. For GitHub webhooks, use `-webhook-secret env:GITHUB_WEBHOOK`.
 
+For a different destination, use [custom API commands](cli.md#custom-apis) to send a token, sign a JWT or request an OAuth access token. These routes have no rate limits by default.
+
 ## Built-in integrations
 
 | Name | Upstream base URL | Default outgoing auth |
