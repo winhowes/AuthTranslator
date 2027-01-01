@@ -1110,3 +1110,30 @@ func TestRejectTrailingArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectAmbiguousCapabilityResource(t *testing.T) {
+	old := *file
+	t.Cleanup(func() { *file = old })
+	*file = filepath.Join(t.TempDir(), "allow.yaml")
+	before := "[]\n"
+	if err := os.WriteFile(*file, []byte(before), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ service, cap, param string }{
+		{"github", "create_issue", "repo=org/*"},
+		{"github", "comment", "repo=org/a, repo = org/b"},
+		{"ghe", "update_issue", "repo=org/.."},
+		{"gitlab", "create_issue", "project=**"},
+		{"slack", "post_channels", `channels=["C1",[]]`},
+	} {
+		out := captureStderr(func() {
+			addEntry([]string{"-integration", tc.service, "-caller", "u1", "-capability", tc.cap, "-params", tc.param})
+		})
+		if out == "" {
+			t.Errorf("expected an error for %s", tc.param)
+		}
+		if got, err := os.ReadFile(*file); err != nil || string(got) != before {
+			t.Fatalf("modified policy for %s", tc.param)
+		}
+	}
+}

@@ -407,3 +407,21 @@ func TestPolicySyntaxSharedByAllowlistsAndDenylists(t *testing.T) {
 		}
 	}
 }
+
+func TestCapabilityResourceChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name, grant, param string
+		value              any
+	}{
+		{"github", "create_issue", "repo", "org/*"},
+		{"ghe", "comment", "repo", "../example"},
+		{"gitlab", "update_issue", "project", "**"},
+		{"slack", "post_channels", "channels", []any{"C1", []any{}}},
+	} {
+		cap := integrationplugins.CapabilityConfig{Name: tc.grant, Params: map[string]any{tc.param: tc.value}}
+		entry := AllowlistEntry{Integration: tc.name, Callers: []CallerConfig{{ID: "test", Capabilities: []integrationplugins.CapabilityConfig{cap}}}}
+		if err := validateAllowlistEntries([]AllowlistEntry{entry}); err == nil {
+			t.Errorf("accepted an ambiguous %s scope", tc.name)
+		}
+	}
+}

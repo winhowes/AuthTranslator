@@ -66,6 +66,18 @@ Run `go run ./cmd/allowlist list` to list capabilities from your build. For quic
 For SendGrid `send_email`, `from` maps to `from.email` and `replyTo`, when provided, maps to `reply_to.email`. Omit `replyTo` or pass `null` to leave `reply_to` unconstrained.
 Capabilities not listed above may be added by custom plugins. Use the CLI to discover them in your build.
 
+## Restricting a grant to named resources
+
+The CLI and the proxy validate capability parameters before accepting a change. An invalid reload leaves the active policy in place. Check the following fields before upgrading.
+
+| Capability group | Accepted scope | Example for `-params` |
+| --- | --- | --- |
+| [GitHub](https://docs.github.com/en/rest/issues/issues) and GitHub Enterprise issues | One literal owner and repository. Each part accepts ASCII letters, digits, `_`, `-` and `.`. Empty parts, `.`, `..` and wildcards are invalid. | `repo=team/service` |
+| [GitLab issues](https://docs.gitlab.com/api/issues/) | A positive numeric project ID in decimal without leading zeros. Use the ID in requests too, so the project is one segment before and after decoding. | `project=42` |
+| [Slack](https://docs.slack.dev/reference/methods/chat.postMessage/) channel grants | A nonempty list of distinct channel IDs or names. Each entry must be a string without whitespace, control characters or wildcards. | `channels=["C123","C456"]` |
+
+Use a [granular rule](allowlist-yaml.md) to grant access to a reviewed path pattern. Explicit rules and capabilities are independent ways to grant access.
+
 ## Atlassian capabilities
 
 Jira rules match one version component, for example `/rest/api/3/issue`. The `update_status` capability now permits [transition requests](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-issueidorkey-transitions-post) at `POST /rest/api/3/issue/{key}/transitions`. Use a separate rule for general issue edits. Confluence `add_comment` now uses [footer comments](https://developer.atlassian.com/cloud/confluence/rest/v2/api-group-comment/#api-footer-comments-post) at `POST /wiki/api/v2/footer-comments`.

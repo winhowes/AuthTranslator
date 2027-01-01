@@ -1,47 +1,37 @@
 package gitlab
 
 import (
+	"errors"
 	"fmt"
+	"strconv"
+
 	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
 )
 
 func init() {
-	integrationplugins.RegisterCapability("gitlab", "comment", integrationplugins.CapabilitySpec{
-		Params: []string{"project"},
-		Generate: func(p map[string]interface{}) ([]integrationplugins.CallRule, error) {
-			project, _ := p["project"].(string)
-			if project == "" {
-				return nil, fmt.Errorf("project parameter required")
-			}
-			path := fmt.Sprintf("/api/v4/projects/%s/issues/*/notes", project)
-			rule := integrationplugins.CallRule{Path: path, Methods: map[string]integrationplugins.RequestConstraint{"POST": {}}}
-			return []integrationplugins.CallRule{rule}, nil
-		},
-	})
+	integrationplugins.RegisterCapability("gitlab", "comment", issueCapability("POST", "/*/notes"))
+	integrationplugins.RegisterCapability("gitlab", "create_issue", issueCapability("POST", ""))
+	integrationplugins.RegisterCapability("gitlab", "update_issue", issueCapability("PUT", "/*"))
+}
 
-	integrationplugins.RegisterCapability("gitlab", "create_issue", integrationplugins.CapabilitySpec{
+// A project ID identifies one path segment on both sides of URL decoding.
+func issueCapability(method, suffix string) integrationplugins.CapabilitySpec {
+	return integrationplugins.CapabilitySpec{
 		Params: []string{"project"},
-		Generate: func(p map[string]interface{}) ([]integrationplugins.CallRule, error) {
-			project, _ := p["project"].(string)
-			if project == "" {
-				return nil, fmt.Errorf("project parameter required")
+		Generate: func(p map[string]any) ([]integrationplugins.CallRule, error) {
+			var project string
+			switch id := p["project"].(type) {
+			case string, int, int64, uint64:
+				project = fmt.Sprint(id)
 			}
-			path := fmt.Sprintf("/api/v4/projects/%s/issues", project)
-			rule := integrationplugins.CallRule{Path: path, Methods: map[string]integrationplugins.RequestConstraint{"POST": {}}}
-			return []integrationplugins.CallRule{rule}, nil
-		},
-	})
-
-	integrationplugins.RegisterCapability("gitlab", "update_issue", integrationplugins.CapabilitySpec{
-		Params: []string{"project"},
-		Generate: func(p map[string]interface{}) ([]integrationplugins.CallRule, error) {
-			project, _ := p["project"].(string)
-			if project == "" {
-				return nil, fmt.Errorf("project parameter required")
+			n, err := strconv.ParseInt(project, 10, 64)
+			if err != nil || n <= 0 || strconv.FormatInt(n, 10) != project {
+				return nil, errors.New("project must be a positive decimal GitLab project ID")
 			}
-			path := fmt.Sprintf("/api/v4/projects/%s/issues/*", project)
-			rule := integrationplugins.CallRule{Path: path, Methods: map[string]integrationplugins.RequestConstraint{"PUT": {}}}
-			return []integrationplugins.CallRule{rule}, nil
+			return []integrationplugins.CallRule{{
+				Path:    "/api/v4/projects/" + project + "/issues" + suffix,
+				Methods: map[string]integrationplugins.RequestConstraint{method: {}},
+			}}, nil
 		},
-	})
+	}
 }

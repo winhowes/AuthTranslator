@@ -18,9 +18,9 @@ func TestGHECapabilities(t *testing.T) {
 		path   string
 		method string
 	}{
-		{"comment", "/repos/r/issues/*/comments", "POST"},
-		{"create_issue", "/repos/r/issues", "POST"},
-		{"update_issue", "/repos/r/issues/*", "PATCH"},
+		{"comment", "/repos/team/repo/issues/*/comments", "POST"},
+		{"create_issue", "/repos/team/repo/issues", "POST"},
+		{"update_issue", "/repos/team/repo/issues/*", "PATCH"},
 	}
 
 	for _, tt := range tests {
@@ -28,7 +28,7 @@ func TestGHECapabilities(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s not registered", tt.name)
 		}
-		params := map[string]interface{}{"repo": "r"}
+		params := map[string]interface{}{"repo": "team/repo"}
 		rules, err := spec.Generate(params)
 		if err != nil {
 			t.Fatalf("generate failed: %v", err)

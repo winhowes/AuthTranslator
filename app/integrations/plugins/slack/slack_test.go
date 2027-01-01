@@ -103,3 +103,18 @@ func TestSlackCapabilities(t *testing.T) {
 		t.Errorf("expected error for missing channels")
 	}
 }
+
+func TestLiteralChannels(t *testing.T) {
+	caps := integrationplugins.CapabilitiesFor("slack")
+	for _, name := range []string{"post_channels", "post_channels_as"} {
+		for _, bad := range []any{nil, []any{}, map[string]any{}, 42, "", "C1", "*", "C 2", "C2\n", "C2\x00"} {
+			p := map[string]any{"channels": []any{"C1", bad}}
+			if name == "post_channels_as" {
+				p["username"] = "bot"
+			}
+			if rules, err := caps[name].Generate(p); err == nil || len(rules) != 0 {
+				t.Errorf("%s generated a partial or invalid rule for %v", name, bad)
+			}
+		}
+	}
+}

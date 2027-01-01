@@ -194,11 +194,15 @@ func parseParams(paramList string) (map[string]interface{}, error) {
 		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" {
 			return nil, fmt.Errorf("invalid param %q, expected key=value", kv)
 		}
+		key := strings.TrimSpace(parts[0])
+		if _, exists := params[key]; exists {
+			return nil, fmt.Errorf("duplicate capability parameter %s", key)
+		}
 		value, err := parseParamValue(strings.TrimSpace(parts[1]))
 		if err != nil {
-			return nil, fmt.Errorf("invalid value for param %s: %w", strings.TrimSpace(parts[0]), err)
+			return nil, fmt.Errorf("invalid value for param %s: %w", key, err)
 		}
-		params[strings.TrimSpace(parts[0])] = value
+		params[key] = value
 	}
 	return params, nil
 }
