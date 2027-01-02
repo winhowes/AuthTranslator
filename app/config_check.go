@@ -142,6 +142,9 @@ func (route *Integration) checkAuthentication(report *strings.Builder) bool {
 			continue
 		}
 		fields := writer.OutgoingFields()
+		if fields.RefreshStore != "" {
+			fmt.Fprintf(report, "    outgoing_auth[%d] oauth_refresh_store=%s\n", index, fields.RefreshStore)
+		}
 		if fields.RequiresCallerID && !identifies {
 			fmt.Fprintf(report, "    warning  %s outgoing_auth[%d] (%s) needs a caller ID. Set caller_id on an incoming token or use an identity plugin.\n", name, index, step.Type)
 		}

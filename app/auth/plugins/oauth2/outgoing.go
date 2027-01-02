@@ -16,6 +16,7 @@ import (
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
+	rotationstore "github.com/winhowes/AuthTranslator/app/internal/rotation"
 	"github.com/winhowes/AuthTranslator/app/metrics"
 )
 
@@ -48,13 +49,22 @@ type oauth2Params struct {
 	grantSigner *jwt.Signer
 	cache       credentials.Cache
 	rotation    *rotation
+	store       *rotationstore.Store
 }
 
 // OAuth2 obtains access tokens to attach to requests to a configured upstream.
 type OAuth2 struct{}
 
 func (p *oauth2Params) OutgoingFields() authplugins.OutgoingFields {
-	return authplugins.OutgoingFields{Headers: []string{p.Header}, RequiresVerifiedToken: p.SubjectTokenFromCaller}
+	fields := authplugins.OutgoingFields{Headers: []string{p.Header}, RequiresVerifiedToken: p.SubjectTokenFromCaller}
+	if p.rotation != nil {
+		fields.RefreshStore = p.store.Name()
+	}
+	return fields
+}
+
+func (p *oauth2Params) SetRefreshStore(store *rotationstore.Store) {
+	p.store = store
 }
 
 func (o *OAuth2) Name() string             { return "oauth2" }
@@ -271,7 +281,7 @@ func (*OAuth2) Invalidate(r *http.Request, params any) {
 	cfg.cache.Invalidate(r.Header.Get(cfg.Header), cfg.Prefix)
 }
 
-func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (issuedToken, error) {
+func tokenRequest(ctx context.Context, cfg *oauth2Params, refreshToken string) (providerRequest, error) {
 	form := url.Values{}
 	form.Set("grant_type", cfg.GrantType)
 	if cfg.Scope != "" {
@@ -292,7 +302,7 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 	case bearerGrant:
 		assertion, err := cfg.grantSigner.Sign(ctx, "")
 		if err != nil {
-			return issuedToken{}, errors.New("cannot sign OAuth grant assertion")
+			return providerRequest{}, errors.New("cannot sign OAuth grant assertion")
 		}
 		form.Set("assertion", assertion)
 	case exchangeGrant:
@@ -301,13 +311,13 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 			var ok bool
 			token, ok = authplugins.VerifiedToken(ctx, metrics.Caller(ctx))
 			if !ok {
-				return issuedToken{}, authplugins.ErrCallerRequired
+				return providerRequest{}, authplugins.ErrCallerRequired
 			}
 		} else {
 			var err error
 			token, err = credential(ctx, cfg.SubjectToken, "subject_token")
 			if err != nil {
-				return issuedToken{}, err
+				return providerRequest{}, err
 			}
 		}
 		form.Set("subject_token", token)
@@ -315,7 +325,7 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 		if cfg.ActorToken != "" {
 			actor, err := credential(ctx, cfg.ActorToken, "actor_token")
 			if err != nil {
-				return issuedToken{}, err
+				return providerRequest{}, err
 			}
 			form.Set("actor_token", actor)
 			form.Set("actor_token_type", cfg.ActorTokenType)
@@ -324,13 +334,21 @@ func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (is
 			form.Set("requested_token_type", cfg.RequestedTokenType)
 		}
 	}
-	exchange, err := cfg.newRequest(ctx, cfg.TokenURL, form)
+	return cfg.newRequest(ctx, cfg.TokenURL, form)
+}
+
+func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (issuedToken, error) {
+	exchange, err := tokenRequest(ctx, cfg, refreshToken)
 	if err != nil {
 		return issuedToken{}, err
 	}
 	if cfg.GrantType != "refresh_token" {
 		return requestToken(exchange, cfg)
 	}
+	return sendRefresh(ctx, exchange, cfg)
+}
+
+func sendRefresh(ctx context.Context, exchange providerRequest, cfg *oauth2Params) (issuedToken, error) {
 	// A single-use grant can be consumed as soon as the POST arrives.
 	// Keep queueing and secret resolution cancelable, then give the
 	// exchange its own deadline and share its outcome with all waiters.
@@ -350,7 +368,12 @@ func requestToken(req providerRequest, cfg *oauth2Params) (issuedToken, error) {
 	started := time.Now()
 	fields, err := req.post()
 	if err != nil {
-		return issuedToken{}, err
+		// Explicit refusals (including rate limits and temporary provider
+		// failures) retain the grant. A gateway can lose a successful reply.
+		var status credentials.StatusError
+		unknown := !errors.As(err, &status) || status < 300 ||
+			status == http.StatusBadGateway || status == http.StatusGatewayTimeout
+		return issuedToken{uncertain: unknown}, err
 	}
 	if _, failed := fields["error"]; failed {
 		return issuedToken{}, errors.New("OAuth token request failed")
@@ -360,7 +383,7 @@ func requestToken(req providerRequest, cfg *oauth2Params) (issuedToken, error) {
 	rawRefresh, hasRefresh := fields["refresh_token"]
 	refresh, ok := rawRefresh.(string)
 	if hasRefresh && !ok {
-		return issuedToken{}, errors.New("invalid OAuth refresh token")
+		return issuedToken{uncertain: true}, errors.New("invalid OAuth refresh token")
 	}
 	rotated := issuedToken{refreshToken: refresh}
 	access, _ := fields["access_token"].(string)

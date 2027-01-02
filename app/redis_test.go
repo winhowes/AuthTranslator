@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/winhowes/AuthTranslator/app/internal/rotation"
 )
 
 func testRedisLimiter(t *testing.T, limit int, window time.Duration, strategy, addr, ca string, timeout time.Duration) *RateLimiter {
@@ -723,6 +727,160 @@ func BenchmarkRedisDecision(b *testing.B) {
 				}
 			}
 			b.ReportMetric(float64(c.bytes)/float64(b.N), "wireB/op")
+		})
+	}
+}
+
+func TestRedisRefreshRecords(t *testing.T) {
+	srv := miniredis.RunT(t)
+	srv.RequireUserAuth("proxy", "password")
+	cfg, err := configureRedis("redis://proxy:password@"+srv.Addr()+"/3", "", "", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := redisRefresh{cfg}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const key = "grant"
+	if got, err := r.Read(ctx, key); err != nil || got != "" {
+		t.Fatal("expected absent grant", err)
+	}
+	first := strings.Repeat("\r\n\x00\xff", 16384)
+	for _, tc := range []struct {
+		before, after string
+		want          bool
+	}{
+		{"unknown", "refused", false}, {"", first, true}, {"", first, true}, {"", "stale", false}, {first, "next", true}, {first, "lost", false},
+	} {
+		ok, err := r.CompareAndSwap(ctx, key, tc.before, tc.after)
+		if err != nil || ok != tc.want {
+			t.Fatal("incorrect conditional update", ok, err)
+		}
+		if ok {
+			got, err := r.Read(ctx, key)
+			if err != nil || got != tc.after {
+				t.Fatal("wrong record", err)
+			}
+		}
+	}
+	if len(srv.Keys()) != 0 || !slices.Equal(srv.DB(3).Keys(), []string{refreshPrefix + key}) || srv.DB(3).TTL(refreshPrefix+key) != 0 {
+		t.Fatal("grant in wrong database, namespace or TTL")
+	}
+	if err := srv.DB(3).Set(refreshPrefix+key, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Read(ctx, key); err == nil {
+		t.Fatal("empty record treated as a new grant")
+	}
+	if ok, err := r.CompareAndSwap(ctx, key, "", "new"); err != nil || ok {
+		t.Fatal("overwrote empty record", err)
+	}
+	s := rotation.New("redis", r)
+	reserved, err := s.Reserve(t.Context(), "issuer", "client", "seed", func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	drainRefreshStore(ctx, s)
+	if err := reserved.Finish(t.Context(), "next"); err != nil {
+		t.Fatal(err)
+	}
+	drainRefreshStore(t.Context(), s)
+	if _, err := r.Read(ctx, key); err == nil {
+		t.Fatal("ignored canceled reader")
+	}
+	srv.Close()
+	if _, err := r.Read(t.Context(), key); err == nil {
+		t.Fatal("Redis outage treated as absent grant")
+	}
+}
+
+func TestRedisRefreshReplyValidation(t *testing.T) {
+	for _, tc := range []struct {
+		kind      redisReplyKind
+		responses []string
+	}{
+		{redisRefreshRecord, []string{":0\r\n", "+OK\r\n", "$0\r\n\r\n", "$-01\r\n", "$-0\r\n\r\n", "$+0\r\n\r\n", "$1\r\na\r", fmt.Sprintf("$%d\r\n", rotation.MaxRecord+1)}},
+		{redisSwapResult, []string{":-1\r\n", ":2\r\n", ":01\r\n", "+1\r\n", "$1\r\n1\r\n", "-ERR secret\r\n"}},
+	} {
+		for _, resp := range tc.responses {
+			if value, err := readRedisReply(bufio.NewReader(strings.NewReader(resp)), tc.kind); err == nil || value != "" || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("accepted malformed response %q", resp)
+			}
+		}
+	}
+}
+
+func TestRefreshStoreSelection(t *testing.T) {
+	cfg := new(redisSettings)
+	for _, tc := range []struct {
+		option string
+		redis  *redisSettings
+		want   string
+	}{
+		{"auto", nil, "memory"}, {"auto", cfg, "redis"}, {"redis", cfg, "redis"}, {"memory", cfg, "memory"}, {"file:" + t.TempDir(), cfg, "file"},
+		{"redis", nil, ""}, {"file:", nil, ""}, {"test-private", cfg, ""},
+	} {
+		s, err := configureRefreshStore(tc.option, tc.redis)
+		if tc.want == "" {
+			if err == nil || strings.Contains(err.Error(), "test-private") {
+				t.Fatal("expected redacted startup error", err)
+			}
+		} else if err != nil || s.Name() != tc.want {
+			t.Fatalf("option %s: %s %v", tc.option, s.Name(), err)
+		}
+	}
+}
+
+func TestRedisRefreshCancel(t *testing.T) {
+	for _, pause := range []string{"AUTH", "GET"} {
+		t.Run(pause, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			addr := ln.Addr().String()
+			if pause == "AUTH" {
+				addr = "redis://:secret@" + addr
+			}
+			cfg, err := configureRedis(addr, "", "", 10*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := (redisRefresh{cfg}).Read(ctx, "key")
+				done <- err
+			}()
+			conn, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			br := bufio.NewReader(conn)
+			var line string
+			for range 3 {
+				line, err = br.ReadString('\n')
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if line != pause+"\r\n" {
+				t.Fatal("wrong Redis command")
+			}
+			cancel()
+			if _, err := io.Copy(io.Discard, br); err != nil {
+				t.Fatal("command stayed open after cancellation", err)
+			}
+			if err := <-done; err == nil {
+				t.Fatal("expected interrupted operation")
+			}
 		})
 	}
 }

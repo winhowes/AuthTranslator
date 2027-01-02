@@ -1,16 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"math"
 	"net"
 	"strconv"
 	"time"
-
-	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 )
 
 // Limit and window are immutable for the lifetime of a limiter. Format
@@ -47,60 +45,13 @@ func (rl *RateLimiter) redisKey(key string) string {
 	return rl.redisArgs.prefix + string(encoded[:])
 }
 
-// Apply a fresh deadline on every checkout, including pooled connections.
-// The same deadline bounds AUTH and all commands in this operation.
 func (rl *RateLimiter) redisConn() (net.Conn, error) {
-	cfg := rl.redis
-	deadline := time.Now().Add(cfg.timeout)
 	var conn net.Conn
-	if rl.conns != nil {
-		select {
-		case conn = <-rl.conns:
-		default:
-		}
+	select {
+	case conn = <-rl.conns:
+	default:
 	}
-	fresh := conn == nil
-	if fresh {
-		d := net.Dialer{Deadline: deadline}
-		var err error
-		if cfg.tls != nil {
-			conn, err = tls.DialWithDialer(&d, "tcp", cfg.addr, cfg.tls)
-		} else {
-			if cfg.password != "" {
-				d.Control = credentials.LoopbackOnly
-			}
-			conn, err = d.Dial("tcp", cfg.addr)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	if err := conn.SetDeadline(deadline); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	if !fresh {
-		return conn, nil
-	}
-	if cfg.password != "" {
-		args := []string{"AUTH"}
-		if cfg.username != "" {
-			args = append(args, cfg.username)
-		}
-		if err := redisCmd(conn, append(args, cfg.password)...); err != nil {
-			conn.Close()
-			return nil, err
-		}
-	}
-	// SELECT is connection state. Only initialize it on a new connection,
-	// after AUTH and before the connection can enter the pool.
-	if cfg.database != "" {
-		if err := redisCmd(conn, "SELECT", cfg.database); err != nil {
-			conn.Close()
-			return nil, err
-		}
-	}
-	return conn, nil
+	return rl.redis.connect(context.Background(), conn)
 }
 
 // Serialize the check and return with Stop so requests in progress during

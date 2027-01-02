@@ -109,3 +109,59 @@ func configureRedis(addr, ref, caFile string, timeout time.Duration) (*redisSett
 	}
 	return cfg, nil
 }
+
+// One deadline bounds dialing, authentication, SELECT and the command.
+// Pooled rate-limit connections get a fresh deadline on every checkout.
+func (cfg *redisSettings) connect(ctx context.Context, conn net.Conn) (net.Conn, error) {
+	deadline := time.Now().Add(cfg.timeout)
+	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+		deadline = end
+	}
+	fresh := conn == nil
+	if fresh {
+		d := net.Dialer{Deadline: deadline}
+		var err error
+		if cfg.tls != nil {
+			conn, err = (&tls.Dialer{NetDialer: &d, Config: cfg.tls}).DialContext(ctx, "tcp", cfg.addr)
+		} else {
+			if cfg.password != "" {
+				d.Control = credentials.LoopbackOnly
+			}
+			conn, err = d.DialContext(ctx, "tcp", cfg.addr)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if !fresh {
+		return conn, nil
+	}
+	// Interrupt a blocked AUTH or SELECT if the caller leaves. The
+	// limiter uses a background context and reuses its connections.
+	if ctx.Done() != nil {
+		defer context.AfterFunc(ctx, func() { conn.Close() })()
+	}
+	if cfg.password != "" {
+		args := []string{"AUTH"}
+		if cfg.username != "" {
+			args = append(args, cfg.username)
+		}
+		if err := redisCmd(conn, append(args, cfg.password)...); err != nil {
+			conn.Close()
+			return nil, err
+		}
+	}
+	// SELECT is connection state. Only initialize it on a new connection,
+	// after AUTH and before the connection can enter the pool.
+	if cfg.database != "" {
+		if err := redisCmd(conn, "SELECT", cfg.database); err != nil {
+			conn.Close()
+			return nil, err
+		}
+	}
+	return conn, nil
+}

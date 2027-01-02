@@ -6,6 +6,7 @@ This chart deploys [AuthTranslator](https://github.com/winhowes/AuthTranslator) 
 
 | Key | Description | Default |
 |-----|-------------|---------|
+| `replicaCount` | Number of proxy replicas | `1` |
 | `image.repository` | Container image repository | `ghcr.io/winhowes/authtranslator` |
 | `image.tag` | Image tag | `latest` |
 | `image.pullPolicy` | Image pull policy | `IfNotPresent` |
@@ -13,6 +14,8 @@ This chart deploys [AuthTranslator](https://github.com/winhowes/AuthTranslator) 
 | `redisAddressKey` | Key in `existingSecret` containing the complete Redis URL for `-redis-addr-ref` | `""` |
 | `redisAddress` | Address without credentials for `-redis-addr`. Mutually exclusive with `redisAddressKey`. | `""` |
 | `redisCA` | CA file for verifying Redis TLS passed to `-redis-ca` | `""` |
+| `oauthRefreshStore` | [Refresh token storage](../../docs/oauth2.md#refresh-token-storage). Choose `auto`, `redis`, `memory` or `file`. | `auto` |
+| `oauthRefreshClaim` | Existing writable claim mounted at `/var/lib/authtranslator/oauth` for `file` storage | `""` |
 | `secretRefresh` | Value passed to `-secret-refresh` | `""` |
 | `watch` | Run with `-watch` so projected ConfigMap updates trigger reloads | `true` |
 | `resources` | Pod resource requests/limits | see `values.yaml` |

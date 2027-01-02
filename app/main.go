@@ -41,7 +41,8 @@ var clientCA = flag.String("client-ca", "", "PEM client CA bundle for incoming m
 var tlsKey = flag.String("tls-key", "", "path to TLS key")
 var logLevel = flag.String("log-level", "INFO", "log level: DEBUG, INFO, WARN, ERROR")
 var logFormat = flag.String("log-format", "text", "log output format: text or json")
-var redisAddr = flag.String("redis-addr", "", "Redis address for rate limits (host:port, redis:// or rediss:// URL)")
+var redisAddr = flag.String("redis-addr", "", "Redis address for rate limits and OAuth refresh state (host:port, redis:// or rediss:// URL)")
+var refreshStoreFlag = flag.String("oauth-refresh-store", "auto", "refresh token storage: auto (Redis when configured, otherwise memory), redis, file:<directory> or memory")
 var redisAddrRef = flag.String("redis-addr-ref", "", "secret reference for the Redis address, including any credentials")
 var redisTimeout = flag.Duration("redis-timeout", 5*time.Second, "timeout for Redis connection setup and commands")
 var redisCA = flag.String("redis-ca", "", "path to CA certificate for Redis TLS")
@@ -155,6 +156,11 @@ func main() {
 		log.Fatal(err)
 	}
 
+	oauthRefreshStore, err = configureRefreshStore(*refreshStoreFlag, redisServer)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	tlsConfig, err := listenerTLS(*tlsCert, *tlsKey, *clientCA)
 	if err != nil {
 		log.Fatal(err)
@@ -245,6 +251,9 @@ shutdown:
 		closeHTTP3Server(h3srv)
 	}
 
+	drainCtx, stopDrain := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stopDrain()
+	drainRefreshStore(drainCtx, oauthRefreshStore)
 	for _, i := range ListIntegrations() {
 		i.stop()
 	}

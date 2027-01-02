@@ -38,7 +38,7 @@ go run ./app -check
 ```
 
 - **JWT** signs with a [key loaded at runtime](auth-plugins.md#outbound-jwt). Use `token` for a pre-issued token.
-- **OAuth** supports `-refresh-token env:REFRESH_TOKEN`, [`-exchange-caller`](oauth2.md#delegate-a-verified-caller) and [token endpoint TLS](oauth2.md#private-cas-and-mutual-tls) via `-tls-ca` or `-tls-cert` and `-tls-key`.
+- **OAuth** supports [`-refresh-token env:REFRESH_TOKEN`](oauth2.md#refresh-token-storage), [`-exchange-caller`](oauth2.md#delegate-a-verified-caller) and [token endpoint TLS](oauth2.md#private-cas-and-mutual-tls) via `-tls-ca` or `-tls-cert` and `-tls-key`.
 - Repeat `-audience` for multiple JWT or OAuth recipients. OAuth also accepts repeated `-resource` and `-scope` flags.
 
 ## Stateful APIs

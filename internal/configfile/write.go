@@ -3,7 +3,8 @@ package configfile
 import (
 	"errors"
 	"os"
-	"path/filepath"
+
+	"github.com/winhowes/AuthTranslator/internal/atomicfile"
 )
 
 // Editors must not read through a symlink and later replace the link itself.
@@ -49,23 +50,5 @@ func Write(path string, data []byte) error {
 	if info != nil && info.Mode().Perm()&0200 == 0 {
 		return errors.New("configuration file is read-only")
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".authtranslator-*")
-	if err != nil {
-		return err
-	}
-	return commit(tmp, path, data)
-}
-
-func commit(tmp *os.File, path string, data []byte) error {
-	_, err := tmp.Write(data)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if err = errors.Join(err, tmp.Close()); err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp.Name())
-	}
-	return err
+	return atomicfile.Write(path, data)
 }

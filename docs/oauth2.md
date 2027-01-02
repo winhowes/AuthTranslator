@@ -62,7 +62,7 @@ outgoing_auth:
 | `grant_type` | Use | Required inputs |
 | --- | --- | --- |
 | `client_credentials` | Authenticate a service. This is the default. | `client_id` and a secret, signed assertion or client certificate. |
-| `refresh_token` | Use an existing grant. Inferred if `refresh_token` is set without `grant_type`. | A `refresh_token` secret reference and any client authentication required by the issuer. |
+| `refresh_token` | Use an [existing grant](#refresh-token-storage). Inferred if `refresh_token` is set without `grant_type`. | A `refresh_token` secret reference and any client authentication required by the issuer. |
 | `jwt_bearer` | Present a signed [JWT bearer grant](https://www.rfc-editor.org/rfc/rfc7523). | `assertion` with `issuer`, `subject` and signing `secrets`. |
 | `token_exchange` | Exchange credentials using [OAuth token exchange](https://www.rfc-editor.org/rfc/rfc8693). | Exactly one of `subject_token` (secret reference) or `subject_token_from_caller: true`. |
 
@@ -135,5 +135,25 @@ For certificate-bound access tokens, configure the same certificate separately o
 
 - **Provider calls** time out after five seconds and reject redirects. Responses must be one UTF-8 JSON object up to 1 MiB with unique, case-sensitive names and valid Unicode. An outbound grant failure returns 502.
 - **Service tokens** are cached per plugin. The proxy counts [`expires_in`](https://www.rfc-editor.org/rfc/rfc6749#section-5.1) from the provider request, after local credential setup. It defaults to 60 seconds when omitted. One request refreshes on demand in the last 10% of the lifetime, capped at one minute. Others wait or cancel. A failed early refresh can use a still-valid token. An upstream 401 retires that token without replaying the request.
-- **Refresh tokens rotate in memory.** Matching endpoint, client ID and reference share rotation state across overlapping reloads. Changing the source secret starts a new rotation. Use a separate grant per replica or a shared token service. Plan for restarts because the proxy never writes replacements to storage.
-- **After submission**, a [rotating grant](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14) can finish even if the caller disconnects. The proxy keeps a returned replacement even if the access token fails validation. If the issuer retires the grant and the reply is lost, provision a fresh source token.
+- **Refresh grants** finish after submission even if the caller disconnects. A [replacement](https://www.rfc-editor.org/rfc/rfc6749#section-6) supersedes the previous refresh token even if the new access token fails validation. If the issuer omits the replacement, the current refresh token stays in use.
+
+## Refresh token storage
+
+Keep the original `refresh_token` [secret reference](secret-backends.md) in your [integration](../examples/oauth-grants.yaml). Choose storage once when starting the proxy. Run `-check` with the same flags to see `oauth_refresh_store` for each refresh step.
+
+| `-oauth-refresh-store` | When to use it |
+| --- | --- |
+| `auto` (default) | Uses Redis if `-redis-addr` or `-redis-addr-ref` is set. Otherwise keeps replacements in memory. |
+| `redis` | Share one grant across replicas and restarts. Requires a [Redis address](rate-limiting.md#connecting-to-redis), for example `-redis-addr-ref env:REDIS_URL`. |
+| `file:/var/lib/authtranslator/oauth` | Survive restarts without Redis. Mount a private, writable, persistent directory. Processes on one host can share it with file locking and atomic rename. |
+| `memory` | Use Redis only for rate limits, or run without persistent state. Matching references share rotation across overlapping reloads. Use a separate grant per process and plan for restarts. |
+
+**Use the same store, token URL, client ID and original secret value on every replica.** Keep that secret available. AuthTranslator derives an encryption key from it, serializes refreshes across scopes and saves replacements without modifying your secret manager. Access tokens stay local.
+
+**For Redis**, grant `GET`, `SET` and `EVAL` on `authtranslator:v1:oauth:*` plus `SELECT` for a nonzero database. Use one writable primary, [persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) and no eviction of these keys. They have no TTL. Remove retired records only after all users of the grant have stopped.
+
+**If refresh fails**
+
+- During a store outage, valid cached access tokens still work. The proxy retries storage writes without repeating the issuer request.
+- A crash mid-exchange, lost reply or gateway 502/504 can leave the outcome unknown. Replicas wait up to 15 seconds for an active refresh. If it cannot finish, [reauthorize](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14) and configure the fresh token on every replica.
+- Start with a fresh token if you lose state or switch stores after the source token was spent. Never restore a stale snapshot of a live grant.

@@ -18,7 +18,7 @@ FROM ghcr.io/winhowes/authtranslator:latest
 COPY terraform/quickstart/conf/ /app/
 ```
 
-Push your image to a registry the platform can read. For actual routes, use your own configuration with [secret references](../docs/secret-backends.md) and provide the referenced runtime environment, identities or mounts separately. Keep secret values out of images, Terraform state and command arguments. For example, configure the platform to inject `REDIS_URL` and set `redis_address_ref = "env:REDIS_URL"`. Use `rediss://` for remote credentials.
+Push your image to a registry the platform can read. For actual routes, use your own configuration with [secret references](../docs/secret-backends.md) and provide the referenced runtime environment, identities or mounts separately. Keep secret values out of images, Terraform state and command arguments. For example, configure the platform to inject `REDIS_URL` and set `redis_address_ref = "env:REDIS_URL"`. Use `rediss://` for remote credentials. Configured Redis also stores [rotating OAuth refresh tokens](../docs/oauth2.md#refresh-token-storage) by default.
 
 The proxy listens on HTTP port 8080 by default. Use private networking or TLS with appropriate access controls, including for [metrics](../docs/runtime.md). Health checks use `GET /_at_internal/healthz`.
 

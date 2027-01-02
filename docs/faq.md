@@ -30,7 +30,7 @@ Built-in access logs omit header values. To inspect a translation, use a local t
 
 ## Can multiple replicas share limits and credentials?
 
-Use [Redis](rate-limiting.md#connecting-to-redis) for shared rate limits. Caches remain local to each process. For [rotating OAuth refresh tokens](oauth2.md#caching-rotation-and-failures), use a separate grant per replica or a shared token service and plan for restarts.
+Configured [Redis](rate-limiting.md#connecting-to-redis) shares rate limits and [OAuth refresh rotation](oauth2.md#refresh-token-storage) across replicas. Access tokens stay local. Without Redis, use `-oauth-refresh-store file:/var/lib/authtranslator/oauth` to keep replacements across restarts on one host.
 
 ## Can I use gRPC and WebSockets on the same route?
 

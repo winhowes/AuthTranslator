@@ -45,7 +45,7 @@ func TestProviderTokenReload(t *testing.T) {
 			t.Fatal("reload blocked on retired provider", err)
 		}
 		close(release)
-		if err := <-done; err != statusError(401) {
+		if err := <-done; err != StatusError(401) {
 			t.Fatalf("lost original status: %v", err)
 		}
 		if got, err := read("a", failure); got != "Bearer current" || err != nil {

@@ -22,8 +22,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -2558,5 +2560,140 @@ func TestCheckCredentialSelection(t *testing.T) {
 		if text := report.String(); !strings.Contains(text, tc.want) || strings.Contains(text, "PRIVATE") {
 			t.Fatal(text)
 		}
+	}
+}
+
+// Use separate proxy processes. A process-local mutex or access-token
+// cache cannot provide coordination or make this test survive a restart.
+func TestMainRefreshStore(t *testing.T) {
+	for _, mode := range []string{"redis", "file"} {
+		t.Run(mode, func(t *testing.T) {
+			var issued, forwarded atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/refresh" {
+					n := issued.Add(1)
+					if r.PostFormValue("refresh_token") != fmt.Sprintf("refresh-%d", n-1) || r.PostFormValue("grant_type") != "refresh_token" {
+						t.Errorf("replayed or skipped refresh token at exchange %d", n)
+						http.Error(w, "invalid_grant", 400)
+						return
+					}
+					fmt.Fprintf(w, `{"access_token":"for-%s","refresh_token":"refresh-%d","expires_in":3600}`, r.PostFormValue("scope"), n)
+					return
+				}
+				forwarded.Add(1)
+				if r.Header.Get("Authorization") != "Bearer for-"+strings.TrimPrefix(r.URL.Path, "/") {
+					t.Error("sent the access token for another scope")
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			t.Cleanup(server.Close)
+			var flags []string
+			if mode == "redis" {
+				ca, key := generateTLSFiles(t)
+				pair, err := tls.LoadX509KeyPair(ca, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cache, err := miniredis.RunTLS(&tls.Config{Certificates: []tls.Certificate{pair}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(cache.Close)
+				cache.RequireUserAuth("proxy", "test-password")
+				t.Setenv("PROXY_REFRESH_REDIS", "rediss://proxy:test-password@"+cache.Addr()+"/4")
+				flags = []string{"-redis-addr-ref", "env:PROXY_REFRESH_REDIS", "-redis-ca", ca}
+			} else {
+				flags = []string{"-oauth-refresh-store", "file:" + t.TempDir()}
+			}
+			t.Setenv("PROXY_REFRESH_SEED", "refresh-0")
+			start := func(t *testing.T, scope string) string {
+				t.Helper()
+				cfg := writeTempFile(t, fmt.Sprintf(`integrations:
+  - name: service
+    destination: %s
+    outgoing_auth:
+      - type: oauth2
+        params:
+          token_url: %s/refresh
+          client_id: orders
+          refresh_token: env:PROXY_REFRESH_SEED
+          scope: %s
+`, server.URL, server.URL, scope))
+				addr := freeAddr(t)
+				cmd := runMainCmd(append([]string{"-addr", addr, "-config", cfg}, flags...)...)
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				waitForHTTP(t, cmd, addr)
+				return "http://" + addr + "/" + scope
+			}
+			request := func(t *testing.T, endpoint string) {
+				client := http.Client{Timeout: 5 * time.Second}
+				defer client.CloseIdleConnections()
+				for range 2 {
+					req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					req.Header.Set("X-AT-Int", "service")
+					res, err := client.Do(req)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					res.Body.Close()
+					if res.StatusCode != 204 {
+						t.Errorf("expected 204, got %d", res.StatusCode)
+						return
+					}
+				}
+			}
+			t.Run("replicas", func(t *testing.T) {
+				a, b := start(t, "read"), start(t, "write")
+				var wg sync.WaitGroup
+				for _, endpoint := range []string{a, b} {
+					wg.Go(func() { request(t, endpoint) })
+				}
+				wg.Wait()
+			})
+			t.Run("restart", func(t *testing.T) { request(t, start(t, "read")) })
+			if issued.Load() != 3 || forwarded.Load() != 6 {
+				t.Fatalf("expected three exchanges and six requests, got %d and %d", issued.Load(), forwarded.Load())
+			}
+		})
+	}
+}
+
+func TestMainCheckRefreshStore(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "oauth-private-directory")
+	cfg := writeTempFile(t, `integrations:
+  - name: jobs
+    destination: https://service.example
+    outgoing_auth:
+      - type: oauth2
+        params: {token_url: https://example.org/token, refresh_token: "env:PRIVATE_REFRESH_SEED"}
+`)
+	for _, tc := range []struct {
+		args []string
+		name string
+	}{
+		{nil, "memory"},
+		{[]string{"-redis-addr", "127.0.0.1:1"}, "redis"},
+		{[]string{"-redis-addr", "127.0.0.1:1", "-oauth-refresh-store", "memory"}, "memory"},
+		{[]string{"-oauth-refresh-store", "file:" + state}, "file"},
+	} {
+		cmd := runMainCmd(append([]string{"-check", "-config", cfg}, tc.args...)...)
+		body, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(body, []byte("oauth_refresh_store="+tc.name)) || bytes.Contains(body, []byte("PRIVATE_REFRESH_SEED")) || bytes.Contains(body, []byte(state)) {
+			t.Fatalf("check failed for %s: %s %v", tc.name, body, err)
+		}
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatal("-check created OAuth refresh storage", err)
+	}
+	cmd := runMainCmd("-check", "-config", cfg, "-oauth-refresh-store", "redis")
+	if b, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(b, []byte("requires -redis-addr")) {
+		t.Fatalf("accepted missing Redis: %s", b)
 	}
 }

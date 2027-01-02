@@ -49,7 +49,7 @@ Send `SIGHUP` after replacing related files or enable `-watch` for local paths. 
 
 - `-max_body_size` bounds request buffering for signatures, policies and rewrites. The default is 10 MiB. Requests that need no inspection can stream past this limit. A positive declared length must match the inspected bytes.
 - Header and idle timeouts apply across HTTP versions. A shorter positive `-read-timeout` caps both. Header and idle timers do not impose a deadline on an active response stream or WebSocket.
-- `SIGINT` and `SIGTERM` start shutdown. The HTTP server has five seconds to drain before the process exits. Plan for long-lived clients to reconnect.
+- `SIGINT` and `SIGTERM` start shutdown. The HTTP server has five seconds to drain. Allow up to 15 additional seconds for in-flight OAuth exchanges to save their replacements. Plan for long-lived clients to reconnect.
 
 ## Service flags
 
@@ -67,6 +67,7 @@ Send `SIGHUP` after replacing related files or enable `-watch` for local paths. 
 | `-x_at_int_host` | only respect `X-AT-Int` when this host is requested |
 | `-tls-cert` and `-tls-key` | TLS certificate and key to serve HTTPS |
 | `-client-ca` | PEM trust bundle for caller certificates. Requires the server certificate and key. |
+| `-oauth-refresh-store` | [Refresh token storage](oauth2.md#refresh-token-storage). `auto` (default) uses configured Redis or memory. Override with `redis`, `file:<directory>` or `memory`. |
 | `-redis-addr` | Direct Redis address. Accepts `host:port` or a `redis://` or `rediss://` URL. Visible in process arguments. |
 | `-redis-addr-ref` | Startup secret reference for the full Redis address, e.g. `env:REDIS_URL`. Mutually exclusive with `-redis-addr`. |
 | `-redis-ca` | Custom CA file for `rediss://` connections. An empty value uses system roots. |

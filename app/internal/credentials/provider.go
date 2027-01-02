@@ -41,7 +41,7 @@ func (p *ProviderTokens[K]) ReadSecret(client *http.Client, req *http.Request, i
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	data, _, err := Request(client, req)
-	if err == statusError(http.StatusUnauthorized) {
+	if err == StatusError(http.StatusUnauthorized) {
 		cache.Invalidate(token, "")
 	}
 	return data, err

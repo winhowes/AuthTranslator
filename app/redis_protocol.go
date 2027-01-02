@@ -8,9 +8,20 @@ import (
 	"net"
 	"strconv"
 	"sync"
+
+	"github.com/winhowes/AuthTranslator/app/internal/rotation"
 )
 
 const maxRedisReply = 512
+
+type redisReplyKind uint8
+
+const (
+	redisAcknowledgement redisReplyKind = iota
+	redisValue
+	redisRefreshRecord
+	redisSwapResult
+)
 
 // Only rate-limit scripts use this pool. They contain configuration
 // constants and opaque key digests. Never retain AUTH or its response.
@@ -28,10 +39,10 @@ func (b *redisBuffers) release() {
 	redisScriptBuffers.Put(b)
 }
 
-func redisReply(conn net.Conn, bulk bool, args ...string) (string, error) {
+func redisReply(conn net.Conn, kind redisReplyKind, args ...string) (string, error) {
 	var frame []byte
 	var reader *bufio.Reader
-	if len(args) > 0 && (args[0] == "EVAL" || args[0] == "EVALSHA") {
+	if kind == redisValue && len(args) > 0 && (args[0] == "EVAL" || args[0] == "EVALSHA") {
 		b := redisScriptBuffers.Get().(*redisBuffers)
 		defer b.release()
 		frame = b.frame[:0]
@@ -51,7 +62,7 @@ func redisReply(conn net.Conn, bulk bool, args ...string) (string, error) {
 	} else if n != len(buf) {
 		return "", io.ErrShortWrite
 	}
-	return readRedisReply(reader, bulk)
+	return readRedisReply(reader, kind)
 }
 
 // A larger command can outgrow the scratch slice. Its backing array
@@ -70,8 +81,9 @@ func appendRedisCommand(buf []byte, args []string) []byte {
 	return buf
 }
 
-// Bound rate-limit reply lines and bulk payloads before allocation.
-func readRedisReply(br *bufio.Reader, bulk bool) (string, error) {
+// Bound reply lines and bulk payloads before allocation. Only a Redis null
+// bulk reply denotes a new grant. Empty or malformed records must fail closed.
+func readRedisReply(br *bufio.Reader, kind redisReplyKind) (string, error) {
 	line, err := br.ReadSlice('\n')
 	if err != nil {
 		return "", err
@@ -80,12 +92,24 @@ func readRedisReply(br *bufio.Reader, bulk bool) (string, error) {
 		return "", errors.New("malformed Redis reply")
 	}
 	value := string(line[1 : len(line)-2])
+	limit := maxRedisReply
+	switch kind {
+	case redisRefreshRecord:
+		if line[0] != '$' || value == "0" {
+			return "", errors.New("invalid Redis refresh record")
+		}
+		limit = rotation.MaxRecord
+	case redisSwapResult:
+		if line[0] != ':' || (value != "0" && value != "1") {
+			return "", errors.New("invalid Redis update reply")
+		}
+	}
 	switch line[0] {
 	case '+', ':':
 		return value, nil
 	case '$':
 		n, err := strconv.Atoi(value)
-		if !bulk || err != nil || n < -1 || n > maxRedisReply {
+		if kind == redisAcknowledgement || err != nil || n < -1 || n > limit || kind == redisRefreshRecord && strconv.Itoa(n) != value {
 			return "", errors.New("invalid Redis bulk length")
 		}
 		if n == -1 {
@@ -119,11 +143,11 @@ func redisCmdInt(conn net.Conn, args ...string) (int64, error) {
 }
 
 func redisCmdString(conn net.Conn, args ...string) (string, error) {
-	return redisReply(conn, true, args...)
+	return redisReply(conn, redisValue, args...)
 }
 
 func redisCmd(conn net.Conn, args ...string) error {
-	value, err := redisReply(conn, false, args...)
+	value, err := redisReply(conn, redisAcknowledgement, args...)
 	if err == nil && value != "OK" {
 		return errors.New("unexpected Redis acknowledgement")
 	}
