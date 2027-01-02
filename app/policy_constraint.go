@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -116,7 +117,8 @@ func (mode constraintMode) patternMatches(values []string, re *regexp.Regexp) bo
 	return mode == allowMode && len(values) != 0
 }
 
-// Mirror the body predicate tree, replacing only string leaves. The original
+// Compile string leaves in a separate tree, keeping exact values beside
+// patterns so one array element must satisfy the entire object. The original
 // text remains available to the editor, getters and duplicate-rule checks.
 func (cache patternCache) body(obj map[string]any) (map[string]any, error) {
 	out := make(map[string]any, len(obj))
@@ -146,7 +148,12 @@ func (cache patternCache) bodyValue(v any) (any, error) {
 			out[i] = compiled
 		}
 		return out, nil
+	case bool, nil:
+		return item, nil
 	default:
-		return nil, errors.New("expected a regular expression string")
+		if number, ok := numericText(item); ok {
+			return json.Number(number), nil
+		}
+		return nil, errors.New("expected a JSON value")
 	}
 }

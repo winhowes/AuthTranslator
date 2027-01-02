@@ -368,7 +368,9 @@ func TestPolicyRegexYAML(t *testing.T) {
               query: {version: '1'}
               query_regex: {format: 'csv|json'}
               body: {active: true}
-              body_regex: {metadata: {team: 'ops-.*'}, tags: ['release-\d+']}
+              body_regex:
+                metadata: {team: 'ops-.*', id: 9007199254740993, retired: null}
+                tags: ['release-\d+']
 `
 	file := writeTempFile(t, doc)
 	a, err := loadAllowlists(file)
@@ -387,7 +389,7 @@ func TestPolicyRegexYAML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const body = `{"active":true,"metadata":{"team":"ops-blue","env":"dev"},"tags":["topic","release-17"]}`
+	const body = `{"active":true,"metadata":{"team":"ops-blue","env":"dev","id":9007199254740993,"retired":null},"tags":["topic","release-17"]}`
 	for _, tc := range []struct {
 		name        string
 		edit        func(*http.Request)
@@ -407,6 +409,11 @@ func TestPolicyRegexYAML(t *testing.T) {
 		{"wrong method", func(r *http.Request) { r.Method = "DELETE" }, body, false, false},
 		{"literal body", nil, strings.Replace(body, "true", "false", 1), false, false},
 		{"wrong type", nil, strings.Replace(body, `"ops-blue"`, "123", 1), false, false},
+		{"exact number", nil, strings.Replace(body, "9007199254740993", "9007199254740993.0", 1), true, true},
+		{"adjacent number", nil, strings.Replace(body, "9007199254740993", "9007199254740992", 1), false, false},
+		{"number as text", nil, strings.Replace(body, "9007199254740993", `"9007199254740993"`, 1), false, false},
+		{"null as text", nil, strings.Replace(body, "null", `"null"`, 1), false, false},
+		{"missing nullable field", nil, strings.Replace(body, `,"retired":null`, "", 1), false, false},
 		{"nested body", nil, strings.Replace(body, "ops-blue", "dev", 1), false, false},
 		{"array", nil, strings.Replace(body, "release-17", "release-x", 1), false, false},
 		{"malformed JSON", nil, "{", false, true},

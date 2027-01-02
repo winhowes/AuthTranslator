@@ -59,17 +59,6 @@
       "type": "object",
       "additionalProperties": { "type": "string" }
     },
-    "bodyPatterns": {
-      "type": "object",
-      "additionalProperties": { "$ref": "#/definitions/bodyPattern" }
-    },
-    "bodyPattern": {
-      "oneOf": [
-        { "type": "string" },
-        { "$ref": "#/definitions/bodyPatterns" },
-        { "type": "array", "items": { "$ref": "#/definitions/bodyPattern" } }
-      ]
-    },
     "requestConstraint": {
       "type": "object",
       "properties": {
@@ -79,7 +68,7 @@
         "body": { "type": "object" },
         "headers_regex": { "$ref": "#/definitions/fieldPatterns" },
         "query_regex": { "$ref": "#/definitions/fieldPatterns" },
-        "body_regex": { "$ref": "#/definitions/bodyPatterns" }
+        "body_regex": { "type": "object" }
       },
       "additionalProperties": false
     }

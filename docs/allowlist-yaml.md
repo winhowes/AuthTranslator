@@ -77,12 +77,12 @@ Both lists support [Go regular expressions](https://pkg.go.dev/regexp/syntax) in
             POST:
               headers_regex: {X-Region: 'us|eu'}
               query_regex: {format: 'csv|json'}
-              body_regex: {metadata: {team: 'ops-.+'}}
+              body_regex: {jobs: [{name: 'build-\d+', active: true}]}
 ```
 
 - Choose `path` or `path_regex`. The regex sees the decoded path, including the leading and any trailing slash, without the query. For an encoded slash the proxy also checks a version retaining `%2F`. The same allow rule must match both. A deny rule can match either.
 - Field names are literal. You can combine exact and regex checks. Every named field is required. For repeated headers, query parameters or form values, **all** values must match an allow pattern and **any** match triggers a deny predicate.
-- `body_regex` uses the same JSON subset and array rules as `body`, with patterns at string leaves. Numbers and booleans stay typed. Use a single pattern per field for forms.
+- In `body_regex`, strings are patterns. Numbers, booleans and `null` match exactly. The example requires one job with both a matching name and `active: true`. For forms, use one pattern per field.
 
 Patterns compile on load. An invalid pattern fails `-check` and leaves the active configuration in place on reload.
 

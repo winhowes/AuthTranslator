@@ -562,8 +562,7 @@ func TestBothPoliciesRejectInvalidPatterns(t *testing.T) {
 		{"duplicate header", with(RequestConstraint{HeadersRegex: map[string]string{"x-team": "x", "X-Team": "y"}})},
 		{"query_regex", with(RequestConstraint{QueryRegex: map[string]string{"team": secret}})},
 		{"body_regex", with(RequestConstraint{BodyRegex: map[string]any{"team": map[string]any{"role": []any{secret}}}})},
-		{"non-string", with(RequestConstraint{BodyRegex: map[string]any{"team": 123}})},
-		{"null", with(RequestConstraint{BodyRegex: map[string]any{"team": nil}})},
+		{"non-JSON value", with(RequestConstraint{BodyRegex: map[string]any{"team": func() {}}})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			blocked := make([]DenylistCaller, len(tc.callers))
