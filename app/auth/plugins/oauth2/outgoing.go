@@ -114,22 +114,8 @@ func (o *OAuth2) ParseParams(m map[string]any) (any, error) {
 	if err := authplugins.BearerHeader(&p.Header, &p.Prefix, m); err != nil {
 		return nil, err
 	}
-	if len(p.Scopes) > 0 {
-		if p.Scope != "" {
-			return nil, errors.New("use either scope or scopes")
-		}
-		for _, s := range p.Scopes {
-			if !authplugins.ValidScope(s) {
-				return nil, errors.New("invalid scope")
-			}
-		}
-		p.Scope = strings.Join(p.Scopes, " ")
-	} else if p.Scope != "" {
-		for s := range strings.SplitSeq(p.Scope, " ") {
-			if !authplugins.ValidScope(s) {
-				return nil, errors.New("invalid scope")
-			}
-		}
+	if err := p.prepareScopes(); err != nil {
+		return nil, err
 	}
 	for _, audience := range p.Audience {
 		if audience == "" {
@@ -166,6 +152,28 @@ func (o *OAuth2) ParseParams(m map[string]any) (any, error) {
 		p.rotation = rotationFor(rotationKey{p.TokenURL, p.ClientID, p.RefreshToken})
 	}
 	return p, nil
+}
+
+// Accept extra ASCII spaces in configuration while preserving scope order
+// and case on the wire. A spaces-only string must not request the issuer default.
+func (p *oauth2Params) prepareScopes() error {
+	scopes := p.Scopes
+	if p.Scope != "" {
+		if len(scopes) != 0 {
+			return errors.New("use either scope or scopes")
+		}
+		scopes = strings.FieldsFunc(p.Scope, func(r rune) bool { return r == ' ' })
+		if len(scopes) == 0 {
+			return errors.New("invalid scope")
+		}
+	}
+	for _, scope := range scopes {
+		if !authplugins.ValidScope(scope) {
+			return errors.New("invalid scope")
+		}
+	}
+	p.Scope = strings.Join(scopes, " ")
+	return nil
 }
 
 func validTokenType(value string) bool {
@@ -253,20 +261,20 @@ func (o *OAuth2) AddAuth(ctx context.Context, r *http.Request, params any) error
 	if !ok || cfg == nil {
 		return errors.New("invalid OAuth config")
 	}
-	var access string
+	var header string
 	var err error
 	switch {
 	case cfg.SubjectTokenFromCaller:
 		// Never cache one caller's delegated access token for another caller.
 		var token issuedToken
 		token, err = fetchToken(ctx, cfg, "")
-		access = token.accessToken
+		header = cfg.Prefix + token.accessToken
 	case cfg.shareAccess():
-		access, err = cfg.cache.GetShared(ctx, cfg.accessStore, func() (credentials.AccessGrant, error) {
+		header, err = cfg.cache.GetSharedHeader(ctx, cfg.Prefix, cfg.accessStore, func() (credentials.AccessGrant, error) {
 			return cfg.sharedGrant(ctx)
 		})
 	default:
-		access, err = cfg.cache.Get(ctx, func() (string, time.Time, error) {
+		header, err = cfg.cache.GetHeader(ctx, cfg.Prefix, func() (string, time.Time, error) {
 			var token issuedToken
 			var err error
 			if cfg.rotation != nil {
@@ -285,7 +293,7 @@ func (o *OAuth2) AddAuth(ctx context.Context, r *http.Request, params any) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	r.Header.Set(cfg.Header, cfg.Prefix+access)
+	r.Header.Set(cfg.Header, header)
 	return nil
 }
 

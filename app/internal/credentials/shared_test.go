@@ -111,8 +111,8 @@ func TestSharedTokenSingleFlight(t *testing.T) {
 			t.Fatal("wrong number of issuer calls, writes or exposed secret")
 		}
 		for i := range peers {
-			if !peers[i].token.refreshAt.Equal(backend.until) ||
-				!peers[i].token.exp.Equal(backend.until.Add(6*time.Second)) {
+			if !peers[i].token.Load().refreshAt.Equal(backend.until) ||
+				!peers[i].token.Load().exp.Equal(backend.until.Add(6*time.Second)) {
 				t.Errorf("peer %d extended the original lifetime", i)
 			}
 		}
@@ -346,7 +346,7 @@ func TestLateSharedTokenPublisher(t *testing.T) {
 			}
 			return "old", time.Now().Add(time.Minute), nil
 		})
-		if first != "old" || err != nil || stale.token.shared != nil {
+		if first != "old" || err != nil || stale.token.Load().shared != nil {
 			t.Fatal("late publisher claimed another record", err)
 		}
 		stale.Invalidate("Bearer old", "Bearer ")
@@ -435,7 +435,7 @@ func TestAmbiguousClaimDuringOutage(t *testing.T) {
 	got, err := s.get(t.Context(), &local, func() (string, time.Time, error) {
 		return "local", time.Now().Add(time.Minute), nil
 	})
-	if err != nil || got != "local" || local.token.shared != nil || s.raw != "" {
+	if err != nil || got != "local" || local.token.Load().shared != nil || s.raw != "" {
 		t.Fatal("uncertain ownership stranded the claim or published a local token", err)
 	}
 }

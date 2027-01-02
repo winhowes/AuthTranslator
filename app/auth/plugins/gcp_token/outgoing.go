@@ -53,13 +53,13 @@ func (g *GCPToken) AddAuth(ctx context.Context, r *http.Request, params interfac
 	if !ok || cfg == nil {
 		return fmt.Errorf("invalid config")
 	}
-	tok, err := cfg.cache.Get(ctx, func() (string, time.Time, error) {
+	header, err := cfg.cache.GetHeader(ctx, cfg.Prefix, func() (string, time.Time, error) {
 		return credentials.GoogleAccessToken(ctx, HTTPClient, MetadataHost)
 	})
 	if err != nil {
 		return err
 	}
-	r.Header.Set(cfg.Header, cfg.Prefix+tok)
+	r.Header.Set(cfg.Header, header)
 	return nil
 }
 

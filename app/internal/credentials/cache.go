@@ -4,7 +4,9 @@ package credentials
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,8 +19,29 @@ type cachedToken struct {
 	shared      *receipt
 }
 
-func tokenUsable(ct cachedToken, now time.Time) bool {
-	return ct.accessToken != "" && now.Before(ct.exp)
+// A snapshot pairs a validated credential with its local header. Shared
+// records and grant identity are independent of the chosen prefix.
+type tokenSnapshot struct {
+	cachedToken
+	prefix, header string
+}
+
+func newTokenSnapshot(token cachedToken, prefix string) *tokenSnapshot {
+	// Both views share one backing string for the snapshot's lifetime.
+	header := prefix + token.accessToken
+	token.accessToken = header[len(prefix):]
+	return &tokenSnapshot{cachedToken: token, prefix: prefix, header: header}
+}
+
+func (s *tokenSnapshot) value(prefix string) string {
+	if prefix == s.prefix {
+		return s.header
+	}
+	return prefix + s.accessToken
+}
+
+func (s *tokenSnapshot) usable(now time.Time) bool {
+	return s != nil && s.accessToken != "" && now.Before(s.exp)
 }
 
 func tokenRefreshTime(now, exp time.Time) time.Time {
@@ -32,8 +55,10 @@ func tokenRefreshTime(now, exp time.Time) time.Time {
 // Cache holds an access token for one parsed plugin. Its zero value is ready
 // to use. Replacing a configuration releases its cache and any credentials.
 type Cache struct {
+	// Fresh hits only read an immutable snapshot. Serialize all publications,
+	// refresh ownership and rejection tracking under mu.
+	token   atomic.Pointer[tokenSnapshot]
 	mu      sync.Mutex
-	token   cachedToken
 	refresh *refreshCall
 	// An unavailable cache must not resurrect a locally rejected record.
 	rejected string
@@ -63,7 +88,13 @@ type FetchToken func() (string, time.Time, error)
 // Get shares one refresh among concurrent requests. Only the initiating
 // request owns the provider call. No lock is held during I/O.
 func (c *Cache) Get(ctx context.Context, fetch FetchToken) (string, error) {
-	return c.get(ctx, func(string) (cachedToken, error) { return fetchLocal(fetch) })
+	return c.GetHeader(ctx, "", fetch)
+}
+
+// GetHeader returns a ready-to-send value. A cache belongs to one plugin,
+// so a token normally needs formatting only once, at publication.
+func (c *Cache) GetHeader(ctx context.Context, prefix string, fetch FetchToken) (string, error) {
+	return c.get(ctx, prefix, func(string) (cachedToken, error) { return fetchLocal(fetch) })
 }
 
 func fetchLocal(fetch FetchToken) (cachedToken, error) {
@@ -71,30 +102,39 @@ func fetchLocal(fetch FetchToken) (cachedToken, error) {
 	return cachedToken{accessToken: value, exp: expiry}, err
 }
 
-func (c *Cache) get(ctx context.Context, fetch func(string) (cachedToken, error)) (string, error) {
+func (c *Cache) get(ctx context.Context, prefix string, fetch func(string) (cachedToken, error)) (string, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		c.mu.Lock()
+		observed := c.token.Load()
 		now := time.Now()
-		if token := c.token; tokenUsable(token, now) && now.Before(token.refreshAt) {
-			c.mu.Unlock()
-			return token.accessToken, nil
+		if observed.usable(now) && now.Before(observed.refreshAt) {
+			return observed.value(prefix), nil
 		}
-		if pending := c.refresh; pending != nil {
-			c.mu.Unlock()
-			if token, err := pending.wait(ctx); err != nil || token != "" {
-				return token, err
-			}
-			continue
-		}
-		c.refresh = &refreshCall{done: make(chan struct{})}
-		rejected := c.rejected
-		c.mu.Unlock()
 
-		token, err := fetch(rejected)
-		return c.complete(ctx, token, err)
+		// Another caller may finish a refresh or retire a token while we
+		// acquire the lock. Only refresh the snapshot we actually checked.
+		c.mu.Lock()
+		pending := c.refresh
+		if pending == nil && c.token.Load() == observed {
+			c.refresh = &refreshCall{done: make(chan struct{})}
+			rejected := c.rejected
+			c.mu.Unlock()
+
+			token, err := fetch(rejected)
+			return c.complete(ctx, prefix, token, err)
+		}
+		c.mu.Unlock()
+		if pending != nil {
+			token, err := pending.wait(ctx)
+			if err != nil {
+				return "", err
+			}
+			if token != "" {
+				return prefix + token, nil
+			}
+		}
 	}
 }
 
@@ -114,7 +154,7 @@ func (call *refreshCall) wait(ctx context.Context) (string, error) {
 	return call.uncached, call.err
 }
 
-func (c *Cache) complete(ctx context.Context, token cachedToken, err error) (string, error) {
+func (c *Cache) complete(ctx context.Context, prefix string, token cachedToken, err error) (string, error) {
 	value, expiry := token.accessToken, token.exp
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -128,12 +168,14 @@ func (c *Cache) complete(ctx context.Context, token cachedToken, err error) (str
 		token.shared != nil && token.shared.version == c.rejected) {
 		err = errors.New("invalid or expired provider token")
 	}
+	current := c.token.Load()
 	_, detached := err.(DetachedError)
 	switch {
 	case err == nil && uncached:
 		// Never invent an expiry when the provider supplied none.
-		c.token = cachedToken{}
+		c.token.Store(nil)
 		call.uncached = value
+		value = prefix + value
 	case err == nil:
 		if token.refreshAt.IsZero() {
 			token.refreshAt = tokenRefreshTime(now, expiry)
@@ -141,15 +183,20 @@ func (c *Cache) complete(ctx context.Context, token cachedToken, err error) (str
 		if token.shared != nil {
 			c.rejected = ""
 		}
-		c.token = token
+		next := newTokenSnapshot(token, prefix)
+		c.token.Store(next)
+		value = next.header
 	case !detached && ctx.Err() != nil:
 		// A provider may have wrapped or redacted a cancellation. Retry
 		// for live waiters unless a detached grant already ran.
 		call.canceled = true
-	case tokenUsable(c.token, now):
-		// Recheck the current token after I/O. A 401 may have retired it.
-		c.token.refreshAt = now.Add(time.Second)
-		value, err = c.token.accessToken, nil
+	case current.usable(now):
+		// A 401 may have retired the old credential during I/O. Publish a
+		// new retry time without mutating the snapshot held by readers.
+		retry := *current
+		retry.refreshAt = now.Add(time.Second)
+		c.token.Store(&retry)
+		value, err = retry.value(prefix), nil
 	}
 	call.err = err
 	// Publish successful results to live waiters even if the owner left.
@@ -165,13 +212,18 @@ func (c *Cache) complete(ctx context.Context, token cachedToken, err error) (str
 // Invalidate retires the exact credential rejected by an upstream. A late
 // response for an earlier token cannot discard its replacement.
 func (c *Cache) Invalidate(header, prefix string) {
+	value, ok := strings.CutPrefix(header, prefix)
+	if !ok || value == "" {
+		return
+	}
 	c.mu.Lock()
-	if c.token.accessToken == "" || header != prefix+c.token.accessToken {
+	current := c.token.Load()
+	if current == nil || current.accessToken != value {
 		c.mu.Unlock()
 		return
 	}
-	record := c.token.shared
-	c.token = cachedToken{}
+	record := current.shared
+	c.token.Store(nil)
 	if record != nil {
 		c.rejected = record.version
 	}
