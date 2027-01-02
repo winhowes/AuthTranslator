@@ -3,6 +3,9 @@ package credentials
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,13 +30,13 @@ func TestTokenRefreshTime(t *testing.T) {
 
 func TestTokenUsable(t *testing.T) {
 	now := time.Now()
-	if tokenUsable(cachedToken{}, now) {
+	if newTokenSnapshot(cachedToken{}, "").usable(now) {
 		t.Fatal("empty token should not be usable")
 	}
-	if tokenUsable(cachedToken{accessToken: "tok", exp: now}, now) {
+	if newTokenSnapshot(cachedToken{accessToken: "tok", exp: now}, "").usable(now) {
 		t.Fatal("token at expiry should not be usable")
 	}
-	if !tokenUsable(cachedToken{accessToken: "tok", exp: now.Add(time.Second)}, now) {
+	if !newTokenSnapshot(cachedToken{accessToken: "tok", exp: now.Add(time.Second)}, "").usable(now) {
 		t.Fatal("unexpired token should be usable")
 	}
 }
@@ -75,9 +78,9 @@ func TestCacheWaiters(t *testing.T) {
 
 func TestInvalidationDuringRefresh(t *testing.T) {
 	var cache Cache
-	cache.token = cachedToken{accessToken: "new", exp: time.Now().Add(time.Minute)}
+	cache.token.Store(newTokenSnapshot(cachedToken{accessToken: "new", exp: time.Now().Add(time.Minute)}, "Bearer "))
 	cache.Invalidate("Bearer old", "Bearer ")
-	if cache.token.accessToken != "new" {
+	if cache.token.Load().accessToken != "new" {
 		t.Fatal("delayed response removed newer credential")
 	}
 	ready, release := make(chan struct{}), make(chan struct{})
@@ -94,7 +97,7 @@ func TestInvalidationDuringRefresh(t *testing.T) {
 	<-ready
 	cache.Invalidate("Bearer new", "Bearer ")
 	close(release)
-	if err := <-done; err != failure || cache.token.accessToken != "" {
+	if err := <-done; err != failure || cache.token.Load() != nil {
 		t.Fatal("fallback resurrected a rejected credential", err)
 	}
 }
@@ -142,7 +145,7 @@ func TestRejectInvalidTokens(t *testing.T) {
 		{"", time.Hour}, {"token", -time.Second}, {"line\r\nbreak", time.Hour}, {"a b", time.Hour},
 	} {
 		var c Cache
-		if got, err := c.Get(t.Context(), func() (string, time.Time, error) { return tc.token, now.Add(tc.ttl), nil }); err == nil || got != "" || c.token.accessToken != "" {
+		if got, err := c.GetHeader(t.Context(), "Bearer ", func() (string, time.Time, error) { return tc.token, now.Add(tc.ttl), nil }); err == nil || got != "" || c.token.Load() != nil {
 			t.Fatal("invalid token was sent or cached")
 		}
 	}
@@ -160,11 +163,20 @@ func TestRefreshFallbackStopsAtExpiry(t *testing.T) {
 			}
 			return "", time.Time{}, failure
 		}
+		var first *tokenSnapshot
+		var initialRefresh time.Time
 		for i, delay := range []time.Duration{0, time.Second, 26 * time.Second, 500 * time.Millisecond} {
 			time.Sleep(delay)
 			if got, err := cache.Get(t.Context(), fetch); err != nil || got != "current" {
 				t.Fatalf("failed at step %d", i)
 			}
+			if i == 0 {
+				first = cache.token.Load()
+				initialRefresh = first.refreshAt
+			}
+		}
+		if first.refreshAt != initialRefresh || !cache.token.Load().refreshAt.After(initialRefresh) {
+			t.Fatal("retry must publish a new deadline without modifying existing readers' snapshot")
 		}
 		if hits != 2 {
 			t.Fatalf("got %d provider calls", hits)
@@ -258,12 +270,124 @@ func TestOptionalExpiryAppliesOnlyToOneRefresh(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		if calls != 2 || temporary.token.accessToken != "" {
+		if calls != 2 || temporary.token.Load() != nil {
 			t.Fatal("did not share a single temporary token")
 		}
 		get()
 		if calls != 3 {
 			t.Fatal("retained a temporary token after its refresh")
+		}
+	})
+}
+
+func TestCacheConcurrentRetirement(t *testing.T) {
+	var cache Cache
+	var calls atomic.Int32
+	fetch := func() (string, time.Time, error) {
+		return fmt.Sprintf("access-%d", calls.Add(1)), time.Now().Add(time.Hour), nil
+	}
+	ctx := t.Context()
+	for round := 1; round <= 8; round++ {
+		expected := fmt.Sprintf("access-%d", round)
+		stale := fmt.Sprintf("access-%d", round-1)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 32 {
+			wg.Go(func() {
+				<-start
+				// A late rejection must not invalidate the new snapshot.
+				cache.Invalidate("Bearer "+stale, "Bearer ")
+				if value, err := cache.Get(ctx, fetch); err != nil || value != expected {
+					t.Errorf("round %d fresh read %q, %v", round, value, err)
+				}
+				cache.Invalidate("Basic "+expected, "Bearer ")
+				cache.Invalidate("Bearer ", "Bearer ")
+				if value, err := cache.GetShared(ctx, nil, nil); err != nil || value != expected {
+					t.Errorf("round %d shared hit %q, %v", round, value, err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		if int(calls.Load()) != round {
+			t.Fatalf("expected one fetch per invalidation, got %d at round %d", calls.Load(), round)
+		}
+		cache.Invalidate("Bearer "+expected, "Bearer ")
+		if cache.token.Load() != nil {
+			t.Fatal("rejected snapshot remains usable")
+		}
+	}
+}
+
+func BenchmarkTokenCacheParallel(b *testing.B) {
+	for _, kind := range []string{"local", "shared"} {
+		b.Run(kind, func(b *testing.B) {
+			var c Cache
+			ctx := b.Context()
+			fetch := func() (string, time.Time, error) {
+				return "cached", time.Now().Add(time.Hour), nil
+			}
+			if _, err := c.Get(ctx, fetch); err != nil {
+				b.Fatal(err)
+			}
+			get := func(ctx context.Context) (string, error) {
+				return c.Get(ctx, nil)
+			}
+			if kind == "shared" {
+				get = func(ctx context.Context) (string, error) {
+					return c.GetShared(ctx, nil, nil)
+				}
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					if value, err := get(ctx); err != nil || value != "cached" {
+						b.Error("unexpected cache miss", err)
+						return
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestHeaderValuesAndRefreshFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var cache Cache
+		ctx := t.Context()
+		calls := 0
+		fetch := func() (string, time.Time, error) {
+			calls++
+			if calls == 2 {
+				return "", time.Time{}, errors.New("temporary failure")
+			}
+			return fmt.Sprintf("token-%d", calls), time.Now().Add(30 * time.Second), nil
+		}
+		check := func(prefix, token string) {
+			t.Helper()
+			got, err := cache.GetHeader(ctx, prefix, fetch)
+			if err != nil || got != prefix+token {
+				t.Fatalf("prefix %q, got %q, %v", prefix, got, err)
+			}
+		}
+		check("Bearer ", "token-1")
+		check("", "token-1")
+		check("Token ", "token-1")
+		if token, err := cache.GetSharedHeader(ctx, "Other ", nil, nil); err != nil || token != "Other token-1" {
+			t.Fatal("shared hit reused the wrong header", token, err)
+		}
+		if calls != 1 {
+			t.Fatal("header formatting caused another grant")
+		}
+		time.Sleep(27 * time.Second)
+		check("Token ", "token-1")
+		check("Bearer ", "token-1")
+		cache.Invalidate("Token token-1", "Token ")
+		check("", "token-3")
+		check("Bearer ", "token-3")
+		if calls != 3 {
+			t.Fatal("wrong refresh count", calls)
 		}
 	})
 }

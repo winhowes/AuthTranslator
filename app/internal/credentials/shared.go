@@ -62,7 +62,13 @@ func (r *receipt) drop() {
 // GetShared checks the process cache first. Only a local miss resolves
 // credentials, opens Redis or waits for the owner of another replica's fill.
 func (c *Cache) GetShared(ctx context.Context, open AccessStore, prepare func() (AccessGrant, error)) (string, error) {
-	return c.get(ctx, func(rejected string) (cachedToken, error) {
+	return c.GetSharedHeader(ctx, "", open, prepare)
+}
+
+// GetSharedHeader uses the local prefix even when another replica filled
+// the shared record with a different header configuration.
+func (c *Cache) GetSharedHeader(ctx context.Context, prefix string, open AccessStore, prepare func() (AccessGrant, error)) (string, error) {
+	return c.get(ctx, prefix, func(rejected string) (cachedToken, error) {
 		grant, err := prepare()
 		if err != nil {
 			return cachedToken{}, err

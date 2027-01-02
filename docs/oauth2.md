@@ -66,7 +66,7 @@ outgoing_auth:
 | `jwt_bearer` | Present a signed [JWT bearer grant](https://www.rfc-editor.org/rfc/rfc7523). | `assertion` with `issuer`, `subject` and signing `secrets`. |
 | `token_exchange` | Exchange credentials using [OAuth token exchange](https://www.rfc-editor.org/rfc/rfc8693). | Exactly one of `subject_token` (secret reference) or `subject_token_from_caller: true`. |
 
-JWT bearer and exchange also accept full grant URNs. Set `scope` as a space-separated string or `scopes` as a list.
+JWT bearer and exchange also accept full grant URNs. Use a space-separated `scope` string or a `scopes` list. Extra spaces around or between names in `scope` are ignored. Each list item must be one scope.
 
 Use `audience` for logical names and [`resource`](https://www.rfc-editor.org/rfc/rfc8707.html#section-2) for absolute URIs without fragments. Each accepts a string or a list of repeated form fields.
 

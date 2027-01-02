@@ -69,13 +69,13 @@ func (a *AzureManagedIdentity) AddAuth(ctx context.Context, r *http.Request, par
 	if !ok || cfg == nil {
 		return fmt.Errorf("invalid config")
 	}
-	tok, err := cfg.cache.Get(ctx, func() (string, time.Time, error) {
+	header, err := cfg.cache.GetHeader(ctx, cfg.Prefix, func() (string, time.Time, error) {
 		return fetchToken(ctx, cfg.Resource, cfg.ClientID)
 	})
 	if err != nil {
 		return err
 	}
-	r.Header.Set(cfg.Header, cfg.Prefix+tok)
+	r.Header.Set(cfg.Header, header)
 	return nil
 }
 

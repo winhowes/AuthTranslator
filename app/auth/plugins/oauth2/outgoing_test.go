@@ -852,7 +852,7 @@ func TestOAuth2GrantValidation(t *testing.T) {
 		{"token_url": "http://issuer.example/token"}, {"token_url": "ftp://example.com"},
 		{"token_url": "https://u:p@issuer.example/token"}, {"token_url": "https://issuer.example/#fragment"},
 		{"header": "bad header"}, {"prefix": "\r\nInjected: x"}, {"scope": "a", "scopes": []string{"b"}},
-		{"scopes": []string{"two words"}}, {"scope": "read  write"}, {"scope": "bad\n"},
+		{"scopes": []string{"two words"}}, {"scope": "   "}, {"scope": "bad\n"}, {"scope": "read\twrite"}, {"scope": "read\u00a0write"},
 		{"grant_type": "client_credentials", "refresh_token": "env:TOKEN"},
 		{"grant_type": "jwt_bearer"}, {"grant_type": "jwt_bearer", "assertion": map[string]any{"issuer": "svc", "subject": "app"}},
 		{"assertion": map[string]any{}}, {"grant_type": "token_exchange"}, {"grant_type": exchangeGrant, "subject_token": "env:KEY", "subject_token_from_caller": true},
@@ -2010,7 +2010,7 @@ func TestOAuthSharedAccessScopes(t *testing.T) {
 		}
 		return cfg, r
 	}
-	first, old := request(map[string]any{"scope": "write read"}, 1)
+	first, old := request(map[string]any{"scope": "  write   read "}, 1)
 	second, late := request(map[string]any{"scopes": []string{"read", "read", "write"}, "client_secret": "env:OAUTH_ALIAS", "header": "X-Credential", "prefix": "Token "}, 1)
 	request(map[string]any{"scope": "read"}, 2)
 	request(map[string]any{"scope": "Read"}, 3)
@@ -2018,6 +2018,8 @@ func TestOAuthSharedAccessScopes(t *testing.T) {
 	request(nil, 5)
 	request(map[string]any{"scope": "read write"}, 1)
 	request(map[string]any{"scopes": []string{}}, 5)
+	request(map[string]any{"scope": " read  write "}, 1)
+	request(map[string]any{"scope": "  read "}, 2)
 	if !slices.Equal(requested, []string{"write read", "read", "Read", "write", ""}) || len(store) != 5 {
 		t.Fatalf("wrong on-wire scopes or number of grants: %q", requested)
 	}
@@ -2184,4 +2186,29 @@ func TestCachedAccessProvesRefreshGrantWasUsed(t *testing.T) {
 	if err := plugin.AddAuth(t.Context(), &http.Request{Header: http.Header{}}, peer); !errors.Is(err, rotationstore.ErrInvalid) || calls != 1 {
 		t.Fatal("attempted to reuse the original grant after losing rotation state", calls, err)
 	}
+}
+
+// Measure the request path through AddAuth, including the outgoing header.
+// The local cache is warm, as it is between shared grant refreshes.
+func BenchmarkOAuth2CachedAccess(b *testing.B) {
+	var plugin OAuth2
+	cfg := &oauth2Params{GrantType: "client_credentials", Header: "Authorization", Prefix: "Bearer "}
+	cfg.SetAccessStore(accessRecords{}.open)
+	ctx := b.Context()
+	access := strings.Repeat("a", 512)
+	if _, err := cfg.cache.GetHeader(ctx, cfg.Prefix, func() (string, time.Time, error) { return access, time.Now().Add(time.Hour), nil }); err != nil {
+		b.Fatal(err)
+	}
+	want := "Bearer " + access
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		r := &http.Request{Header: http.Header{}}
+		for pb.Next() {
+			if err := plugin.AddAuth(ctx, r, cfg); err != nil || r.Header.Get("Authorization") != want {
+				b.Error("unexpected outgoing authentication", err)
+				return
+			}
+		}
+	})
 }
