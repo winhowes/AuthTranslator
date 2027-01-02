@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 
 	jose "github.com/golang-jwt/jwt/v5"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	rotationstore "github.com/winhowes/AuthTranslator/app/internal/rotation"
 	"github.com/winhowes/AuthTranslator/app/metrics"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 	_ "github.com/winhowes/AuthTranslator/app/secrets/plugins"
@@ -1647,5 +1649,283 @@ func TestOAuthRefreshCanceledDuringPreparation(t *testing.T) {
 	r := &http.Request{Header: make(http.Header)}
 	if err := plugin.AddAuth(ctx, r, cfg); !errors.Is(err, context.Canceled) || len(r.Header) != 0 {
 		t.Fatalf("did not cancel before dispatch: %v", err)
+	}
+}
+
+// Reparse the plugin and reopen its store for each exchange. Neither the
+// process-local access token nor the old secret reference can be relied on.
+func TestStoredRefreshProgression(t *testing.T) {
+	resetCache()
+	t.Setenv("FIRST_SEED", "one")
+	t.Setenv("SECOND_SEED", "one")
+	t.Setenv("NEW_SEED", "new")
+	steps := []struct {
+		ref, refresh, scope string
+		response            string
+		status              int
+		want                string
+	}{
+		{"FIRST_SEED", "one", "read", `{"error":"temporarily_unavailable"}`, 503, ""},
+		{"FIRST_SEED", "one", "read", `{"access_token":"expired","refresh_token":"two","expires_in":0}`, 200, ""},
+		{"SECOND_SEED", "two", "write", `{"access_token":"granted","refresh_token":"three"}`, 200, "Bearer granted"},
+		{"FIRST_SEED", "three", "read", `{"access_token":"usable"}`, 200, "Bearer usable"},
+		{"FIRST_SEED", "three", "read", `{"error":"invalid_grant","refresh_token":"never"}`, 200, ""},
+		{"FIRST_SEED", "three", "read", `{"access_token":"denied","token_type":"DPoP","refresh_token":"four"}`, 200, ""},
+		{"NEW_SEED", "new", "read", `{"access_token":"fresh","refresh_token":"different"}`, 200, "Bearer fresh"},
+		{"SECOND_SEED", "four", "write", `{"access_token":"another"}`, 200, "Bearer another"},
+	}
+	var hits atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(hits.Add(1)) - 1
+		if n >= len(steps) {
+			t.Error("extra issuer request")
+			http.Error(w, "error", 400)
+			return
+		}
+		step := steps[n]
+		if r.PostFormValue("refresh_token") != step.refresh || r.PostFormValue("scope") != step.scope {
+			t.Errorf("wrong token or scope in step %d", n)
+		}
+		w.WriteHeader(step.status)
+		fmt.Fprint(w, step.response)
+	}))
+	defer issuer.Close()
+	plugin := OAuth2{}
+	path := t.TempDir()
+	for n, step := range steps {
+		s, err := rotationstore.Directory(path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := plugin.ParseParams(map[string]any{"token_url": issuer.URL, "refresh_token": "env:" + step.ref, "scope": step.scope})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := parsed.(*oauth2Params)
+		cfg.SetRefreshStore(s)
+		if cfg.OutgoingFields().RefreshStore != "file" {
+			t.Fatal("wrong storage report")
+		}
+		req := &http.Request{Header: http.Header{}}
+		for range 2 {
+			err = plugin.AddAuth(t.Context(), req, cfg)
+			if (err == nil) != (step.want != "") || req.Header.Get("Authorization") != step.want {
+				t.Fatalf("step %d: %v", n, err)
+			}
+			if err != nil {
+				break
+			}
+		}
+		if int(hits.Load()) != n+1 {
+			t.Fatal("unexpected provider calls")
+		}
+	}
+}
+
+type interruptedStore struct {
+	record             string
+	readErr, commitErr bool
+}
+
+func (s *interruptedStore) Read(_ context.Context, _ string) (string, error) {
+	if s.readErr {
+		return "", errors.New("private-backend-message")
+	}
+	return s.record, nil
+}
+func (s *interruptedStore) CompareAndSwap(ctx context.Context, _ string, before, after string) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if s.record != before {
+		return false, nil
+	}
+	if s.commitErr && before != "" {
+		return false, errors.New("private-backend-message")
+	}
+	s.record = after
+	return true, nil
+}
+
+func TestStoredRefreshFailureAndRecovery(t *testing.T) {
+	resetCache()
+	t.Setenv("SAVED_SEED", "private-bootstrap")
+	var log strings.Builder
+	prior := authplugins.SetLogger(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { authplugins.SetLogger(prior) })
+	var hits atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch hits.Add(1) {
+		case 1:
+			if r.PostFormValue("refresh_token") != "private-bootstrap" {
+				t.Error("wrong seed")
+			}
+			fmt.Fprint(w, `{"access_token":"uncommitted","refresh_token":"private-next"}`)
+		case 2:
+			if r.PostFormValue("refresh_token") != "private-next" {
+				t.Error("replayed original credential")
+			}
+			fmt.Fprint(w, `{"access_token":"committed","refresh_token":"private-last"}`)
+		default:
+			t.Error("unexpected exchange")
+		}
+	}))
+	defer issuer.Close()
+	b := &interruptedStore{readErr: true}
+	store := rotationstore.New("test", b)
+	plugin := OAuth2{}
+	parsed, err := plugin.ParseParams(map[string]any{"token_url": issuer.URL, "refresh_token": "env:SAVED_SEED"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := parsed.(*oauth2Params)
+	cfg.SetRefreshStore(store)
+	try := func(want int32, success bool) {
+		t.Helper()
+		r := &http.Request{Header: http.Header{}}
+		err := plugin.AddAuth(t.Context(), r, cfg)
+		if hits.Load() != want || (err == nil) != success {
+			t.Fatalf("hit %d: %v", hits.Load(), err)
+		}
+		if success && r.Header.Get("Authorization") != "Bearer committed" {
+			t.Fatal("used uncommitted token")
+		}
+		if !success && (r.Header.Get("Authorization") != "" || strings.Contains(err.Error(), "private-")) {
+			t.Fatal("disclosed credential or store error")
+		}
+	}
+	try(0, false)
+	b.readErr = false
+	b.commitErr = true
+	try(1, false)
+	b.commitErr = false
+	try(2, true)
+	b.readErr = true
+	try(2, true)
+	if strings.Contains(log.String(), "private-") || !strings.Contains(log.String(), "cannot save OAuth refresh state") {
+		t.Fatal("unsafe or missing diagnostics")
+	}
+}
+
+func TestStoredRefreshUnknownOutcome(t *testing.T) {
+	resetCache()
+	t.Setenv("DROPPED_SEED", "one")
+	var hits atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		r.PostFormValue("refresh_token")
+		// The provider consumed the refresh token and disconnected.
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	}))
+	defer issuer.Close()
+	path := t.TempDir()
+	plugin := OAuth2{}
+	try := func(ctx context.Context) error {
+		s, err := rotationstore.Directory(path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := plugin.ParseParams(map[string]any{"token_url": issuer.URL, "refresh_token": "env:DROPPED_SEED"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed.(*oauth2Params).SetRefreshStore(s)
+		return plugin.AddAuth(ctx, &http.Request{Header: http.Header{}}, parsed)
+	}
+	if err := try(t.Context()); err == nil {
+		t.Fatal("no refresh result")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if err := try(ctx); err == nil || hits.Load() != 1 {
+		t.Fatalf("replayed uncertain grant: %v", err)
+	}
+}
+
+func TestStoredRefreshCompletesAfterDisconnect(t *testing.T) {
+	resetCache()
+	t.Setenv("SAVED_CANCEL", "seed")
+	caller, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	seen := []string{}
+	useTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.PostFormValue("refresh_token"))
+		cancel()
+		if r.Context().Err() != nil {
+			t.Error("canceled after submission")
+		}
+		fmt.Fprint(w, `{"access_token":"access","refresh_token":"replacement"}`)
+	})
+	path := t.TempDir()
+	plugin := OAuth2{}
+	for _, ctx := range []context.Context{caller, t.Context()} {
+		parsed, err := plugin.ParseParams(map[string]any{"token_url": "https://issuer.test/renew", "refresh_token": "env:SAVED_CANCEL"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := rotationstore.Directory(path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed.(*oauth2Params).SetRefreshStore(store)
+		err = plugin.AddAuth(ctx, &http.Request{Header: http.Header{}}, parsed)
+		if !errors.Is(err, ctx.Err()) {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(seen, []string{"seed", "replacement"}) {
+		t.Fatal("lost replacement on cancellation")
+	}
+}
+
+func TestStoredRefreshDispatchBoundaries(t *testing.T) {
+	for _, status := range []int{200, 201, 502, 504} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			resetCache()
+			t.Setenv("DISPATCH_SEED", "one")
+			var hits int
+			withTestClient(t, &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				hits++
+				defer req.Body.Close()
+				if hits == 1 {
+					return nil, errors.New("failed connection")
+				}
+				// Simulate a transport reopening the body before the first write.
+				body, err := req.GetBody()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer body.Close()
+				if _, err = io.Copy(io.Discard, body); err != nil {
+					t.Fatal(err)
+				}
+				w := httptest.NewRecorder()
+				w.WriteHeader(status)
+				fmt.Fprint(w, `{"refresh_token":123}`)
+				return w.Result(), nil
+			})})
+			s, err := rotationstore.Directory(t.TempDir(), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plugin := OAuth2{}
+			parsed, err := plugin.ParseParams(map[string]any{"token_url": "https://issuer.example/token", "refresh_token": "env:DISPATCH_SEED"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := parsed.(*oauth2Params)
+			cfg.SetRefreshStore(s)
+			for attempt := range 3 {
+				err = plugin.AddAuth(t.Context(), &http.Request{Header: http.Header{}}, cfg)
+				if err == nil || hits != min(attempt+1, 2) || (attempt == 2) != errors.Is(err, rotationstore.ErrInterrupted) {
+					t.Fatalf("attempt=%d issuer calls=%d error=%v", attempt, hits, err)
+				}
+			}
+		})
 	}
 }

@@ -19,7 +19,7 @@ Required:
 Optional:
 
 - `enable_metrics` – expose the metrics route. It defaults to `false` because the example has a public IP. Secure access before enabling it.
-- `redis_address` – address without credentials for distributed rate limiting
+- `redis_address` – address without credentials for distributed rate limits and [OAuth refresh rotation](../../docs/oauth2.md#refresh-token-storage)
 - `redis_address_ref` – [secret reference](../../docs/secret-backends.md) for a Redis URL, such as `env:REDIS_URL`. Takes precedence over `redis_address`.
 - `redis_ca` – CA file for verifying Redis TLS
 - `config_path` – path to the configuration file inside the container

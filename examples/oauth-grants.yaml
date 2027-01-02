@@ -27,6 +27,7 @@ integrations:
         params:
           token_url: https://identity.example.com/token
           grant_type: refresh_token
+          # Keep the original secret. Use Redis or -oauth-refresh-store file:<directory> for restarts.
           refresh_token: env:CALENDAR_REFRESH
           client_id: calendar-reader
           client_auth: client_secret_jwt

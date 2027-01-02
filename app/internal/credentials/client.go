@@ -40,9 +40,10 @@ func Do(client *http.Client, req *http.Request) (*http.Response, error) {
 	return c.Do(req)
 }
 
-type statusError int
+// StatusError identifies an explicit non-200 response from a provider.
+type StatusError int
 
-func (e statusError) Error() string { return fmt.Sprintf("credential request failed (HTTP %d)", e) }
+func (e StatusError) Error() string { return fmt.Sprintf("credential request failed (HTTP %d)", e) }
 
 // Request performs one credential provider request. Never forward provider
 // credentials to redirect targets or expose endpoint URLs and bodies in errors.
@@ -62,7 +63,7 @@ func RequestLimit(client *http.Client, req *http.Request, maxBody int64) ([]byte
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, statusError(resp.StatusCode)
+		return nil, nil, StatusError(resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if canceled := req.Context().Err(); canceled != nil {

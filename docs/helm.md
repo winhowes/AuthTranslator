@@ -1,6 +1,6 @@
 # AuthTranslator on Kubernetes
 
-The [Helm chart](../charts/authtranslator/README.md) creates a single-replica Deployment, a ClusterIP Service and a ConfigMap with all three policy and routing files. The Service listens on port 80 and forwards to the container on 8080. For the release name `gateway` the default Service name is `gateway-authtranslator`.
+The [Helm chart](../charts/authtranslator/README.md) creates a Deployment (one replica by default), a ClusterIP Service and a ConfigMap with all three policy and routing files. The Service listens on port 80 and forwards to the container on 8080. For the release name `gateway` the default Service name is `gateway-authtranslator`.
 
 ## Check the chart locally
 
@@ -73,6 +73,10 @@ helm upgrade --install gateway charts/authtranslator \
 ## Redis and rotation
 
 For authenticated Redis, put the complete `rediss://` URL in a key such as `redis-url` in the same Secret. Set `redisAddressKey: redis-url` and leave `redisAddress` empty. The chart uses `-redis-addr-ref file:/run/authtranslator/redis-url`. Set `redisCA` to a mounted CA path if required. For credential-free Redis on a trusted network, `redisAddress: redis://redis:6379/0` is also supported. See [Redis requirements](rate-limiting.md#connecting-to-redis).
+
+For [rotating OAuth grants](oauth2.md#refresh-token-storage), set `replicaCount` as needed. All replicas use configured Redis by default. Set `oauthRefreshStore: redis` to require it, or `memory` to use it only for counters.
+
+For restarts without Redis, set `oauthRefreshStore: file` and `oauthRefreshClaim` to an existing private claim writable by the container user. Use storage that supports file locks and atomic rename. Prefer Redis across nodes.
 
 With `watch: true`, updates to the ConfigMap trigger reloads. Mounted Secret files have a separate lifecycle. Use `secretRefresh` for cached request credentials or send `SIGHUP` after new files are visible. Reload upstream TLS bundles explicitly. Restart to change Redis settings. For details, see [Runtime](runtime.md#hot-reload).
 

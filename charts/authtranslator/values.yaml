@@ -1,3 +1,5 @@
+replicaCount: 1
+
 image:
   repository: ghcr.io/winhowes/authtranslator
   tag: latest
@@ -9,6 +11,9 @@ existingSecret: ""
 redisAddressKey: ""
 redisAddress: ""
 redisCA: ""
+# auto uses configured Redis or memory. For file, name an existing writable PVC.
+oauthRefreshStore: auto
+oauthRefreshClaim: ""
 secretRefresh: ""
 watch: true
 

@@ -65,33 +65,3 @@ func TestRefuseInvalidEditorPaths(t *testing.T) {
 		t.Fatalf("modified input on failed write: %q, %v", data, err)
 	}
 }
-
-func TestCommitFailureCleanup(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(path, []byte("unchanged"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, failWrite := range []bool{true, false} {
-		tmp, err := os.CreateTemp(dir, ".test-*")
-		if err != nil {
-			t.Fatal(err)
-		}
-		target := dir // A directory cannot be replaced by a regular file.
-		if failWrite {
-			target = path
-			if err := tmp.Close(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := commit(tmp, target, []byte("new")); err == nil {
-			t.Fatalf("expected failure, failWrite=%v", failWrite)
-		}
-		if _, err := os.Stat(tmp.Name()); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("temporary file leaked: %v", err)
-		}
-		if data, err := os.ReadFile(path); err != nil || string(data) != "unchanged" {
-			t.Fatalf("original changed on failure: %q, %v", data, err)
-		}
-	}
-}

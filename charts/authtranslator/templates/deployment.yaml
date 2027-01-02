@@ -12,6 +12,21 @@
 {{- fail "redisAddressKey must name one key in the Secret" }}
 {{- end }}
 {{- end }}
+{{- $store := .Values.oauthRefreshStore }}
+{{- if not (has $store (list "auto" "redis" "memory" "file")) }}
+{{- fail "oauthRefreshStore must be auto, redis, memory or file" }}
+{{- end }}
+{{- if and (eq $store "redis") (not (or .Values.redisAddress .Values.redisAddressKey)) }}
+{{- fail "oauthRefreshStore redis requires redisAddress or redisAddressKey" }}
+{{- end }}
+{{- if eq $store "file" }}
+{{- if not .Values.oauthRefreshClaim }}
+{{- fail "oauthRefreshStore file requires oauthRefreshClaim" }}
+{{- end }}
+{{- $store = "file:/var/lib/authtranslator/oauth" }}
+{{- else if .Values.oauthRefreshClaim }}
+{{- fail "oauthRefreshClaim requires oauthRefreshStore file" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,7 +34,7 @@ metadata:
   labels:
     {{- include "authtranslator.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "authtranslator.name" . | quote }}
@@ -65,6 +80,10 @@ spec:
             - "-redis-ca"
             - {{ .Values.redisCA | quote }}
             {{- end }}
+            {{- if ne $store "auto" }}
+            - "-oauth-refresh-store"
+            - {{ $store | quote }}
+            {{- end }}
             {{- if .Values.secretRefresh }}
             - "-secret-refresh"
             - {{ .Values.secretRefresh | quote }}
@@ -77,6 +96,10 @@ spec:
             - name: credentials
               mountPath: /run/authtranslator
               readOnly: true
+            {{- end }}
+            {{- if .Values.oauthRefreshClaim }}
+            - name: oauth-refresh
+              mountPath: /var/lib/authtranslator/oauth
             {{- end }}
           ports:
             - containerPort: 8080
@@ -99,4 +122,9 @@ spec:
         - name: credentials
           secret:
             secretName: {{ . | quote }}
+        {{- end }}
+        {{- with .Values.oauthRefreshClaim }}
+        - name: oauth-refresh
+          persistentVolumeClaim:
+            claimName: {{ . | quote }}
         {{- end }}

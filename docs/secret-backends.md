@@ -41,7 +41,7 @@ outgoing_auth:
 ## Caching and rotation
 
 - Request credentials load on first use. `-check` validates references without fetching these values. Empty credentials and signing keys fail at use.
-- Set `-secret-refresh 5m` to read a value again on the first use after five minutes. The default `0` keeps values until a successful [reload](runtime.md). Cached OAuth access tokens have [separate lifetimes](oauth2.md#caching-rotation-and-failures).
+- Set `-secret-refresh 5m` to read a value again on the first use after five minutes. The default `0` keeps values until a successful [reload](runtime.md). OAuth access tokens have [separate lifetimes](oauth2.md#caching-rotation-and-failures). [Refresh token rotation](oauth2.md#refresh-token-storage) leaves the source secret unchanged.
 - Reload to replace outbound mTLS certificates, keys or upstream CA bundles. These load during configuration, including `-check`. Existing connections keep their original settings. To change a reference use [`rotate`](cli.md#rotate-credentials). For overlapping keys see [multiple secrets](config-yaml.md#multiple-secrets).
 - Concurrent lookups share one fetch and its result. A waiting request can cancel independently. If the owner cancels, another live request can take over. A later request can retry a failed fetch. Reload discards old results, including outstanding reads.
 

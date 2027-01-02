@@ -43,6 +43,8 @@ Use the same temporary environment to inspect startup and reload errors or stop 
 
 The example pins [Redis 8.12.2](https://github.com/redis/redis/releases/tag/8.12.2) by multi-platform Alpine image digest. Compose waits for a successful local `PING` before starting the proxy, so the first requests can use shared counters. Redis stays on the Compose network. If it goes down later, [rate limits](rate-limiting.md#connecting-to-redis) fall back to memory per proxy.
 
+If you add [OAuth refresh grants](oauth2.md#refresh-token-storage), configure Redis persistence for the `redis-data` volume. Keep that volume across restarts. A new volume has no record of spent grants.
+
 For an existing Redis 7 volume, take a backup before upgrading. Set `REDIS_IMAGE` to your previous image to stay on that version, or use `docker compose -p authtranslator8` for a separate project and fresh volume. Keep using the same project name when stopping the stack. An override must provide `redis-cli` and `grep` for the health check.
 
 ## Configuration
