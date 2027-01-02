@@ -31,21 +31,22 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Run tests and require full statement coverage
         run: make coverage
-      - name: Load local envelopes and refresh records under the Go FIPS-only policy
-        run: GODEBUG=fips140=only go test -count=1 ./app/secrets ./app/secrets/plugins/aws ./app/internal/rotation
+      - name: Load local envelopes and OAuth records under the Go FIPS-only policy
+        run: GODEBUG=fips140=only go test -count=1 ./app/secrets ./app/secrets/plugins/aws ./app/internal/rotation ./app/internal/tokenbox ./app/internal/credentials
       - name: Run shuffled tests with the race detector
         run: make race
       - name: Validate chart defaults and mounted credentials
         run: |
           helm lint --strict charts/authtranslator
-          helm template test charts/authtranslator --set existingSecret=proxy-secrets,redisAddressKey=redis-url,replicaCount=3,oauthRefreshStore=redis > "$RUNNER_TEMP/rendered.yaml"
+          helm template test charts/authtranslator --set existingSecret=proxy-secrets,redisAddressKey=redis-url,replicaCount=3,oauthRefreshStore=redis,oauthAccessCache=redis > "$RUNNER_TEMP/rendered.yaml"
           grep -Fq 'replicas: 3' "$RUNNER_TEMP/rendered.yaml"
+          grep -Fq -- '-oauth-access-cache' "$RUNNER_TEMP/rendered.yaml"
           grep -Fq -- '-oauth-refresh-store' "$RUNNER_TEMP/rendered.yaml"
           grep -Fq 'file:/run/authtranslator/redis-url' "$RUNNER_TEMP/rendered.yaml"
           helm template test charts/authtranslator --set oauthRefreshStore=file,oauthRefreshClaim=private-state > "$RUNNER_TEMP/file.yaml"
           grep -Fq 'file:/var/lib/authtranslator/oauth' "$RUNNER_TEMP/file.yaml"
           grep -Fq 'claimName: "private-state"' "$RUNNER_TEMP/file.yaml"
-          for invalid in redisAddressKey=redis-url oauthRefreshStore=redis oauthRefreshStore=file oauthRefreshClaim=unused; do
+          for invalid in redisAddressKey=redis-url oauthAccessCache=redis oauthAccessCache=file oauthRefreshStore=redis oauthRefreshStore=file oauthRefreshClaim=unused; do
             if helm template test charts/authtranslator --set "$invalid" >/dev/null 2>&1; then
               echo "accepted invalid settings $invalid"
               exit 1

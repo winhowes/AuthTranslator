@@ -17,7 +17,6 @@ import (
 	"github.com/winhowes/AuthTranslator/app/auth/plugins/jwt"
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	rotationstore "github.com/winhowes/AuthTranslator/app/internal/rotation"
-	"github.com/winhowes/AuthTranslator/app/metrics"
 )
 
 const (
@@ -50,6 +49,7 @@ type oauth2Params struct {
 	cache       credentials.Cache
 	rotation    *rotation
 	store       *rotationstore.Store
+	accessStore credentials.AccessStore
 }
 
 // OAuth2 obtains access tokens to attach to requests to a configured upstream.
@@ -60,11 +60,26 @@ func (p *oauth2Params) OutgoingFields() authplugins.OutgoingFields {
 	if p.rotation != nil {
 		fields.RefreshStore = p.store.Name()
 	}
+	if !p.SubjectTokenFromCaller {
+		fields.AccessCache = "memory"
+		if p.shareAccess() {
+			fields.AccessCache = "redis"
+		}
+	}
 	return fields
 }
 
 func (p *oauth2Params) SetRefreshStore(store *rotationstore.Store) {
 	p.store = store
+}
+
+func (p *oauth2Params) SetAccessStore(store credentials.AccessStore) {
+	p.accessStore = store
+}
+
+// A process-local rotation chain cannot safely be resumed by a peer.
+func (p *oauth2Params) shareAccess() bool {
+	return p.accessStore != nil && (p.rotation == nil || p.store != nil)
 }
 
 func (o *OAuth2) Name() string             { return "oauth2" }
@@ -239,15 +254,18 @@ func (o *OAuth2) AddAuth(ctx context.Context, r *http.Request, params any) error
 		return errors.New("invalid OAuth config")
 	}
 	var access string
-	if cfg.SubjectTokenFromCaller {
+	var err error
+	switch {
+	case cfg.SubjectTokenFromCaller:
 		// Never cache one caller's delegated access token for another caller.
-		token, err := fetchToken(ctx, cfg, "")
-		if err != nil {
-			return err
-		}
+		var token issuedToken
+		token, err = fetchToken(ctx, cfg, "")
 		access = token.accessToken
-	} else {
-		var err error
+	case cfg.shareAccess():
+		access, err = cfg.cache.GetShared(ctx, cfg.accessStore, func() (credentials.AccessGrant, error) {
+			return cfg.sharedGrant(ctx)
+		})
+	default:
 		access, err = cfg.cache.Get(ctx, func() (string, time.Time, error) {
 			var token issuedToken
 			var err error
@@ -258,9 +276,9 @@ func (o *OAuth2) AddAuth(ctx context.Context, r *http.Request, params any) error
 			}
 			return token.accessToken, token.exp, err
 		})
-		if err != nil {
-			return err
-		}
+	}
+	if err != nil {
+		return err
 	}
 	// Cancellation can race the final handoff, including on an uncached
 	// exchange. Never attach a token to a canceled request.
@@ -281,64 +299,17 @@ func (*OAuth2) Invalidate(r *http.Request, params any) {
 	cfg.cache.Invalidate(r.Header.Get(cfg.Header), cfg.Prefix)
 }
 
-func tokenRequest(ctx context.Context, cfg *oauth2Params, refreshToken string) (providerRequest, error) {
-	form := url.Values{}
-	form.Set("grant_type", cfg.GrantType)
-	if cfg.Scope != "" {
-		form.Set("scope", cfg.Scope)
+func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (issuedToken, error) {
+	grant, err := cfg.resolveGrant(ctx)
+	if err != nil {
+		return issuedToken{}, err
 	}
-	if len(cfg.Audience) != 0 {
-		form["audience"] = cfg.Audience
-	}
-	if len(cfg.Resource) != 0 {
-		form["resource"] = cfg.Resource
-	}
-	for k, v := range cfg.ExtraParams {
-		form.Set(k, v)
-	}
-	switch cfg.GrantType {
-	case "refresh_token":
-		form.Set("refresh_token", refreshToken)
-	case bearerGrant:
-		assertion, err := cfg.grantSigner.Sign(ctx, "")
-		if err != nil {
-			return providerRequest{}, errors.New("cannot sign OAuth grant assertion")
-		}
-		form.Set("assertion", assertion)
-	case exchangeGrant:
-		var token string
-		if cfg.SubjectTokenFromCaller {
-			var ok bool
-			token, ok = authplugins.VerifiedToken(ctx, metrics.Caller(ctx))
-			if !ok {
-				return providerRequest{}, authplugins.ErrCallerRequired
-			}
-		} else {
-			var err error
-			token, err = credential(ctx, cfg.SubjectToken, "subject_token")
-			if err != nil {
-				return providerRequest{}, err
-			}
-		}
-		form.Set("subject_token", token)
-		form.Set("subject_token_type", cfg.SubjectTokenType)
-		if cfg.ActorToken != "" {
-			actor, err := credential(ctx, cfg.ActorToken, "actor_token")
-			if err != nil {
-				return providerRequest{}, err
-			}
-			form.Set("actor_token", actor)
-			form.Set("actor_token_type", cfg.ActorTokenType)
-		}
-		if cfg.RequestedTokenType != "" {
-			form.Set("requested_token_type", cfg.RequestedTokenType)
-		}
-	}
-	return cfg.newRequest(ctx, cfg.TokenURL, form)
+	return grant.fetch(ctx, refreshToken)
 }
 
-func fetchToken(ctx context.Context, cfg *oauth2Params, refreshToken string) (issuedToken, error) {
-	exchange, err := tokenRequest(ctx, cfg, refreshToken)
+func (g *preparedGrant) fetch(ctx context.Context, refreshToken string) (issuedToken, error) {
+	cfg := g.cfg
+	exchange, err := g.request(ctx, refreshToken)
 	if err != nil {
 		return issuedToken{}, err
 	}

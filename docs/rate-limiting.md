@@ -45,7 +45,7 @@ A TLS URL looks like `rediss://proxy:password@cache.example.org:6379/3`. Supply 
 
 The proxy checks settings at startup and opens connections on demand. Restart to change the address, credentials or CA. Each operation has one deadline (`-redis-timeout`, default `5s`) covering setup and the command. **A runtime failure falls back to local limits** and logs `redis limiter failed, falling back to memory`. Check for this message on every replica.
 
-This fallback applies only to rate limits. By default, [OAuth refresh grants](oauth2.md#refresh-token-storage) use the same Redis server and require persistent storage. Use `-oauth-refresh-store memory` to keep Redis for counters alone.
+The same Redis server also [caches OAuth service tokens](oauth2.md#access-token-caching) and [stores refresh grants](oauth2.md#refresh-token-storage) by default. Refresh grants require persistent storage. To keep Redis for counters alone, set `-oauth-access-cache memory -oauth-refresh-store memory`.
 
 ### Permissions and keys
 

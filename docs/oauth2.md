@@ -134,8 +134,20 @@ For certificate-bound access tokens, configure the same certificate separately o
 ## Caching, rotation and failures
 
 - **Provider calls** time out after five seconds and reject redirects. Responses must be one UTF-8 JSON object up to 1 MiB with unique, case-sensitive names and valid Unicode. An outbound grant failure returns 502.
-- **Service tokens** are cached per plugin. The proxy counts [`expires_in`](https://www.rfc-editor.org/rfc/rfc6749#section-5.1) from the provider request, after local credential setup. It defaults to 60 seconds when omitted. One request refreshes on demand in the last 10% of the lifetime, capped at one minute. Others wait or cancel. A failed early refresh can use a still-valid token. An upstream 401 retires that token without replaying the request.
 - **Refresh grants** finish after submission even if the caller disconnects. A [replacement](https://www.rfc-editor.org/rfc/rfc6749#section-6) supersedes the previous refresh token even if the new access token fails validation. If the issuer omits the replacement, the current refresh token stays in use.
+
+### Access token caching
+
+**Set `-redis-addr-ref env:REDIS_URL` on every replica to share service tokens.** On a local miss, one replica obtains a token and the others reuse it. Warm requests skip Redis. Caller-delegated exchanges always bypass both caches.
+
+- **Scopes** match as [case-sensitive sets](https://www.rfc-editor.org/rfc/rfc6749#section-3.3). `scope: "write read"` and `scopes: [read, write]` share. `read`, `Read` and the issuer default each get their own entry.
+- **Grant details** must also match, including the endpoint, client credentials, assertion settings, subject, actor, audience, resources and extra parameters. Changing a credential selects a new entry on the next local miss.
+- **Lifetime** starts at the issuer request. [`expires_in`](https://www.rfc-editor.org/rfc/rfc6749#section-5.1) defaults to 60 seconds. Refresh happens on demand in the last 10% of the lifetime, capped at one minute. A failed early refresh can use a still-valid local token.
+- **Upstream 401** retires the matching local and shared entry without replaying the request. Other replicas keep their local copy until refresh or their own 401.
+
+`-oauth-access-cache auto` uses configured Redis or local memory. Use `redis` to require an address or `memory` to opt out. Refresh grants with memory-only rotation stay local. Run `-check` to see `oauth_access_cache` for each cacheable step.
+
+Redis holds encrypted, expiring entries under `authtranslator:v1:oauth:access:*`. Allow `GET`, `SET` with `PX` and `EVAL`, plus `SELECT` for a nonzero database. If Redis fails, the proxy logs `OAuth access cache unavailable` and can still obtain tokens subject to the refresh storage rules below.
 
 ## Refresh token storage
 
@@ -146,11 +158,11 @@ Keep the original `refresh_token` [secret reference](secret-backends.md) in your
 | `auto` (default) | Uses Redis if `-redis-addr` or `-redis-addr-ref` is set. Otherwise keeps replacements in memory. |
 | `redis` | Share one grant across replicas and restarts. Requires a [Redis address](rate-limiting.md#connecting-to-redis), for example `-redis-addr-ref env:REDIS_URL`. |
 | `file:/var/lib/authtranslator/oauth` | Survive restarts without Redis. Mount a private, writable, persistent directory. Processes on one host can share it with file locking and atomic rename. |
-| `memory` | Use Redis only for rate limits, or run without persistent state. Matching references share rotation across overlapping reloads. Use a separate grant per process and plan for restarts. |
+| `memory` | Keep refresh and access tokens for this grant in the process. Matching references share rotation across overlapping reloads. Use a separate grant per process and plan for restarts. |
 
-**Use the same store, token URL, client ID and original secret value on every replica.** Keep that secret available. AuthTranslator derives an encryption key from it, serializes refreshes across scopes and saves replacements without modifying your secret manager. Access tokens stay local.
+**Use the same store, token URL, client ID and original secret value on every replica.** Keep that secret available. AuthTranslator derives an encryption key from it, serializes refreshes across scopes and saves replacements without modifying your secret manager.
 
-**For Redis**, grant `GET`, `SET` and `EVAL` on `authtranslator:v1:oauth:*` plus `SELECT` for a nonzero database. Use one writable primary, [persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) and no eviction of these keys. They have no TTL. Remove retired records only after all users of the grant have stopped.
+**For Redis**, grant `GET`, `SET` and `EVAL` on `authtranslator:v1:oauth:*` plus `SELECT` for a nonzero database. Use one writable primary, [persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) and no eviction of refresh records. Only the refresh records have no TTL. Remove retired records only after all users of the grant have stopped.
 
 **If refresh fails**
 

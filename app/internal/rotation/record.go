@@ -1,16 +1,15 @@
 package rotation
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/hex"
+
+	"github.com/winhowes/AuthTranslator/app/internal/tokenbox"
 )
 
 // MaxRecord allows a refresh token as large as the entire OAuth response,
 // plus a state tag, nonce and authentication tag.
-const MaxRecord = (1 << 20) + 1 + 12 + 16
+const MaxRecord = (1 << 20) + 1 + tokenbox.Overhead
 
 // An encrypted empty payload is the unique claim for one POST. A ready
 // record carries the replacement, or just the tag to reuse the original
@@ -20,10 +19,7 @@ const (
 	interrupted byte = 2
 )
 
-type recordKey struct {
-	id   string
-	aead cipher.AEAD
-}
+type recordKey struct{ *tokenbox.Box }
 
 // Bind the key to the grant, independent of the secret reference, route,
 // requested scopes or replica. Replacing the configured token starts a new
@@ -35,32 +31,17 @@ func grantKey(endpoint, clientID, seed string) []byte {
 	return mac.Sum(nil)
 }
 
-func newRecordKey(key []byte) (*recordKey, error) {
-	defer clear(key)
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	id := sha256.Sum256(key)
-	aead, err := cipher.NewGCMWithRandomNonce(block)
-	return &recordKey{id: hex.EncodeToString(id[:]), aead: aead}, err
-}
-
-func (r *recordKey) seal(plain []byte) string {
-	return string(r.aead.Seal(nil, nil, plain, []byte(r.id)))
-}
-
 func (r *recordKey) ready(token string) string {
 	plain := append([]byte{ready}, token...)
 	defer clear(plain)
-	return r.seal(plain)
+	return r.Seal(plain)
 }
 
 func (r *recordKey) open(raw string) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
-	plain, err := r.aead.Open(nil, nil, []byte(raw), []byte(r.id))
+	plain, err := r.Open(raw)
 	if err != nil {
 		return "", ErrInvalid
 	}

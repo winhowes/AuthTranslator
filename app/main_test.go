@@ -2588,13 +2588,14 @@ func TestMainRefreshStore(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			var flags []string
+			var cache *miniredis.Miniredis
 			if mode == "redis" {
 				ca, key := generateTLSFiles(t)
 				pair, err := tls.LoadX509KeyPair(ca, key)
 				if err != nil {
 					t.Fatal(err)
 				}
-				cache, err := miniredis.RunTLS(&tls.Config{Certificates: []tls.Certificate{pair}})
+				cache, err = miniredis.RunTLS(&tls.Config{Certificates: []tls.Certificate{pair}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -2650,16 +2651,29 @@ func TestMainRefreshStore(t *testing.T) {
 				}
 			}
 			t.Run("replicas", func(t *testing.T) {
-				a, b := start(t, "read"), start(t, "write")
+				a, b, c := start(t, "read"), start(t, "write"), start(t, "read")
 				var wg sync.WaitGroup
-				for _, endpoint := range []string{a, b} {
+				for _, endpoint := range []string{a, b, c} {
 					wg.Go(func() { request(t, endpoint) })
 				}
 				wg.Wait()
 			})
 			t.Run("restart", func(t *testing.T) { request(t, start(t, "read")) })
-			if issued.Load() != 3 || forwarded.Load() != 6 {
-				t.Fatalf("expected three exchanges and six requests, got %d and %d", issued.Load(), forwarded.Load())
+			want := int32(4)
+			if cache != nil {
+				want = 2 // one exchange per requested scope, including after restart
+			}
+			if issued.Load() != want || forwarded.Load() != 8 {
+				t.Fatalf("expected %d exchanges and eight requests, got %d and %d", want, issued.Load(), forwarded.Load())
+			}
+			if cache != nil {
+				// Only the access entries expire. A fresh process must advance
+				// the original chain, even after both scoped tokens are gone.
+				cache.FastForward(time.Hour)
+				t.Run("expired", func(t *testing.T) { request(t, start(t, "read")) })
+				if issued.Load() != 3 || forwarded.Load() != 10 {
+					t.Fatal("failed to keep the rotated refresh token through access expiry")
+				}
 			}
 		})
 	}
@@ -2675,25 +2689,29 @@ func TestMainCheckRefreshStore(t *testing.T) {
         params: {token_url: https://example.org/token, refresh_token: "env:PRIVATE_REFRESH_SEED"}
 `)
 	for _, tc := range []struct {
-		args []string
-		name string
+		args         []string
+		name, access string
 	}{
-		{nil, "memory"},
-		{[]string{"-redis-addr", "127.0.0.1:1"}, "redis"},
-		{[]string{"-redis-addr", "127.0.0.1:1", "-oauth-refresh-store", "memory"}, "memory"},
-		{[]string{"-oauth-refresh-store", "file:" + state}, "file"},
+		{nil, "memory", "memory"},
+		{[]string{"-redis-addr", "127.0.0.1:1"}, "redis", "redis"},
+		{[]string{"-redis-addr", "127.0.0.1:1", "-oauth-access-cache", "memory"}, "redis", "memory"},
+		{[]string{"-redis-addr", "127.0.0.1:1", "-oauth-refresh-store", "memory"}, "memory", "memory"},
+		{[]string{"-oauth-refresh-store", "file:" + state}, "file", "memory"},
 	} {
 		cmd := runMainCmd(append([]string{"-check", "-config", cfg}, tc.args...)...)
 		body, err := cmd.CombinedOutput()
-		if err != nil || !bytes.Contains(body, []byte("oauth_refresh_store="+tc.name)) || bytes.Contains(body, []byte("PRIVATE_REFRESH_SEED")) || bytes.Contains(body, []byte(state)) {
+		if err != nil || !bytes.Contains(body, []byte("oauth_refresh_store="+tc.name)) ||
+			!bytes.Contains(body, []byte("oauth_access_cache="+tc.access)) || bytes.Contains(body, []byte("PRIVATE_REFRESH_SEED")) || bytes.Contains(body, []byte(state)) {
 			t.Fatalf("check failed for %s: %s %v", tc.name, body, err)
 		}
 	}
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Fatal("-check created OAuth refresh storage", err)
 	}
-	cmd := runMainCmd("-check", "-config", cfg, "-oauth-refresh-store", "redis")
-	if b, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(b, []byte("requires -redis-addr")) {
-		t.Fatalf("accepted missing Redis: %s", b)
+	for _, flag := range []string{"-oauth-refresh-store", "-oauth-access-cache"} {
+		cmd := runMainCmd("-check", "-config", cfg, flag, "redis")
+		if b, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(b, []byte("requires -redis-addr")) {
+			t.Fatalf("accepted missing Redis with %s: %s", flag, b)
+		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/winhowes/AuthTranslator/app/internal/credentials"
+	"github.com/winhowes/AuthTranslator/app/internal/tokenbox"
 )
 
 // Provider scopes private trust roots and client credentials to one
@@ -22,6 +23,7 @@ type Provider struct {
 	// TLSClient is nil without custom TLS. Otherwise it returns the same
 	// prepared client (or setup error) for this configuration snapshot.
 	TLSClient func() (*http.Client, error) `json:"-"`
+	tlsID     *string
 }
 
 // SecretRefs reports only the TLS material used by this endpoint.
@@ -49,31 +51,45 @@ func (c *Provider) ConfigureTLS(endpoint string) error {
 	}
 	// The editor validates references without loading them. The proxy
 	// prepares one client for this plugin before publishing the route.
+	c.tlsID = new(string)
 	c.TLSClient = sync.OnceValues(c.newTLSClient)
 	return nil
 }
 
 func (c Provider) newTLSClient() (*http.Client, error) {
 	cfg := &tls.Config{}
+	var rootsID, certID string
 	if c.TLSCA != "" {
-		roots, err := Roots(c.TLSCA)
+		roots, id, err := loadRoots(c.TLSCA)
 		if err != nil {
 			return nil, fmt.Errorf("provider: %w", err)
 		}
-		cfg.RootCAs = roots
+		cfg.RootCAs, rootsID = roots, id
 	}
 	if c.TLSCert != "" {
-		pair, err := ClientCertificate(c.TLSCert, c.TLSKey)
+		pair, id, err := loadClientCertificate(c.TLSCert, c.TLSKey)
 		if err != nil {
 			return nil, fmt.Errorf("provider: %w", err)
 		}
+		certID = id
 		cfg.Certificates = []tls.Certificate{pair}
 	}
+	*c.tlsID = string(tokenbox.Digest("OAuth provider TLS", rootsID, certID))
 	tr := &http.Transport{
 		Proxy: http.ProxyFromEnvironment, TLSClientConfig: cfg, ForceAttemptHTTP2: true,
 		IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: credentials.ProviderTimeout,
 	}
 	return &http.Client{Transport: ForOrigin(tr), Timeout: credentials.ProviderTimeout}, nil
+}
+
+// TLSIdentity identifies the trust and private key material used by this
+// client snapshot, independent of secret reference names.
+func (c *Provider) TLSIdentity() string {
+	if c.tlsID == nil {
+		return ""
+	}
+	_, _ = c.TLSClient()
+	return *c.tlsID
 }
 
 // PrepareProvider loads startup material during -check and reload. Direct

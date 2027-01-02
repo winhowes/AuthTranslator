@@ -12,6 +12,7 @@ import (
 	"time"
 
 	jose "github.com/golang-jwt/jwt/v5"
+	"github.com/winhowes/AuthTranslator/app/internal/tokenbox"
 	"github.com/winhowes/AuthTranslator/app/secrets"
 )
 
@@ -110,14 +111,45 @@ func NewSigner(refs []string, opts SigningOptions) (*Signer, error) {
 // Sign creates a unique compact JWS. subject, when nonempty, is supplied by
 // trusted caller-identification middleware, never by an arbitrary request header.
 func (s *Signer) Sign(ctx context.Context, subject string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	key, err := secrets.PrepareSecret(ctx, s.refs, func(material string) (any, error) {
-		return s.keys.get(s.method.Alg(), material, true, len(s.refs))
-	})
+	prepared, err := s.Prepare(ctx)
 	if err != nil {
 		return "", err
+	}
+	return prepared.Sign(subject)
+}
+
+// PreparedSigner pins one validated credential to an OAuth cache lookup
+// and any subsequent assertion. It never caches a signed assertion.
+type PreparedSigner struct {
+	signer   *Signer
+	key      any
+	material string
+}
+
+func (s *Signer) Prepare(ctx context.Context) (PreparedSigner, error) {
+	if err := ctx.Err(); err != nil {
+		return PreparedSigner{}, err
+	}
+	return secrets.PrepareSecret(ctx, s.refs, func(material string) (PreparedSigner, error) {
+		key, err := s.keys.get(s.method.Alg(), material, true, len(s.refs))
+		return PreparedSigner{signer: s, key: key, material: material}, err
+	})
+}
+
+// CacheIdentity includes the actual key, protected header and all static
+// claims, excluding only the per-assertion timestamps and random token ID.
+func (p PreparedSigner) CacheIdentity() string {
+	s := p.signer
+	if s == nil {
+		return ""
+	}
+	return string(tokenbox.Digest("OAuth signer", s.prefix, s.tail, s.subject, s.ttl.String(), p.material))
+}
+
+func (p PreparedSigner) Sign(subject string) (string, error) {
+	s, key := p.signer, p.key
+	if s == nil {
+		return "", errors.New("missing JWT signer")
 	}
 	now := time.Now()
 	var id [16]byte

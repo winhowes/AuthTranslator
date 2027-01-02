@@ -12,6 +12,13 @@
 {{- fail "redisAddressKey must name one key in the Secret" }}
 {{- end }}
 {{- end }}
+{{- $cache := .Values.oauthAccessCache }}
+{{- if not (has $cache (list "auto" "redis" "memory")) }}
+{{- fail "oauthAccessCache must be auto, redis or memory" }}
+{{- end }}
+{{- if and (eq $cache "redis") (not (or .Values.redisAddress .Values.redisAddressKey)) }}
+{{- fail "oauthAccessCache redis requires redisAddress or redisAddressKey" }}
+{{- end }}
 {{- $store := .Values.oauthRefreshStore }}
 {{- if not (has $store (list "auto" "redis" "memory" "file")) }}
 {{- fail "oauthRefreshStore must be auto, redis, memory or file" }}
@@ -79,6 +86,10 @@ spec:
             {{- if .Values.redisCA }}
             - "-redis-ca"
             - {{ .Values.redisCA | quote }}
+            {{- end }}
+            {{- if ne $cache "auto" }}
+            - "-oauth-access-cache"
+            - {{ $cache | quote }}
             {{- end }}
             {{- if ne $store "auto" }}
             - "-oauth-refresh-store"

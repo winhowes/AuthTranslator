@@ -24,7 +24,7 @@ variable "security_group_id" {
 }
 
 variable "redis_address" {
-  description = "Optional Redis host:port for distributed rate limiting"
+  description = "Optional Redis host:port for shared rate limits and OAuth tokens"
   type        = string
   default     = ""
 }

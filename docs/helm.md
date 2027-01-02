@@ -74,7 +74,7 @@ helm upgrade --install gateway charts/authtranslator \
 
 For authenticated Redis, put the complete `rediss://` URL in a key such as `redis-url` in the same Secret. Set `redisAddressKey: redis-url` and leave `redisAddress` empty. The chart uses `-redis-addr-ref file:/run/authtranslator/redis-url`. Set `redisCA` to a mounted CA path if required. For credential-free Redis on a trusted network, `redisAddress: redis://redis:6379/0` is also supported. See [Redis requirements](rate-limiting.md#connecting-to-redis).
 
-For [rotating OAuth grants](oauth2.md#refresh-token-storage), set `replicaCount` as needed. All replicas use configured Redis by default. Set `oauthRefreshStore: redis` to require it, or `memory` to use it only for counters.
+Set `replicaCount` as needed. Configured Redis shares [OAuth service tokens by grant and scope](oauth2.md#access-token-caching) and [refresh rotation](oauth2.md#refresh-token-storage). Set `oauthAccessCache: memory` to keep access tokens local. Set both `oauthAccessCache` and `oauthRefreshStore` to `memory` to use Redis only for counters.
 
 For restarts without Redis, set `oauthRefreshStore: file` and `oauthRefreshClaim` to an existing private claim writable by the container user. Use storage that supports file locks and atomic rename. Prefer Redis across nodes.
 

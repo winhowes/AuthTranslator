@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 
 	jose "github.com/golang-jwt/jwt/v5"
 	authplugins "github.com/winhowes/AuthTranslator/app/auth"
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	rotationstore "github.com/winhowes/AuthTranslator/app/internal/rotation"
 	"github.com/winhowes/AuthTranslator/app/metrics"
 	"github.com/winhowes/AuthTranslator/app/secrets"
@@ -956,9 +958,20 @@ func TestOAuth2SignedAssertions(t *testing.T) {
 	if !slices.Equal(cfg.(*oauth2Params).SecretRefs(), []string{"env:CLIENT_KEY", "env:GRANT_KEY"}) {
 		t.Fatal("assertion secrets not included")
 	}
+	access := accessRecords{}
+	cfg.(*oauth2Params).SetAccessStore(access.open)
 	r := &http.Request{Header: http.Header{}}
 	if err := plugin.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("Authorization") != "Bearer signed-flow" {
 		t.Fatal("signed assertion failed", err)
+	}
+	peer, err := plugin.ParseParams(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer.(*oauth2Params).SetAccessStore(access.open)
+	r.Header.Del("Authorization")
+	if err := plugin.AddAuth(t.Context(), r, peer); err != nil || r.Header.Get("Authorization") != "Bearer signed-flow" || calls != 1 {
+		t.Fatal("signed grant did not survive a change of replica", err)
 	}
 	m = map[string]any{
 		"token_url": endpoint, "client_id": "client", "client_auth": "client_secret_jwt", "client_secret": "env:GRANT_KEY",
@@ -973,6 +986,7 @@ func TestOAuth2SignedAssertions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		cfg.(*oauth2Params).SetAccessStore(access.open)
 		r.Header.Del("X-Access")
 		if err := plugin.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("X-Access") != "signed-flow" || calls != i+2 {
 			t.Fatalf("%s signed client auth failed: %v", alg, err)
@@ -1023,6 +1037,10 @@ func TestOAuth2TokenExchangeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.(*oauth2Params).SetAccessStore(func() credentials.AccessSession {
+		t.Fatal("delegated credential reached shared cache")
+		return nil
+	})
 	for _, token := range []string{"a", "b", "a"} {
 		r := &http.Request{Header: http.Header{}}
 		authplugins.SetVerifiedToken(r, cfg.(*oauth2Params), token, "same-id")
@@ -1040,7 +1058,13 @@ func TestOAuth2TokenExchangeIsolation(t *testing.T) {
 	if !slices.Equal(cfg.(*oauth2Params).SecretRefs(), []string{"env:WORKLOAD_TOKEN"}) {
 		t.Fatal("missing workload token reference")
 	}
+	access := accessRecords{}
 	for range 2 {
+		cfg, err = p.ParseParams(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.(*oauth2Params).SetAccessStore(access.open)
 		r := &http.Request{Header: http.Header{}}
 		if err := p.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get("Authorization") != "Bearer for-workload" {
 			t.Fatal("static subject exchange failed", err)
@@ -1780,12 +1804,17 @@ func TestStoredRefreshFailureAndRecovery(t *testing.T) {
 	}
 	cfg := parsed.(*oauth2Params)
 	cfg.SetRefreshStore(store)
+	access := accessRecords{}
+	cfg.SetAccessStore(access.open)
 	try := func(want int32, success bool) {
 		t.Helper()
 		r := &http.Request{Header: http.Header{}}
 		err := plugin.AddAuth(t.Context(), r, cfg)
 		if hits.Load() != want || (err == nil) != success {
 			t.Fatalf("hit %d: %v", hits.Load(), err)
+		}
+		if (len(access) != 0) != success {
+			t.Fatal("shared token publication did not follow durable commit")
 		}
 		if success && r.Header.Get("Authorization") != "Bearer committed" {
 			t.Fatal("used uncommitted token")
@@ -1927,5 +1956,232 @@ func TestStoredRefreshDispatchBoundaries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Sequential replicas with independent plugin and local cache lifetimes.
+type accessRecords map[string]string
+
+func (a accessRecords) open() credentials.AccessSession                     { return a }
+func (accessRecords) Close()                                                {}
+func (a accessRecords) Lookup(_ context.Context, id string) (string, error) { return a[id], nil }
+func (a accessRecords) Replace(_ context.Context, id, version, value string, _ time.Duration) (bool, error) {
+	raw := a[id]
+	if raw[:min(len(raw), credentials.AccessVersionSize)] != version {
+		return false, nil
+	}
+	if value == "" {
+		delete(a, id)
+	} else {
+		a[id] = value
+	}
+	return true, nil
+}
+
+func TestOAuthSharedAccessScopes(t *testing.T) {
+	resetCache()
+	t.Setenv("OAUTH_SECRET", "client-material")
+	t.Setenv("OAUTH_ALIAS", "client-material")
+	var requested []string
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requested = append(requested, r.PostFormValue("scope"))
+		// Issuers can report a narrower scope. That must not alias a
+		// separately requested set or the issuer's default.
+		return oauthResponse(fmt.Sprintf(`{"access_token":"result-%d","expires_in":600,"scope":"read"}`, len(requested))), nil
+	})})
+	plugin := OAuth2{}
+	store := accessRecords{}
+	request := func(overrides map[string]any, n int) (*oauth2Params, *http.Request) {
+		t.Helper()
+		params := map[string]any{"token_url": "https://issuer.example/token", "client_id": "jobs", "client_secret": "env:OAUTH_SECRET"}
+		maps.Copy(params, overrides)
+		parsed, err := plugin.ParseParams(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := parsed.(*oauth2Params)
+		cfg.SetAccessStore(store.open)
+		if cfg.OutgoingFields().AccessCache != "redis" {
+			t.Fatal("wrong cache mode")
+		}
+		r := &http.Request{Header: http.Header{}}
+		if err := plugin.AddAuth(t.Context(), r, cfg); err != nil || r.Header.Get(cfg.Header) != cfg.Prefix+fmt.Sprintf("result-%d", n) {
+			t.Fatalf("wanted result %d after %d exchanges: %v", n, len(requested), err)
+		}
+		return cfg, r
+	}
+	first, old := request(map[string]any{"scope": "write read"}, 1)
+	second, late := request(map[string]any{"scopes": []string{"read", "read", "write"}, "client_secret": "env:OAUTH_ALIAS", "header": "X-Credential", "prefix": "Token "}, 1)
+	request(map[string]any{"scope": "read"}, 2)
+	request(map[string]any{"scope": "Read"}, 3)
+	request(map[string]any{"scope": "write"}, 4)
+	request(nil, 5)
+	request(map[string]any{"scope": "read write"}, 1)
+	request(map[string]any{"scopes": []string{}}, 5)
+	if !slices.Equal(requested, []string{"write read", "read", "Read", "write", ""}) || len(store) != 5 {
+		t.Fatalf("wrong on-wire scopes or number of grants: %q", requested)
+	}
+	plugin.Invalidate(old, first)
+	request(map[string]any{"scope": "read write"}, 6)
+	plugin.Invalidate(late, second)
+	request(map[string]any{"scope": "write read"}, 6)
+	request(map[string]any{"scope": "read"}, 2)
+	if len(requested) != 6 {
+		t.Error("401 crossed scopes or removed a newer token")
+	}
+	for id, raw := range store {
+		for _, term := range []string{"client-material", "OAUTH_SECRET", "result-", "issuer.example", "write"} {
+			if strings.Contains(id, term) || strings.Contains(raw, term) {
+				t.Fatal("plaintext in cache")
+			}
+		}
+	}
+	t.Setenv("OAUTH_SECRET", "new-client-material")
+	secrets.ClearCache()
+	request(map[string]any{"scope": "read"}, 7)
+	request(map[string]any{"scope": "read", "client_secret": "env:OAUTH_ALIAS"}, 2)
+}
+
+func TestOAuthSharedGrantIdentity(t *testing.T) {
+	resetCache()
+	t.Cleanup(resetCache)
+	t.Setenv("OAUTH_SECRET", strings.Repeat("s", 64))
+	t.Setenv("OAUTH_ALT", strings.Repeat("t", 64))
+	t.Setenv("OAUTH_SHARED_SEED", "original")
+	t.Setenv("OAUTH_SAME_SEED", "original")
+	const endpoint = "https://issuer.example/token"
+	plugin := OAuth2{}
+	key := func(opts map[string]any) string {
+		t.Helper()
+		m := map[string]any{"token_url": endpoint, "client_id": "client", "client_secret": "env:OAUTH_SECRET"}
+		maps.Copy(m, opts)
+		parsed, err := plugin.ParseParams(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant, err := parsed.(*oauth2Params).sharedGrant(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(grant.Key)
+	}
+	distinct := func(base map[string]any, variants ...map[string]any) {
+		t.Helper()
+		seen := map[string]bool{key(base): true}
+		for i, opts := range variants {
+			variant := maps.Clone(base)
+			maps.Copy(variant, opts)
+			id := key(variant)
+			if seen[id] || len(id) != 32 {
+				t.Errorf("colliding grant variant %d", i)
+			}
+			seen[id] = true
+		}
+	}
+	distinct(map[string]any{},
+		map[string]any{"token_url": endpoint + "?tenant=A"}, map[string]any{"client_id": "another"},
+		map[string]any{"client_auth": "basic"}, map[string]any{"client_secret": "env:OAUTH_ALT"},
+		map[string]any{"audience": "service"}, map[string]any{"audience": []string{"service", "extra"}},
+		map[string]any{"resource": "urn:service"}, map[string]any{"resource": []string{"urn:service", "urn:extra"}},
+		map[string]any{"extra_params": map[string]string{"tenant": "x&region=z"}},
+		map[string]any{"extra_params": map[string]string{"tenant": "x", "region": "z"}},
+		map[string]any{"client_auth": "client_secret_jwt"},
+		map[string]any{"client_auth": "client_secret_jwt", "client_assertion": map[string]any{"audience": "issuer"}},
+		map[string]any{"refresh_token": "env:OAUTH_SHARED_SEED"}, map[string]any{"refresh_token": "env:OAUTH_ALT"})
+	if key(map[string]any{"refresh_token": "env:OAUTH_SHARED_SEED"}) != key(map[string]any{"refresh_token": "env:OAUTH_SAME_SEED"}) {
+		t.Fatal("refresh alias created a second entry")
+	}
+	distinct(map[string]any{"grant_type": "token_exchange", "subject_token": "env:OAUTH_SECRET"},
+		map[string]any{"subject_token": "env:OAUTH_ALT"}, map[string]any{"actor_token": "env:OAUTH_ALT"},
+		map[string]any{"actor_token": "env:OAUTH_SECRET"}, map[string]any{"subject_token_type": "urn:another"},
+		map[string]any{"actor_token": "env:OAUTH_ALT", "actor_token_type": "urn:actor"},
+		map[string]any{"requested_token_type": "urn:jwt"})
+	assertion := func(subject, ref string) map[string]any {
+		return map[string]any{"grant_type": "jwt_bearer", "assertion": map[string]any{"issuer": "issuer", "subject": subject, "secrets": []string{ref}}}
+	}
+	grant := assertion("worker", "env:OAUTH_SECRET")
+	distinct(grant, assertion("worker", "env:OAUTH_ALT"), assertion("other", "env:OAUTH_SECRET"))
+	if key(grant) != key(grant) {
+		t.Fatal("fresh assertion changed the grant identity")
+	}
+}
+
+func TestOAuthSharedGrantPreparationFailures(t *testing.T) {
+	resetCache()
+	t.Cleanup(resetCache)
+	t.Setenv("OAUTH_SEED", "original")
+	t.Setenv("OAUTH_KEY", strings.Repeat("k", 64))
+	plugin := OAuth2{}
+	parse := func(extra map[string]any) *oauth2Params {
+		m := map[string]any{"token_url": "https://issuer.example/token", "client_id": "client"}
+		maps.Copy(m, extra)
+		raw, err := plugin.ParseParams(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw.(*oauth2Params)
+	}
+	ctx := t.Context()
+	missing := "file:/nonexistent/secret"
+	client := parse(map[string]any{"client_secret": missing})
+	if _, err := client.sharedGrant(ctx); err == nil {
+		t.Fatal("used missing client secret")
+	}
+	refresh := parse(map[string]any{"refresh_token": missing})
+	if _, err := refresh.sharedGrant(ctx); err == nil {
+		t.Fatal("used missing refresh token")
+	}
+	broken := parse(map[string]any{"refresh_token": "env:OAUTH_SEED", "client_secret": missing})
+	broken.SetAccessStore(accessRecords{}.open)
+	if broken.OutgoingFields().AccessCache != "memory" {
+		t.Fatal("shared a memory-only refresh chain")
+	}
+	broken.SetRefreshStore(rotationstore.New("test", &interruptedStore{}))
+	if _, err := broken.refreshToken(ctx); err == nil {
+		t.Fatal("reserved with missing client secret")
+	}
+	signed := parse(map[string]any{"client_auth": "client_secret_jwt", "client_secret": "env:OAUTH_KEY"})
+	if _, err := signed.request(ctx, signed.TokenURL, url.Values{}, preparedClient{}); err == nil {
+		t.Fatal("sent an unsigned client assertion")
+	}
+	g := preparedGrant{cfg: &oauth2Params{GrantType: bearerGrant}, form: url.Values{}}
+	if _, err := g.request(ctx, ""); err == nil {
+		t.Fatal("sent an unsigned grant assertion")
+	}
+}
+
+func TestCachedAccessProvesRefreshGrantWasUsed(t *testing.T) {
+	resetCache()
+	t.Setenv("OAUTH_RESTART", "initial")
+	calls := 0
+	withTestClient(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return oauthResponse(`{"access_token":"granted","refresh_token":"replacement"}`), nil
+	})})
+	plugin := OAuth2{}
+	backend := &interruptedStore{}
+	access := accessRecords{}
+	newReplica := func() *oauth2Params {
+		raw, err := plugin.ParseParams(map[string]any{"token_url": "https://issuer.example/token", "refresh_token": "env:OAUTH_RESTART"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := raw.(*oauth2Params)
+		cfg.SetRefreshStore(rotationstore.New("test", backend))
+		cfg.SetAccessStore(access.open)
+		return cfg
+	}
+	r := &http.Request{Header: http.Header{}}
+	if err := plugin.AddAuth(t.Context(), r, newReplica()); err != nil {
+		t.Fatal(err)
+	}
+	peer := newReplica()
+	if err := plugin.AddAuth(t.Context(), r, peer); err != nil || calls != 1 {
+		t.Fatal("failed to reuse access token", err)
+	}
+	backend.record = ""
+	plugin.Invalidate(r, peer)
+	if err := plugin.AddAuth(t.Context(), &http.Request{Header: http.Header{}}, peer); !errors.Is(err, rotationstore.ErrInvalid) || calls != 1 {
+		t.Fatal("attempted to reuse the original grant after losing rotation state", calls, err)
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"math/rand/v2"
 	"time"
+
+	"github.com/winhowes/AuthTranslator/app/internal/tokenbox"
 )
 
 const (
@@ -43,12 +45,12 @@ func (s *Store) Reserve(ctx context.Context, endpoint, clientID, seed string, pr
 }
 
 func (s *Store) reserve(ctx context.Context, key []byte, seed string, prepare func(string) error) (*Reservation, error) {
-	record, err := newRecordKey(key)
+	box, err := tokenbox.New(key)
 	if err != nil {
 		return nil, err
 	}
 	backend, closeSession := s.open()
-	r := &Reservation{recordKey: record, store: s, backend: backend, closeSession: closeSession}
+	r := &Reservation{recordKey: &recordKey{box}, store: s, backend: backend, closeSession: closeSession}
 	if err := r.acquire(ctx, seed, prepare); err != nil {
 		closeSession()
 		return nil, err
@@ -83,7 +85,7 @@ func (r *Reservation) acquire(ctx context.Context, seed string, prepare func(str
 }
 
 func (r *Reservation) try(ctx context.Context, seed string, prepare func(string) error) (bool, error) {
-	owner, err := r.store.enter(r.id)
+	owner, err := r.store.enter(r.ID)
 	if err != nil || owner == nil {
 		return false, err
 	}
@@ -96,7 +98,7 @@ func (r *Reservation) try(ctx context.Context, seed string, prepare func(string)
 }
 
 func (r *Reservation) release() {
-	r.store.leave(r.id, r.owner)
+	r.store.leave(r.ID, r.owner)
 	r.owner = nil
 }
 
@@ -129,12 +131,12 @@ func (r *Reservation) claim(ctx context.Context, seed string, prepare func(strin
 	if r.store.closing.Load() {
 		return false, ErrStopping
 	}
-	r.write = &update{claim: r.seal(nil), ready: r.ready(replacement)}
+	r.write = &update{claim: r.Seal(nil), ready: r.ready(replacement)}
 	// Once we send the claim, a disconnect must not obscure whether
 	// it succeeded. Bound this part independently, like the POST and save.
 	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveLimit)
 	defer cancel()
-	swapped, err := swap(commit, r.backend, r.id, raw, r.write.claim)
+	swapped, err := swap(commit, r.backend, r.ID, raw, r.write.claim)
 	if err != nil {
 		// A lost reply may mean that the marker was installed. No provider
 		// request was sent, so it is safe to restore only our own marker.
@@ -142,23 +144,23 @@ func (r *Reservation) claim(ctx context.Context, seed string, prepare func(strin
 		return false, ErrStorage
 	}
 	// A lost race also confirms this grant has been initialized.
-	r.owner.seen = true
+	r.owner.seen.Store(true)
 	return swapped, nil
 }
 
 // Repair only our own unacknowledged transition. A later state always
 // wins, including an exchange that another replica has since claimed.
 func (r *Reservation) load(ctx context.Context) (string, error) {
-	raw, err := r.backend.Read(ctx, r.id)
+	raw, err := r.backend.Read(ctx, r.ID)
 	if err != nil {
 		return "", ErrStorage
 	}
 	g := r.owner
-	if raw == "" && g.seen {
+	if raw == "" && g.seen.Load() {
 		return "", ErrInvalid
 	}
 	if raw != "" {
-		g.seen = true
+		g.seen.Store(true)
 	}
 	if write := g.pending; write != nil {
 		if raw == write.claim {
@@ -189,7 +191,7 @@ func (r *Reservation) finish(ctx context.Context, replacement string, unknown bo
 	defer r.release()
 	defer r.closeSession()
 	if unknown {
-		r.write.ready = r.seal([]byte{interrupted})
+		r.write.ready = r.Seal([]byte{interrupted})
 	} else if replacement != "" {
 		r.write.ready = r.ready(replacement)
 	}
@@ -199,7 +201,7 @@ func (r *Reservation) finish(ctx context.Context, replacement string, unknown bo
 }
 
 func (r *Reservation) publish(ctx context.Context, write *update) error {
-	ok, err := swap(ctx, r.backend, r.id, write.claim, write.ready)
+	ok, err := swap(ctx, r.backend, r.ID, write.claim, write.ready)
 	if err != nil {
 		r.owner.pending = write
 		return err

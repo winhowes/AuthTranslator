@@ -76,7 +76,7 @@ func TestDurableRotation(t *testing.T) {
 		t.Fatal("incorrect storage description")
 	}
 	r := reserve(t, first, bootstrap)
-	original := backend.values[r.id]
+	original := backend.values[r.ID]
 	if len(original) == 0 {
 		t.Fatal("no reservation before submission")
 	}
@@ -86,12 +86,12 @@ func TestDurableRotation(t *testing.T) {
 	if err := r.Finish(ctx, second); err != nil {
 		t.Fatal(err)
 	}
-	value := backend.values[r.id]
-	if value == original || len(r.id) != 64 {
+	value := backend.values[r.ID]
+	if value == original || len(r.ID) != 64 {
 		t.Fatal("reservation was not completed")
 	}
 	for _, secret := range []string{issuer, "client", bootstrap, second} {
-		if strings.Contains(value+r.id, secret) {
+		if strings.Contains(value+r.ID, secret) {
 			t.Fatal("storage disclosed a secret or identifier")
 		}
 	}
@@ -118,19 +118,19 @@ func TestDurableRotation(t *testing.T) {
 			}
 			return nil
 		})
-		if err != nil || fresh.id == r.id {
+		if err != nil || fresh.ID == r.ID {
 			t.Fatal("grants collided", err)
 		}
 		if err := fresh.Finish(t.Context(), "updated"); err != nil {
 			t.Fatal(err)
 		}
-		backend.values[fresh.id] = value
+		backend.values[fresh.ID] = value
 		if _, err = first.Reserve(t.Context(), tc.endpoint, tc.client, tc.seed, nil); err != ErrInvalid {
 			t.Fatal("accepted state from another grant", err)
 		}
 	}
-	for _, bad := range []string{"truncated", value[1:], r.seal([]byte{99}), value[:len(value)-1] + string([]byte{value[len(value)-1] ^ 1})} {
-		backend.values[r.id] = bad
+	for _, bad := range []string{"truncated", value[1:], r.Seal([]byte{99}), value[:len(value)-1] + string([]byte{value[len(value)-1] ^ 1})} {
+		backend.values[r.ID] = bad
 		if _, err := first.Reserve(t.Context(), issuer, "client", bootstrap, nil); err != ErrInvalid {
 			t.Fatal("unsafe state accepted", err)
 		}
@@ -238,18 +238,18 @@ func TestRefreshWriteRecovery(t *testing.T) {
 		}
 		// Simulate a displaced owner, lost record and canceled retry.
 		stale := reserve(t, s, "last")
-		b.values[stale.id] = stale.seal([]byte{1})
+		b.values[stale.ID] = stale.Seal([]byte{1})
 		if err := stale.Finish(t.Context(), "wrong"); err != ErrConflict {
 			t.Fatal("overwrote a different owner", err)
 		}
-		delete(b.values, stale.id)
+		delete(b.values, stale.ID)
 		if _, err := s.Reserve(t.Context(), issuer, "client", bootstrap, nil); err != ErrInvalid {
 			t.Fatal("replayed a spent seed", err)
 		}
 		b.transient = 3
 		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 		defer cancel()
-		if _, err := swap(ctx, b, stale.id, "", "new"); err != ErrStorage {
+		if _, err := swap(ctx, b, stale.ID, "", "new"); err != ErrStorage {
 			t.Fatal("ignored retry deadline", err)
 		}
 	})
@@ -339,15 +339,46 @@ func TestRefreshSessionLifetime(t *testing.T) {
 		if err := r.Finish(t.Context(), "rotated"); err != nil || active.Load() != 0 {
 			t.Fatal("save leaked a connection", err)
 		}
-		previous := b.values[r.id]
+		previous := b.values[r.ID]
 		stopped := make(chan error, 1)
 		_, err := s.Reserve(t.Context(), issuer, "client", bootstrap, func(string) error {
 			go func() { stopped <- s.Shutdown(t.Context()) }()
 			synctest.Wait()
 			return nil
 		})
-		if err != ErrStopping || <-stopped != nil || active.Load() != 0 || b.values[r.id] != previous {
+		if err != ErrStopping || <-stopped != nil || active.Load() != 0 || b.values[r.ID] != previous {
 			t.Fatal("started an exchange while draining or leaked its connection", err)
 		}
 	})
+}
+
+func TestObservedGrantRequiresStoredState(t *testing.T) {
+	backend := &memoryBackend{}
+	peer := New("test", backend)
+	peer.Observe(issuer, "client", bootstrap)
+	if _, err := peer.Reserve(t.Context(), issuer, "client", bootstrap, nil); err != ErrInvalid {
+		t.Fatal("cached access hit did not rule out reusing a spent seed", err)
+	}
+	// A mismatched seed is independent. When the correct backend is back
+	// the observer can continue the chain with its actual successor.
+	if err := reserve(t, New("test", backend), bootstrap).Finish(t.Context(), "successor"); err != nil {
+		t.Fatal(err)
+	}
+	r := reserve(t, peer, "successor")
+	peer.Observe(issuer, "client", bootstrap)
+	if err := r.Finish(t.Context(), "newer"); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := peer.Reserve(t.Context(), issuer, "client", "new grant", func(credential string) error {
+		if credential != "new grant" {
+			t.Error("observation crossed grants")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.Finish(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
 }

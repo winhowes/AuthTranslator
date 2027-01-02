@@ -142,6 +142,9 @@ func (route *Integration) checkAuthentication(report *strings.Builder) bool {
 			continue
 		}
 		fields := writer.OutgoingFields()
+		if fields.AccessCache != "" {
+			fmt.Fprintf(report, "    outgoing_auth[%d] oauth_access_cache=%s\n", index, fields.AccessCache)
+		}
 		if fields.RefreshStore != "" {
 			fmt.Fprintf(report, "    outgoing_auth[%d] oauth_refresh_store=%s\n", index, fields.RefreshStore)
 		}
