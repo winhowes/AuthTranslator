@@ -23,6 +23,7 @@ type testAccessStore struct {
 	until         time.Time
 	reads, writes int
 	readErr       error
+	readOnly      bool
 	failWrite     int
 	loseReply     int
 	afterWrite    func()
@@ -46,7 +47,7 @@ func (s *testAccessStore) Replace(_ context.Context, id, version, value string, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.writes++
-	if s.writes == s.failWrite {
+	if s.readOnly || s.writes == s.failWrite {
 		return false, errors.New("cannot write")
 	}
 	if s.id != id || s.raw[:min(AccessVersionSize, len(s.raw))] != version {
@@ -398,5 +399,43 @@ func TestSharedTokenObservation(t *testing.T) {
 	get(peer)
 	if hits != 1 || calls != 1 {
 		t.Fatal("invalid data or a local hit counted as an authenticated shared hit")
+	}
+}
+
+func TestReadOnlyCacheDoesNotRestoreRejectedToken(t *testing.T) {
+	var c Cache
+	var s testAccessStore
+	calls := 0
+	get := func(want string) {
+		t.Helper()
+		got, err := s.get(t.Context(), &c, func() (string, time.Time, error) {
+			calls++
+			return fmt.Sprintf("token-%d", calls), time.Now().Add(time.Hour), nil
+		})
+		if err != nil || got != want {
+			t.Fatalf("got %q, want %q (%v)", got, want, err)
+		}
+	}
+	get("token-1")
+	s.readOnly = true
+	c.Invalidate("Bearer token-1", "Bearer ")
+	get("token-2")
+	c.Invalidate("Bearer token-2", "Bearer ")
+	s.readOnly = false
+	get("token-3")
+	if got, err := s.get(t.Context(), &Cache{}, nil); err != nil || got != "token-3" {
+		t.Fatal("failed to share a fresh credential after recovery", err)
+	}
+}
+
+func TestAmbiguousClaimDuringOutage(t *testing.T) {
+	s := testAccessStore{loseReply: 1}
+	s.afterWrite = func() { s.readErr = errors.New("offline") }
+	var local Cache
+	got, err := s.get(t.Context(), &local, func() (string, time.Time, error) {
+		return "local", time.Now().Add(time.Minute), nil
+	})
+	if err != nil || got != "local" || local.token.shared != nil || s.raw != "" {
+		t.Fatal("uncertain ownership stranded the claim or published a local token", err)
 	}
 }

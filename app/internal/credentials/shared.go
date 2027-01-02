@@ -138,11 +138,11 @@ func (f *sharedFill) get(ctx context.Context, fetch FetchToken) (cachedToken, er
 		}
 		if !busy {
 			claim := f.box.Seal(nil)
-			won, err := f.session.Replace(wait, f.box.ID, version, claim, fillLease)
-			// A lost reply can leave our marker installed. Complete or
-			// release it conditionally, even on cancellation. If Redis
-			// never accepted the write, only the local cache is filled.
-			if won || err != nil {
+			won, err := f.claim(wait, raw, version, claim)
+			if err != nil {
+				return fetchLive(wait, fetch)
+			}
+			if won {
 				return f.issue(wait, claim, fetch)
 			}
 		}
@@ -152,6 +152,28 @@ func (f *sharedFill) get(ctx context.Context, fetch FetchToken) (cachedToken, er
 		case <-time.After(delay/2 + rand.N(delay/2)):
 		}
 	}
+}
+
+// A failed write could mean a lost reply or a read-only replica. Only
+// publish when we own the marker. If the entry is unchanged, a local
+// fallback must preserve any earlier rejection of that entry.
+func (f *sharedFill) claim(ctx context.Context, prior, version, claim string) (bool, error) {
+	won, err := f.session.Replace(ctx, f.box.ID, version, claim, fillLease)
+	if err == nil {
+		return won, nil
+	}
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+	defer cancel()
+	current, readErr := f.session.Lookup(check, f.box.ID)
+	if readErr != nil {
+		// A canceled request should not strand waiters behind our lease.
+		_, _ = f.session.Replace(check, f.box.ID, claim[:AccessVersionSize], "", 0)
+		return false, err
+	}
+	if current == prior {
+		return false, err
+	}
+	return current == claim, nil
 }
 
 func fetchLive(ctx context.Context, fetch FetchToken) (cachedToken, error) {
