@@ -831,6 +831,32 @@ func TestPolicyRegexPaths(t *testing.T) {
 	}
 }
 
+func TestRegexAndExactValuesMatchOneArrayItem(t *testing.T) {
+	cons := RequestConstraint{BodyRegex: map[string]any{
+		"jobs": []any{map[string]any{"name": `build-\d+`, "active": true, "attempt": 2}},
+	}}
+	p := testPolicy(t, []CallRule{{Path: "/", Methods: map[string]RequestConstraint{"POST": cons}}})
+	for _, tc := range []struct {
+		items string
+		want  bool
+	}{
+		{`{"name":"build-7","active":true,"attempt":2}`, true},
+		{`{},{"name":"build-8","active":true,"attempt":2.0,"extra":true}`, true},
+		{`{"name":"build-7","active":false,"attempt":2},{"name":"test-7","active":true,"attempt":2}`, false},
+		{`{"name":"build-7","active":"true","attempt":2}`, false},
+		{`{"name":"build-7","active":true,"attempt":"2"}`, false},
+		{`{"name":"build-7","active":true,"attempt":3}`, false},
+	} {
+		r := newRequest("POST", "/", "application/json", []byte(`{"jobs":[`+tc.items+`]}`))
+		check := requestCheck{r: r}
+		_, allowed, _ := check.allowed(p, "a", "/", "POST")
+		denied, _ := check.denied(p, "a")
+		if allowed != tc.want || denied != tc.want {
+			t.Errorf("jobs %s: allow=%t deny=%t, want %t", tc.items, allowed, denied, tc.want)
+		}
+	}
+}
+
 func TestPolicyRegexForm(t *testing.T) {
 	p := testPolicy(t, []CallRule{{Path: "/", Methods: map[string]RequestConstraint{"POST": {
 		Body: map[string]any{"type": "job"}, BodyRegex: map[string]any{"region": "us|eu"},

@@ -1408,7 +1408,7 @@ func TestRegexRulesSurviveCapabilityEdits(t *testing.T) {
         POST:
           headers_regex: {X-Team: 'blue|red'}
           query_regex: {region: 'us-.*'}
-          body_regex: {tags: ['team\.\d+']}
+          body_regex: {tags: ['team\.\d+'], id: 9007199254740993, active: true, retired: null}
 `
 	if err := os.WriteFile(*file, []byte(doc), 0600); err != nil {
 		t.Fatal(err)
