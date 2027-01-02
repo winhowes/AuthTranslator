@@ -1,10 +1,14 @@
 package plugins
 
-import integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
+import (
+	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
+	"github.com/winhowes/AuthTranslator/internal/configfile"
+)
 
 // CallerConfig mirrors the server structure for CLI use.
 type CallerConfig struct {
-	ID           string             `json:"id" yaml:"id"`
+	ID           string             `json:"id,omitempty" yaml:"id,omitempty"`
+	IDRegex      configfile.Pattern `json:"id_regex,omitempty" yaml:"id_regex,omitempty"`
 	Capabilities []CapabilityConfig `json:"capabilities,omitempty" yaml:"capabilities,omitempty"`
 	Rules        Rules              `json:"rules,omitempty" yaml:"rules,omitempty"`
 }

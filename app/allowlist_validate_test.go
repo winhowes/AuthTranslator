@@ -359,9 +359,16 @@ func TestCompiledCallerOwnsMethodMap(t *testing.T) {
 }
 
 func TestMalformedInMemoryCapabilityFailsClosed(t *testing.T) {
-	c := map[string]CallerConfig{"*": {Capabilities: []integrationplugins.CapabilityConfig{{Name: "unknown"}}}}
-	if _, ok, reason := (&requestCheck{}).allowed("invalid", c, "alice", "/", "GET"); ok || reason != "invalid capability" {
-		t.Fatal("failed to validate a directly installed capability")
+	const name = "invalid-capability"
+	if err := SetAllowlist(name, []CallerConfig{{ID: "alice", Rules: []CallRule{}}}); err != nil {
+		t.Fatal(err)
+	}
+	c := CallerConfig{Capabilities: []integrationplugins.CapabilityConfig{{Name: "unknown"}}}
+	if err := SetAllowlist(name, []CallerConfig{c}); err == nil {
+		t.Fatal("accepted an invalid capability")
+	}
+	if got := GetAllowlist(name); len(got) != 1 || got[0].ID != "alice" {
+		t.Fatal("invalid capability replaced the active grants")
 	}
 }
 
@@ -428,7 +435,7 @@ func TestQualifiedServiceCapability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules := policy["slack-prod"]["worker"].Rules
+	rules := policy["slack-prod"].named["worker"].Rules
 	if len(policy) != 1 || len(rules) != 1 || rules[0].Path != "/api/chat.postMessage" || rules[0].Methods["POST"].Body["channel"] != "C123" {
 		t.Fatalf("unexpected grant %+v", policy)
 	}
@@ -530,4 +537,76 @@ func FuzzRuleAlternatives(f *testing.F) {
 			t.Fatalf("duplicate = %t, got %v", duplicate, err)
 		}
 	})
+}
+
+func TestBothPoliciesRejectInvalidPatterns(t *testing.T) {
+	const secret = "private-value["
+	rule := func(c RequestConstraint) CallRule {
+		return CallRule{Path: "/", Methods: map[string]RequestConstraint{"POST": c}}
+	}
+	with := func(c RequestConstraint) []CallerConfig {
+		return []CallerConfig{{Rules: []CallRule{rule(c)}}}
+	}
+	for _, tc := range []struct {
+		name    string
+		callers []CallerConfig
+	}{
+		{"id_regex", []CallerConfig{{IDRegex: secret, Rules: []CallRule{}}}},
+		{"both IDs", []CallerConfig{{ID: "literal", IDRegex: "group", Rules: []CallRule{}}}},
+		{"duplicate group", []CallerConfig{{IDRegex: "group", Rules: []CallRule{}}, {IDRegex: "group", Rules: []CallRule{}}}},
+		{"both paths", []CallerConfig{{Rules: []CallRule{{Path: "/", PathRegex: ".*", Methods: rule(RequestConstraint{}).Methods}}}}},
+		{"path_regex", []CallerConfig{{Rules: []CallRule{{PathRegex: secret, Methods: rule(RequestConstraint{}).Methods}}}}},
+		{"duplicate regex", []CallerConfig{{Rules: []CallRule{{PathRegex: ".*", Methods: rule(RequestConstraint{}).Methods}, {PathRegex: ".*", Methods: rule(RequestConstraint{}).Methods}}}}},
+		{"headers_regex", with(RequestConstraint{HeadersRegex: map[string]string{"X-Test": secret}})},
+		{"invalid header", with(RequestConstraint{HeadersRegex: map[string]string{"Invalid header": "yes"}})},
+		{"duplicate header", with(RequestConstraint{HeadersRegex: map[string]string{"x-team": "x", "X-Team": "y"}})},
+		{"query_regex", with(RequestConstraint{QueryRegex: map[string]string{"team": secret}})},
+		{"body_regex", with(RequestConstraint{BodyRegex: map[string]any{"team": map[string]any{"role": []any{secret}}}})},
+		{"non-string", with(RequestConstraint{BodyRegex: map[string]any{"team": 123}})},
+		{"null", with(RequestConstraint{BodyRegex: map[string]any{"team": nil}})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blocked := make([]DenylistCaller, len(tc.callers))
+			for i, c := range tc.callers {
+				blocked[i] = DenylistCaller{ID: c.ID, IDRegex: c.IDRegex, Rules: c.Rules}
+			}
+			_, a := buildAllowlist("demo", tc.callers)
+			_, d := buildDenylist("demo", blocked)
+			for _, err := range []error{a, d} {
+				if err == nil || strings.Contains(err.Error(), secret) {
+					t.Errorf("expected a redacted validation error, got %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestRegexAndLiteralRulesAreDistinct(t *testing.T) {
+	methods := map[string]RequestConstraint{"GET": {}}
+	_, err := buildAllowlist("demo", []CallerConfig{
+		{ID: "group.*", Rules: []CallRule{
+			{Path: "jobs.*", Methods: methods},
+			{PathRegex: "jobs.*", Methods: methods},
+			{PathRegex: "jobs.*/", Methods: methods},
+		}},
+		{IDRegex: "group.*", Rules: []CallRule{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRegexCapabilitySelector(t *testing.T) {
+	grant := integrationplugins.CapabilityConfig{Name: "slack.post_channels", Params: map[string]any{"channels": []any{"C123"}}}
+	p, err := buildAllowlist("slack-prod", []CallerConfig{{IDRegex: "bot-[a-z]+", Capabilities: []integrationplugins.CapabilityConfig{grant}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := requestCheck{}
+	if cons, ok, _ := check.allowed(p, "bot-green", "/api/chat.postMessage", "POST"); !ok || cons.Body["channel"] != "C123" {
+		t.Fatal("missing generated group constraint")
+	}
+	if _, ok, _ := check.allowed(p, "bot-123", "/api/chat.postMessage", "POST"); ok {
+		t.Fatal("a non-matching caller got the generated grant")
+	}
 }

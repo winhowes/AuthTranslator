@@ -67,16 +67,16 @@ func chainNames(chain []AuthPluginConfig) string {
 	return strings.Join(names, ",")
 }
 
-func policyCount[T any](callers map[string]T) string {
+func policyCount(callers *policy) string {
 	if callers == nil {
 		return "off"
 	}
-	return strconv.Itoa(len(callers))
+	return strconv.Itoa(len(callers.callers))
 }
 
-func hasNamedCallers[T any](callers map[string]T) bool {
-	for id := range callers {
-		if id != "*" {
+func hasNamedCallers(callers *policy) bool {
+	for _, c := range callers.entries() {
+		if c.ID != "*" {
 			return true
 		}
 	}
@@ -87,7 +87,7 @@ func (c *preparedConfig) describeRoute(report *strings.Builder, name string) {
 	route := c.routes[name]
 	allow := c.allow[name]
 	allowed := policyCount(allow)
-	if allow != nil && len(allow) == 0 {
+	if allow != nil && len(allow.callers) == 0 {
 		allowed = "block-all"
 	}
 	fmt.Fprintf(report, "  %s  incoming=%s  outgoing=%s  allowlist=%s  denylist=%s\n",

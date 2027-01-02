@@ -19,7 +19,7 @@ import (
 
 func TestAllowlist(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +75,7 @@ func TestAllowlist(t *testing.T) {
 
 func TestFindConstraintExpandsCallerAndWildcardCapabilities(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	orig := integrationplugins.AllCapabilities()
@@ -121,9 +121,9 @@ func TestFindConstraintExpandsCallerAndWildcardCapabilities(t *testing.T) {
 	}
 }
 
-func TestFindConstraintExpandsCapabilitiesOnLookup(t *testing.T) {
+func TestFindConstraintUsesCompiledCapabilities(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	orig := integrationplugins.AllCapabilities()
@@ -144,8 +144,10 @@ func TestFindConstraintExpandsCapabilitiesOnLookup(t *testing.T) {
 		}
 	})
 
+	calls := 0
 	integrationplugins.RegisterCapability("lookup", "cap", integrationplugins.CapabilitySpec{
 		Generate: func(map[string]interface{}) ([]integrationplugins.CallRule, error) {
+			calls++
 			return []integrationplugins.CallRule{{
 				Path:    "/capability",
 				Methods: map[string]integrationplugins.RequestConstraint{" get ": {}},
@@ -153,17 +155,13 @@ func TestFindConstraintExpandsCapabilitiesOnLookup(t *testing.T) {
 		},
 	})
 
-	allowlists.Lock()
-	allowlists.m["lookup"] = map[string]CallerConfig{
-		"direct": {
-			ID:           "direct",
-			Capabilities: []integrationplugins.CapabilityConfig{{Name: "cap"}},
-		},
-		"*": {
-			Capabilities: []integrationplugins.CapabilityConfig{{Name: "cap"}},
-		},
+	capabilities := []integrationplugins.CapabilityConfig{{Name: "cap"}}
+	if err := SetAllowlist("lookup", []CallerConfig{{ID: "direct", Capabilities: capabilities}, {Capabilities: capabilities}}); err != nil {
+		t.Fatal(err)
 	}
-	allowlists.Unlock()
+	if calls != 2 {
+		t.Fatalf("generated %d grants before lookup, want 2", calls)
+	}
 
 	integ := &Integration{Name: "lookup"}
 	if _, ok := findConstraint(integ, "direct", "/capability", http.MethodGet); !ok {
@@ -172,11 +170,14 @@ func TestFindConstraintExpandsCapabilitiesOnLookup(t *testing.T) {
 	if _, ok := findConstraint(integ, "other", "/capability", http.MethodGet); !ok {
 		t.Fatal("expected capability expansion for wildcard during lookup")
 	}
+	if calls != 2 {
+		t.Fatal("lookup regenerated capabilities")
+	}
 }
 
 func TestSetAllowlistIndexing(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	if err := SetAllowlist("idx", []CallerConfig{{ID: "id"}, {}}); err != nil {
@@ -185,8 +186,8 @@ func TestSetAllowlistIndexing(t *testing.T) {
 
 	allowlists.RLock()
 	callers := allowlists.m["idx"]
-	_, haveID := callers["id"]
-	_, haveWildcard := callers["*"]
+	_, haveID := callers.named["id"]
+	_, haveWildcard := callers.named["*"]
 	allowlists.RUnlock()
 
 	if !haveID || !haveWildcard {
@@ -196,7 +197,7 @@ func TestSetAllowlistIndexing(t *testing.T) {
 
 func TestGetAllowlistCaseInsensitive(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	if err := SetAllowlist("MiXeD", []CallerConfig{{ID: "caller"}}); err != nil {
@@ -211,7 +212,7 @@ func TestGetAllowlistCaseInsensitive(t *testing.T) {
 
 func TestFindConstraintWildcard(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	if err := SetAllowlist("fc", []CallerConfig{
@@ -239,7 +240,7 @@ func TestFindConstraintWildcard(t *testing.T) {
 
 func TestFindConstraintWildcardFallbackSemantics(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	if err := SetAllowlist("fc-fallback", []CallerConfig{
@@ -271,7 +272,7 @@ func TestFindConstraintWildcardFallbackSemantics(t *testing.T) {
 
 func TestSetAllowlistDuplicateCaller(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	err := SetAllowlist("dup", []CallerConfig{{ID: "a"}, {ID: "a"}})
@@ -282,7 +283,7 @@ func TestSetAllowlistDuplicateCaller(t *testing.T) {
 
 func TestSetAllowlistDuplicateRule(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	callers := []CallerConfig{{
@@ -300,7 +301,7 @@ func TestSetAllowlistDuplicateRule(t *testing.T) {
 
 func TestFindMatchingConstraintTriesAlternateConstraints(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	if _, ok, reason := findMatchingConstraint(&Integration{Name: "missing"}, "*", "/post", http.MethodPost, httptest.NewRequest(http.MethodPost, "http://missing/post", nil)); ok || reason != "" {
@@ -333,7 +334,7 @@ func TestFindMatchingConstraintTriesAlternateConstraints(t *testing.T) {
 
 func TestSetAllowlistMethodNormalization(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	if err := SetAllowlist("case", []CallerConfig{{ID: "*", Rules: []CallRule{{Path: "/ok", Methods: map[string]RequestConstraint{" get ": {}}}}}}); err != nil {
@@ -348,7 +349,7 @@ func TestSetAllowlistMethodNormalization(t *testing.T) {
 
 func TestSetAllowlistSkipsEmptyMethod(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	if err := SetAllowlist("emptymethod", []CallerConfig{{
@@ -368,7 +369,7 @@ func TestSetAllowlistSkipsEmptyMethod(t *testing.T) {
 	callers := allowlists.m["emptymethod"]
 	allowlists.RUnlock()
 
-	rules := callers["*"].Rules
+	rules := callers.named["*"].Rules
 	if len(rules) != 1 {
 		t.Fatalf("expected one rule, got %d", len(rules))
 	}
@@ -409,7 +410,7 @@ func TestValidateRequestReasonFormMismatch(t *testing.T) {
 
 func TestConstraintFailureHeader(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -457,7 +458,7 @@ func TestConstraintFailureHeader(t *testing.T) {
 
 func TestFindConstraintCapability(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	// save and restore capability registry
@@ -605,10 +606,10 @@ func TestRequestPolicySnapshot(t *testing.T) {
 	if !check.bodyRead || check.jsonBody["channel"] != "one" {
 		t.Fatal("expected parsed JSON")
 	}
-	if _, ok, reason := check.allowed(name, cfg.allow, "alice", "/post", "post"); !ok {
+	if _, ok, reason := check.allowed(cfg.allow, "alice", "/post", "post"); !ok {
 		t.Fatalf("expected policy match: %s", reason)
 	}
-	if _, ok, _ := check.allowed(name, cfg.allow, "bob", "/post", "POST"); ok {
+	if _, ok, _ := check.allowed(cfg.allow, "bob", "/post", "POST"); ok {
 		t.Fatal("wrong caller allowed")
 	}
 }
@@ -744,5 +745,64 @@ func TestResponseGrants(t *testing.T) {
 		if allowed != tc.allowed {
 			t.Errorf("grant %+v: %s", tc, reason)
 		}
+	}
+}
+
+func TestRegexSnapshotIndependence(t *testing.T) {
+	const name = "regex-snapshot"
+	if err := AddIntegration(&Integration{Name: name, Destination: "https://example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteIntegration(name) })
+	original := func() []CallRule {
+		return []CallRule{{PathRegex: "/job/.*", Methods: map[string]RequestConstraint{"POST": {
+			HeadersRegex: map[string]string{"X-Region": "eu|us"},
+			QueryRegex:   map[string]string{"zone": "eu|us"},
+			BodyRegex:    map[string]any{"nested": map[string]any{"tags": []any{"a|b"}}},
+		}}}}
+	}
+	rules := original()
+	if err := SetAllowlist(name, []CallerConfig{{IDRegex: "worker-.*", Rules: rules}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetDenylist(name, []DenylistCaller{{IDRegex: "worker-.*", Rules: rules}}); err != nil {
+		t.Fatal(err)
+	}
+	change := func(rules []CallRule) {
+		rules[0].PathRegex = "bad"
+		cons := rules[0].Methods["POST"]
+		cons.HeadersRegex["X-Region"] = "bad"
+		delete(cons.QueryRegex, "zone")
+		cons.BodyRegex["nested"].(map[string]any)["tags"].([]any)[0] = "bad"
+	}
+	change(rules)
+	for range 2 {
+		allow, deny := GetAllowlist(name), GetDenylist(name)
+		if allow[0].IDRegex != "worker-.*" || deny[0].IDRegex != "worker-.*" || allow[0].ID != "" || deny[0].ID != "" {
+			t.Fatal("selector lost")
+		}
+		for _, snapshot := range [][]CallRule{allow[0].Rules, deny[0].Rules} {
+			if !reflect.DeepEqual(snapshot, original()) {
+				t.Fatalf("snapshot changed: %+v", snapshot)
+			}
+			change(snapshot)
+		}
+	}
+	r := newRequest("POST", "/job/3?zone=us", "application/json", []byte(`{"nested":{"tags":["b"]}}`))
+	r.Header.Set("X-Region", "eu")
+	cfg := configForRequest(name)
+	check := requestCheck{r: r}
+	if _, ok, _ := check.allowed(cfg.allow, "worker-2", r.URL.Path, r.Method); !ok {
+		t.Fatal("lost grant")
+	}
+	if ok, _ := check.denied(cfg.deny, "worker-2"); !ok {
+		t.Fatal("lost denial")
+	}
+}
+
+func TestInvalidRegexDoesNotMatch(t *testing.T) {
+	c := RequestConstraint{QueryRegex: map[string]string{"foo": "["}}
+	if ok, why := validateRequestReason(httptest.NewRequest("GET", "/", nil), c); ok || !strings.Contains(why, "query_regex") {
+		t.Fatal("invalid pattern did not produce a query diagnostic", why)
 	}
 }

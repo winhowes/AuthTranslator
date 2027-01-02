@@ -91,21 +91,54 @@ func listCaps(args []string) bool {
 	return true
 }
 
-func validTarget(integration, caller string) bool {
-	if integration == "" {
-		fmt.Fprintln(os.Stderr, "invalid -integration, use letters A-Z or a-z, digits, dots, hyphens and underscores")
+type callerSelector struct {
+	id, pattern string
+}
+
+func selector(c plugins.CallerConfig) callerSelector {
+	if c.ID == "" && c.IDRegex == "" {
+		return callerSelector{id: "*"}
+	}
+	return callerSelector{id: c.ID, pattern: string(c.IDRegex)}
+}
+
+func (s callerSelector) validate() error {
+	if s.pattern != "" {
+		if _, err := configfile.CompilePattern(s.pattern); s.id != "" || err != nil {
+			return fmt.Errorf("use a valid -caller-regex without -caller")
+		}
+	} else if s.id != "*" && !authplugins.ValidCallerID(s.id) {
+		return fmt.Errorf("invalid -caller, remove surrounding spaces and control characters")
+	}
+	return nil
+}
+
+// Removing the final grant must not expose a lower-priority grant.
+// Matching regex groups are peers, so they only shadow the wildcard.
+func (s callerSelector) shadows(callers []plugins.CallerConfig) bool {
+	if s.id == "*" {
 		return false
 	}
-	if caller != "*" && !authplugins.ValidCallerID(caller) {
-		fmt.Fprintln(os.Stderr, "invalid -caller, remove surrounding spaces and control characters")
-		return false
+	for _, c := range callers {
+		other := selector(c)
+		if other.id == "*" {
+			return true
+		}
+		if s.id != "" && other.pattern != "" {
+			// readEntries validated every selector before editing.
+			re, _ := configfile.CompilePattern(other.pattern)
+			if re.MatchString(s.id) {
+				return true
+			}
+		}
 	}
-	return true
+	return false
 }
 
 type grantEdit struct {
-	integration, caller, capability string
-	groups                          []string
+	integration, capability string
+	caller                  callerSelector
+	groups                  []string
 }
 
 func parseEdit(command string, args []string) (grantEdit, bool) {
@@ -116,7 +149,8 @@ func parseEdit(command string, args []string) (grantEdit, bool) {
 		fs.PrintDefaults()
 	}
 	fs.StringVar(&edit.integration, "integration", "", "integration name")
-	fs.StringVar(&edit.caller, "caller", "", "caller ID")
+	fs.StringVar(&edit.caller.id, "caller", "", "caller ID")
+	fs.StringVar(&edit.caller.pattern, "caller-regex", "", "whole caller ID pattern, instead of -caller")
 	fs.StringVar(&edit.capability, "capability", "", "capability name, e.g. post_as or slack.post_as for a named route")
 	if command == "add" {
 		fs.Func("params", "comma-separated key=value pairs, repeat for multiple grants", func(group string) error {
@@ -125,14 +159,22 @@ func parseEdit(command string, args []string) (grantEdit, bool) {
 		})
 	}
 	fs.Parse(args)
-	if fs.NArg() != 0 || edit.integration == "" || edit.caller == "" || edit.capability == "" {
-		fmt.Println("-integration, -caller and -capability required, no positional arguments allowed")
+	if fs.NArg() != 0 || edit.integration == "" || (edit.caller == callerSelector{}) || edit.capability == "" {
+		fmt.Println("-integration, -capability and either -caller or -caller-regex required, no positional arguments allowed")
 		fs.Usage()
 		return edit, false
 	}
 	edit.integration = endpoint.IntegrationName(edit.integration)
 	edit.capability = plugins.CapabilityName(edit.integration, edit.capability)
-	return edit, validTarget(edit.integration, edit.caller)
+	if edit.integration == "" {
+		fmt.Fprintln(os.Stderr, "invalid -integration, use letters A-Z or a-z, digits, dots, hyphens and underscores")
+		return edit, false
+	}
+	if err := edit.caller.validate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return edit, false
+	}
+	return edit, true
 }
 
 // A capability can occur multiple times with different resource limits.
@@ -195,25 +237,18 @@ func addEntry(args []string) bool {
 	// find caller
 	var callerCfg *plugins.CallerConfig
 	for i := range entry.Callers {
-		if callerID(entry.Callers[i]) == edit.caller {
+		if selector(entry.Callers[i]) == edit.caller {
 			callerCfg = &entry.Callers[i]
 			break
 		}
 	}
 	if callerCfg == nil {
-		entry.Callers = append(entry.Callers, plugins.CallerConfig{ID: edit.caller})
+		entry.Callers = append(entry.Callers, plugins.CallerConfig{ID: edit.caller.id, IDRegex: configfile.Pattern(edit.caller.pattern)})
 		callerCfg = &entry.Callers[len(entry.Callers)-1]
 	}
 	edit.replace(callerCfg, grants)
 	saveEntries(entries)
 	return true
-}
-
-func callerID(c plugins.CallerConfig) string {
-	if c.ID == "" {
-		return "*"
-	}
-	return c.ID
 }
 
 func readEntries(create bool) ([]plugins.AllowlistEntry, error) {
@@ -228,10 +263,10 @@ func readEntries(create bool) ([]plugins.AllowlistEntry, error) {
 			return nil, fmt.Errorf("entry %d needs a unique, valid integration name and a callers list", i)
 		}
 		names[name] = true
-		seen := make(map[string]bool, len(entry.Callers))
+		seen := make(map[callerSelector]bool, len(entry.Callers))
 		for _, caller := range entry.Callers {
-			id := callerID(caller)
-			if seen[id] || (id != "*" && !authplugins.ValidCallerID(id)) {
+			id := selector(caller)
+			if seen[id] || id.validate() != nil {
 				return nil, fmt.Errorf("invalid or duplicate caller in %s", name)
 			}
 			seen[id] = true
@@ -372,18 +407,14 @@ func removeEntry(args []string) bool {
 		}
 		for ci := range entry.Callers {
 			c := &entry.Callers[ci]
-			if callerID(*c) != edit.caller {
+			if selector(*c) != edit.caller {
 				continue
 			}
 			if !edit.replace(c, nil) {
 				return true
 			}
 			if len(c.Capabilities) == 0 && c.Rules == nil {
-				wildcard := slices.ContainsFunc(entry.Callers, func(other plugins.CallerConfig) bool {
-					return callerID(other) == "*"
-				})
-				if edit.caller != "*" && wildcard {
-					// Removing the caller would grant the wildcard's permissions.
+				if edit.caller.shadows(entry.Callers) {
 					c.Rules = plugins.Rules{}
 				} else {
 					// An explicit empty caller list still protects this integration.

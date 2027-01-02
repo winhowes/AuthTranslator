@@ -270,3 +270,62 @@ func FuzzPolicyNumberRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+func TestPatternSelector(t *testing.T) {
+	var c struct{ Pattern Pattern }
+	if err := Decode(strings.NewReader("pattern: 'workers-[0-9]+'"), &c); err != nil || c.Pattern != "workers-[0-9]+" {
+		t.Fatal(c, err)
+	}
+	for _, doc := range []string{"pattern: ''", "pattern: null"} {
+		if err := Decode(strings.NewReader(doc), &c); err == nil {
+			t.Errorf("accepted an empty selector %q", doc)
+		}
+	}
+}
+
+func TestCompilePattern(t *testing.T) {
+	for _, tc := range []struct{ pattern, yes, no string }{
+		{`get|put`, "get", "get-all"},
+		{`get|put`, "put", "output"},
+		{`(?m)^get$`, "get", "get\nput"},
+		{`(?i)one(?-i)Two`, "ONETwo", "ONETWO"},
+		{`\Q.*`, ".*", "anything"},
+		{`[[:digit:]]+\p{L}`, "42π", "42!!"},
+		{``, "", "a"},
+	} {
+		re, err := CompilePattern(tc.pattern)
+		if err != nil || !re.MatchString(tc.yes) || re.MatchString(tc.no) {
+			t.Errorf("pattern %q compiled to %v, error %v", tc.pattern, re, err)
+		}
+	}
+	for _, expr := range []string{`x)|(?:y`, `(?=x)`, `(a)\1`, "["} {
+		if _, err := CompilePattern(expr); err == nil {
+			t.Errorf("accepted malformed or unsupported pattern %q", expr)
+		}
+	}
+}
+
+func TestFieldValues(t *testing.T) {
+	var c struct{ Query FieldValues }
+	const doc = `query:
+  name: 'value.*'
+  size: "001"
+  repeated: [a, b, b]
+  required: []
+  empty: ''
+  mode: &mode csv
+  copy: *mode
+`
+	if err := Decode(strings.NewReader(doc), &c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(c.Query)
+	if err != nil || string(got) != `{"copy":["csv"],"empty":[""],"mode":["csv"],"name":["value.*"],"repeated":["a","b","b"],"required":[],"size":["001"]}` {
+		t.Fatalf("unexpected exact values %s, %v", got, err)
+	}
+	for _, bad := range []string{"null", "[null]", "[a, [b]]", "{object: value}"} {
+		if err := Decode(strings.NewReader("query: {mode: "+bad+"}"), &c); err == nil {
+			t.Errorf("accepted invalid exact value %q", bad)
+		}
+	}
+}

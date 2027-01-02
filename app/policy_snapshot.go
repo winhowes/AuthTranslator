@@ -8,6 +8,8 @@ import (
 	"slices"
 
 	jsonv2 "github.com/go-json-experiment/json"
+
+	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
 // Go 1.26 treats json.Number as a string in v2. Keep exact literals on both
@@ -24,13 +26,16 @@ func detachConstraints(rules []CallRule) error {
 	for _, r := range rules {
 		for method, c := range r.Methods {
 			c = cloneFields(c)
-			if c.Body != nil {
-				raw, err := jsonv2.Marshal(c.Body, policyNumbers)
+			for _, body := range []*configfile.Body{&c.Body, &c.BodyRegex} {
+				if *body == nil {
+					continue
+				}
+				raw, err := jsonv2.Marshal(*body, policyNumbers)
 				if err != nil {
 					return errors.New("policy body must be a JSON object")
 				}
 				var ok bool
-				if c.Body, ok = decodePolicyBody(raw); !ok {
+				if *body, ok = decodePolicyBody(raw); !ok {
 					return errors.New("policy body exceeds JSON limits")
 				}
 			}
@@ -43,8 +48,10 @@ func detachConstraints(rules []CallRule) error {
 // Headers and query parameters both use map[string][]string.
 // Header.Clone copies the value slices and preserves key spelling.
 func cloneFields(c RequestConstraint) RequestConstraint {
-	c.Headers = http.Header(c.Headers).Clone()
-	c.Query = http.Header(c.Query).Clone()
+	c.Headers = configfile.FieldValues(http.Header(c.Headers).Clone())
+	c.Query = configfile.FieldValues(http.Header(c.Query).Clone())
+	c.HeadersRegex = maps.Clone(c.HeadersRegex)
+	c.QueryRegex = maps.Clone(c.QueryRegex)
 	return c
 }
 
@@ -58,6 +65,7 @@ func cloneRules(rules []CallRule) []CallRule {
 		for method, c := range r.Methods {
 			c = cloneFields(c)
 			c.Body = cloneBodyObject(c.Body)
+			c.BodyRegex = cloneBodyObject(c.BodyRegex)
 			out[i].Methods[method] = c
 		}
 	}

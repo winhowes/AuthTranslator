@@ -6,7 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -18,20 +18,8 @@ import (
 
 var allowlists = struct {
 	sync.RWMutex
-	m map[string]map[string]CallerConfig
-}{m: make(map[string]map[string]CallerConfig)}
-
-func splitPath(p string) []string {
-	clean := path.Clean(p)
-	if clean == "." {
-		return []string{}
-	}
-	clean = strings.Trim(clean, "/")
-	if clean == "" {
-		return []string{}
-	}
-	return strings.Split(clean, "/")
-}
+	m policies
+}{m: make(policies)}
 
 // SetAllowlist registers the caller allowlist for an integration. It returns an
 // error if duplicate caller IDs or rules are detected.
@@ -40,16 +28,11 @@ func SetAllowlist(name string, callers []CallerConfig) error {
 	if name == "" {
 		return fmt.Errorf("invalid integration name")
 	}
-	m, err := compileAllowlist(name, callers, true)
+	m, err := compilePolicy(name, callers, allowMode, true)
 	if err != nil {
 		return err
 	}
 
-	for _, caller := range m {
-		if err := detachConstraints(caller.Rules); err != nil {
-			return err
-		}
-	}
 	allowlists.Lock()
 	allowlists.m[name] = m
 	allowlists.Unlock()
@@ -61,10 +44,11 @@ func GetAllowlist(name string) []CallerConfig {
 	allowlists.RLock()
 	m := allowlists.m[endpoint.IntegrationName(name)]
 	allowlists.RUnlock()
-	res := make([]CallerConfig, 0, len(m))
-	for _, c := range m {
-		c.Rules = cloneRules(c.Rules)
-		res = append(res, c)
+	entries := m.entries()
+	res := make([]CallerConfig, len(entries))
+	for i, c := range entries {
+		res[i] = c.CallerConfig
+		res[i].Rules = cloneRules(c.Rules)
 	}
 	return res
 }
@@ -123,46 +107,15 @@ func validateRequestReason(r *http.Request, c RequestConstraint) (bool, string) 
 // requestCheck lazily decodes a request once, even if it matches many rules.
 // Keep this local to the policy check: outgoing plugins may change the body.
 type requestCheck struct {
-	r               *http.Request
-	segments        []string
-	escapedSegments []string
-	query           url.Values
-	queryErr        error
-	bodyRead        bool
-	bodyError       string
-	mediaType       string
-	jsonBody        map[string]any
-	form            url.Values
-}
-
-func (check *requestCheck) path(p string) []string {
-	if check.segments == nil {
-		check.segments = splitPath(p)
-		// Some upstream routers split segments before decoding escaped
-		// slashes, others after. Check both interpretations on such paths.
-		if check.r != nil && check.r.URL != nil && check.r.URL.RawPath != "" {
-			raw := check.r.URL.EscapedPath()
-			if strings.Contains(raw, "%2F") || strings.Contains(raw, "%2f") {
-				check.escapedSegments = strings.Split(strings.Trim(raw, "/"), "/")
-				for i, part := range check.escapedSegments {
-					// EscapedPath always produces a valid escape sequence.
-					check.escapedSegments[i], _ = url.PathUnescape(part)
-				}
-			}
-		}
-	}
-	return check.segments
-}
-
-func (check *requestCheck) matchesPath(pattern, segments []string, mode constraintMode) bool {
-	matched := matchSegments(pattern, segments)
-	if check.escapedSegments == nil {
-		return matched
-	}
-	if mode == denyMode {
-		return matched || matchSegments(pattern, check.escapedSegments)
-	}
-	return matched && matchSegments(pattern, check.escapedSegments)
+	r         *http.Request
+	path      policyPath
+	query     url.Values
+	queryErr  error
+	bodyRead  bool
+	bodyError string
+	mediaType string
+	jsonBody  map[string]any
+	form      url.Values
 }
 
 func (check *requestCheck) parseQuery() error {
@@ -218,27 +171,21 @@ func (m constraintMiss) String() string {
 	return strings.Replace(m.format, "%s", m.field, 1)
 }
 
-func (mode constraintMode) matchQuery(vals url.Values, rule map[string][]string) (bool, constraintMiss) {
-	for k, want := range rule {
-		present, ok := vals[k]
-		if !ok {
-			return false, constraintMiss{"missing query param %s", k}
-		}
-		if !mode.valuesMatch(present, want) {
-			return false, constraintMiss{"query param %s value mismatch", k}
-		}
-	}
-	return true, constraintMiss{}
-}
-
 func (check *requestCheck) matches(c RequestConstraint, mode constraintMode) (bool, string) {
-	ok, miss := check.evaluate(c, mode, true)
+	compiled, err := make(patternCache).constraint(c)
+	if err != nil {
+		return false, err.Error()
+	}
+	if compiled == nil {
+		return true, ""
+	}
+	ok, miss := check.evaluate(compiled, mode, true)
 	return ok, miss.String()
 }
 
 // Only the first failed allowlist alternative needs a full JSON field
 // path. The decision always uses the same predicate, with or without it.
-func (check *requestCheck) evaluate(c RequestConstraint, mode constraintMode, reportPath bool) (bool, constraintMiss) {
+func (check *requestCheck) evaluate(c *compiledConstraint, mode constraintMode, reportPath bool) (bool, constraintMiss) {
 	r := check.r
 	if c.Protocol != "" {
 		// Select a policy by requested protocol. The full upgrade is still
@@ -251,8 +198,8 @@ func (check *requestCheck) evaluate(c RequestConstraint, mode constraintMode, re
 			return false, constraintMiss{format: "protocol mismatch"}
 		}
 	}
-	for name, want := range c.Headers {
-		canon := http.CanonicalHeaderKey(name)
+	for _, field := range c.headers {
+		canon := field.name
 		got, ok := r.Header[canon]
 		if canon == "Host" {
 			got, ok = []string{r.Host}, r.Host != ""
@@ -260,22 +207,28 @@ func (check *requestCheck) evaluate(c RequestConstraint, mode constraintMode, re
 		if !ok {
 			return false, constraintMiss{"missing header %s", canon}
 		}
-		if !mode.valuesMatch(got, want) {
+		if !field.matches(got, mode) {
 			return false, constraintMiss{"header %s value mismatch", canon}
 		}
 	}
-	if len(c.Query) > 0 {
+	if len(c.query) > 0 {
 		// A failed parse can return partial results. Never use those for
 		// authorization, including subsequent rules on the same request.
 		if check.parseQuery() != nil {
 			return mode == denyMode, constraintMiss{format: "invalid query encoding"}
 		}
-		if ok, reason := mode.matchQuery(check.query, c.Query); !ok {
-			return false, reason
+		for _, field := range c.query {
+			values, ok := check.query[field.name]
+			if !ok {
+				return false, constraintMiss{"missing query param %s", field.name}
+			}
+			if !field.matches(values, mode) {
+				return false, constraintMiss{"query param %s value mismatch", field.name}
+			}
 		}
 	}
 
-	if len(c.Body) == 0 {
+	if len(c.Body) == 0 && len(c.bodyPatterns) == 0 {
 		return true, constraintMiss{}
 	}
 	if !check.bodyRead {
@@ -289,9 +242,15 @@ func (check *requestCheck) evaluate(c RequestConstraint, mode constraintMode, re
 		return false, constraintMiss{format: "invalid GraphQL request"}
 	}
 	if check.form != nil {
-		return mode.matchForm(check.form, c.Body)
+		if ok, miss := mode.matchForm(check.form, c.Body); !ok {
+			return false, miss
+		}
+		return mode.matchForm(check.form, c.bodyPatterns)
 	}
 	miss := objectMismatch(check.jsonBody, c.Body, reportPath)
+	if miss.format == "" && c.bodyPatterns != nil {
+		miss = objectMismatch(check.jsonBody, c.bodyPatterns, reportPath)
+	}
 	return miss.format == "", miss
 }
 
@@ -301,7 +260,9 @@ func (check *requestCheck) parseBody() string {
 	}
 	mediaType, params, err := mime.ParseMediaType(check.r.Header.Get("Content-Type"))
 	isJSON := mediaType == "application/json" || (strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))
-	if err != nil || params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8") || (!isJSON && mediaType != "application/x-www-form-urlencoded") {
+	charset := params["charset"]
+	isUTF8 := charset == "" || strings.EqualFold(charset, "utf-8") || strings.EqualFold(charset, "utf8")
+	if err != nil || !isUTF8 || (!isJSON && mediaType != "application/x-www-form-urlencoded") {
 		return "unsupported content type for body constraint"
 	}
 	check.mediaType = mediaType
@@ -374,6 +335,12 @@ func (mode constraintMode) matchForm(vals url.Values, rule map[string]any) (bool
 		if !ok {
 			return false, constraintMiss{"missing form field %s", k}
 		}
+		if pattern, ok := v.(*regexp.Regexp); ok {
+			if !mode.patternMatches(present, pattern) {
+				return false, constraintMiss{"form field %s value mismatch", k}
+			}
+			continue
+		}
 		values, ok := formValues(v)
 		if !ok {
 			// JSON-only predicates cannot be checked against form data.
@@ -438,6 +405,10 @@ func objectMismatch(data, rule map[string]any, reportPath bool) constraintMiss {
 // of nonmatches, so leave their nested paths unassembled.
 func valueMismatch(data, rule any, reportPath bool) constraintMiss {
 	switch rv := rule.(type) {
+	case *regexp.Regexp:
+		if text, ok := data.(string); !ok || !rv.MatchString(text) {
+			return constraintMiss{format: "body field %s value mismatch"}
+		}
 	case map[string]any:
 		dm, ok := data.(map[string]any)
 		if !ok {
@@ -476,47 +447,13 @@ func findMatchingConstraint(i *Integration, callerID, pth, method string, r *htt
 	allowlists.RLock()
 	callers := allowlists.m[endpoint.IntegrationName(i.Name)]
 	allowlists.RUnlock()
-	return (&requestCheck{r: r}).allowed(i.Name, callers, callerID, pth, method)
+	return (&requestCheck{r: r}).allowed(callers, callerID, pth, method)
 }
 
-func (check *requestCheck) allowed(integration string, callers map[string]CallerConfig, callerID, pth, method string) (RequestConstraint, bool, string) {
-	// An explicit caller must never fall back to more permissive wildcard rules.
-	c, ok := callers[callerID]
-	if !ok {
-		c, ok = callers["*"]
-		if !ok {
-			return RequestConstraint{}, false, ""
-		}
+func (check *requestCheck) allowed(callers *policy, callerID, pth, method string) (RequestConstraint, bool, string) {
+	matched, miss := check.lookup(callers, callerID, pth, method, allowMode)
+	if matched == nil {
+		return RequestConstraint{}, false, miss.String()
 	}
-	if len(c.Capabilities) > 0 {
-		// Callers directly installed by an embedding application may
-		// still contain capabilities. Apply the same checks here.
-		id := c.ID
-		if id == "" {
-			id = "*"
-		}
-		rules, err := compileCaller(integration, id, c, true)
-		if err != nil {
-			return RequestConstraint{}, false, "invalid capability"
-		}
-		c.Rules = rules
-	}
-	segments := check.path(pth)
-	method = strings.ToUpper(method)
-	var first constraintMiss
-	for _, rule := range c.Rules {
-		cons, ok := rule.Methods[method]
-		if !ok || !check.matchesPath(rule.Segments, segments, allowMode) {
-			continue
-		}
-		if check.r == nil {
-			return cons, true, ""
-		}
-		if ok, miss := check.evaluate(cons, allowMode, first.format == ""); ok {
-			return cons, true, ""
-		} else if first.format == "" {
-			first = miss
-		}
-	}
-	return RequestConstraint{}, false, first.String()
+	return matched.source.Methods[strings.ToUpper(method)], true, ""
 }

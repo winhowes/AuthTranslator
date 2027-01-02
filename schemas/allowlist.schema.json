@@ -20,12 +20,14 @@
     },
     "caller": {
       "type": "object",
+      "not": { "required": ["id", "id_regex"] },
       "anyOf": [
         { "required": ["rules"] },
         { "required": ["capabilities"], "properties": { "capabilities": { "minItems": 1 } } }
       ],
       "properties": {
         "id": { "type": "string" },
+        "id_regex": { "type": "string", "minLength": 1 },
         "capabilities": {
           "type": "array",
           "items": { "$ref": "#/definitions/capability" }
@@ -48,9 +50,11 @@
     },
     "rule": {
       "type": "object",
-      "required": ["path", "methods"],
+      "required": ["methods"],
+      "oneOf": [{ "required": ["path"] }, { "required": ["path_regex"] }],
       "properties": {
         "path": { "type": "string", "minLength": 1 },
+        "path_regex": { "type": "string", "minLength": 1 },
         "methods": {
           "type": "object",
           "minProperties": 1,
@@ -59,25 +63,40 @@
       },
       "additionalProperties": false
     },
+    "fieldValues": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "string" },
+          { "type": "array", "items": { "type": "string" } }
+        ]
+      }
+    },
+    "fieldPatterns": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "bodyPatterns": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/definitions/bodyPattern" }
+    },
+    "bodyPattern": {
+      "oneOf": [
+        { "type": "string" },
+        { "$ref": "#/definitions/bodyPatterns" },
+        { "type": "array", "items": { "$ref": "#/definitions/bodyPattern" } }
+      ]
+    },
     "requestConstraint": {
       "type": "object",
       "properties": {
         "protocol": { "enum": ["http", "websocket"] },
-        "headers": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "array",
-            "items": { "type": "string" }
-          }
-        },
-        "query": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "array",
-            "items": { "type": "string" }
-          }
-        },
-        "body": { "type": "object" }
+        "headers": { "$ref": "#/definitions/fieldValues" },
+        "query": { "$ref": "#/definitions/fieldValues" },
+        "body": { "type": "object" },
+        "headers_regex": { "$ref": "#/definitions/fieldPatterns" },
+        "query_regex": { "$ref": "#/definitions/fieldPatterns" },
+        "body_regex": { "$ref": "#/definitions/bodyPatterns" }
       },
       "additionalProperties": false
     }

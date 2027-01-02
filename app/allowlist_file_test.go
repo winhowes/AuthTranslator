@@ -193,10 +193,10 @@ func TestExplicitEmptyRulesOverrideWildcard(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := &requestCheck{}
-	if _, ok, _ := check.allowed("example", callers, "service", "/", "GET"); ok {
+	if _, ok, _ := check.allowed(callers, "service", "/", "GET"); ok {
 		t.Fatal("empty permissions inherited wildcard access")
 	}
-	if _, ok, _ := check.allowed("example", callers, "other", "/", "GET"); !ok {
+	if _, ok, _ := check.allowed(callers, "other", "/", "GET"); !ok {
 		t.Fatal("wildcard access was lost for an unrelated caller")
 	}
 }
@@ -346,11 +346,103 @@ func TestProtocolPoliciesFromFile(t *testing.T) {
 			}
 			check := requestCheck{r: r}
 			want := upgrade == (protocol == "websocket")
-			_, matches, _ := check.allowed("events", allowed["events"], "", "/feed", "GET")
+			_, matches, _ := check.allowed(allowed["events"], "", "/feed", "GET")
 			denied, _ := check.denied(blocked, "")
 			if matches != want || denied != want {
 				t.Errorf("%s upgrade %v: allow=%v, deny=%v", protocol, upgrade, matches, denied)
 			}
+		}
+	}
+}
+
+func TestPolicyRegexYAML(t *testing.T) {
+	const doc = `- integration: reports
+  callers:
+    - id_regex: 'team-\d+'
+      rules:
+        - path_regex: '/v[12]/jobs/\d+'
+          methods:
+            POST:
+              headers: {X-Literal: 'a.*'}
+              headers_regex: {host: '(?i)reports\.example(:443)?', x-region: 'us|eu'}
+              query: {version: '1'}
+              query_regex: {format: 'csv|json'}
+              body: {active: true}
+              body_regex: {metadata: {team: 'ops-.*'}, tags: ['release-\d+']}
+`
+	file := writeTempFile(t, doc)
+	a, err := loadAllowlists(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := loadDenylists(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow, err := compileAllowlists(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deny, err := compileDenylists(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"active":true,"metadata":{"team":"ops-blue","env":"dev"},"tags":["topic","release-17"]}`
+	for _, tc := range []struct {
+		name        string
+		edit        func(*http.Request)
+		data        string
+		allow, deny bool
+	}{
+		{"all", nil, body, true, true},
+		{"repeated header", func(r *http.Request) { r.Header.Add("X-Region", "eu") }, body, true, true},
+		{"mixed header", func(r *http.Request) { r.Header.Add("X-Region", "other") }, body, false, true},
+		{"mixed query", func(r *http.Request) { r.URL.RawQuery += "&format=xml" }, body, false, true},
+		{"partial query", func(r *http.Request) { r.URL.RawQuery = "format=csv-extra&version=1" }, body, false, false},
+		{"missing query", func(r *http.Request) { r.URL.RawQuery = "version=1" }, body, false, false},
+		{"invalid query", func(r *http.Request) { r.URL.RawQuery += "&bad=%zz" }, body, false, true},
+		{"literal header", func(r *http.Request) { r.Header.Set("X-Literal", "abc") }, body, false, false},
+		{"host", func(r *http.Request) { r.Host = "reports.example.invalid" }, body, false, false},
+		{"missing header", func(r *http.Request) { r.Header.Del("X-Region") }, body, false, false},
+		{"wrong method", func(r *http.Request) { r.Method = "DELETE" }, body, false, false},
+		{"literal body", nil, strings.Replace(body, "true", "false", 1), false, false},
+		{"wrong type", nil, strings.Replace(body, `"ops-blue"`, "123", 1), false, false},
+		{"nested body", nil, strings.Replace(body, "ops-blue", "dev", 1), false, false},
+		{"array", nil, strings.Replace(body, "release-17", "release-x", 1), false, false},
+		{"malformed JSON", nil, "{", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRequest("POST", "https://REPORTS.example:443/v2/jobs/42?version=1&format=csv&format=json", "application/json", []byte(tc.data))
+			r.Header.Set("X-Region", "us")
+			r.Header.Set("X-Literal", "a.*")
+			if tc.edit != nil {
+				tc.edit(r)
+			}
+			check := requestCheck{r: r}
+			blocked, _ := check.denied(deny["reports"], "team-3")
+			_, granted, reason := check.allowed(allow["reports"], "team-3", r.URL.Path, r.Method)
+			if granted != tc.allow || blocked != tc.deny || strings.Contains(reason, "ops-") {
+				t.Fatalf("allow=%v deny=%v reason=%q", granted, blocked, reason)
+			}
+		})
+	}
+}
+
+func TestInvalidRegexSelectorsInFiles(t *testing.T) {
+	for _, tmpl := range []string{
+		"{id_regex: '', rules: []}",
+		"{id_regex: null, rules: []}",
+		"{rules: [{path_regex: '', methods: {GET: {}}}]}",
+		"{rules: [{path: /, methods: {GET: {headers_regex: {params: null}}}}]}",
+		"{rules: [{path: /, methods: {GET: {query_regex: {body: null}}}}]}",
+		"{rules: [{path: /, methods: {POST: {body_regex: {a: x, a: y}}}}]}",
+	} {
+		file := writeTempFile(t, "- integration: reports\n  callers: ["+tmpl+"]\n")
+		if _, err := loadAllowlists(file); err == nil {
+			t.Errorf("loaded %s in allowlist", tmpl)
+		}
+		if _, err := loadDenylists(file); err == nil {
+			t.Errorf("loaded %s in denylist", tmpl)
 		}
 	}
 }
