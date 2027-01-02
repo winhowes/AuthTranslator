@@ -738,13 +738,22 @@ func TestRedisRefreshRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := redisRefresh{cfg}
+	r := &redisRefresh{server: cfg}
+	defer r.close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const key = "grant"
 	if got, err := r.Read(ctx, key); err != nil || got != "" {
 		t.Fatal("expected absent grant", err)
 	}
+	// Losing an idle connection between polls must not lose the grant.
+	if err := r.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.Read(ctx, key); err != nil || got != "" {
+		t.Fatal("reconnect", err)
+	}
+	initial := srv.TotalConnectionCount()
 	first := strings.Repeat("\r\n\x00\xff", 16384)
 	for _, tc := range []struct {
 		before, after string
@@ -763,6 +772,9 @@ func TestRedisRefreshRecords(t *testing.T) {
 			}
 		}
 	}
+	if srv.TotalConnectionCount() != initial {
+		t.Fatal("opened connections for consecutive refresh commands")
+	}
 	if len(srv.Keys()) != 0 || !slices.Equal(srv.DB(3).Keys(), []string{refreshPrefix + key}) || srv.DB(3).TTL(refreshPrefix+key) != 0 {
 		t.Fatal("grant in wrong database, namespace or TTL")
 	}
@@ -775,7 +787,10 @@ func TestRedisRefreshRecords(t *testing.T) {
 	if ok, err := r.CompareAndSwap(ctx, key, "", "new"); err != nil || ok {
 		t.Fatal("overwrote empty record", err)
 	}
-	s := rotation.New("redis", r)
+	s, err := configureRefreshStore("redis", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	reserved, err := s.Reserve(t.Context(), "issuer", "client", "seed", func(string) error { return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -852,7 +867,7 @@ func TestRedisRefreshCancel(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, err := (redisRefresh{cfg}).Read(ctx, "key")
+				_, err := (&redisRefresh{server: cfg}).Read(ctx, "key")
 				done <- err
 			}()
 			conn, err := ln.Accept()

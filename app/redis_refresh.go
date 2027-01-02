@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 
 	"github.com/winhowes/AuthTranslator/app/internal/rotation"
@@ -28,10 +29,23 @@ func configureRefreshStore(value string, redis *redisSettings) (*rotation.Store,
 	default:
 		return nil, errors.New("-oauth-refresh-store must be auto, memory, redis or file:<directory>")
 	}
-	return rotation.New("redis", redisRefresh{redis}), nil
+	return rotation.NewWithSessions("redis", func() (rotation.Backend, func()) {
+		r := &redisRefresh{server: redis}
+		return r, r.close
+	}), nil
 }
 
-type redisRefresh struct{ server *redisSettings }
+type redisRefresh struct {
+	server *redisSettings
+	conn   net.Conn
+}
+
+func (r *redisRefresh) close() {
+	if r.conn != nil {
+		r.conn.Close()
+		r.conn = nil
+	}
+}
 
 const refreshPrefix = "authtranslator:v1:oauth:"
 
@@ -47,25 +61,35 @@ end
 redis.call("SET", KEYS[1], ARGV[2])
 return 1`
 
-func (r redisRefresh) Read(ctx context.Context, id string) (string, error) {
-	return r.command(ctx, redisRefreshRecord, "GET", refreshPrefix+id)
+func (r *redisRefresh) Read(ctx context.Context, id string) (string, error) {
+	reused := r.conn != nil
+	value, err := r.command(ctx, redisRefreshRecord, "GET", refreshPrefix+id)
+	if err != nil && reused && ctx.Err() == nil {
+		// A connection can go stale while waiting for another replica.
+		return r.command(ctx, redisRefreshRecord, "GET", refreshPrefix+id)
+	}
+	return value, err
 }
 
-func (r redisRefresh) CompareAndSwap(ctx context.Context, id, before, after string) (bool, error) {
+func (r *redisRefresh) CompareAndSwap(ctx context.Context, id, before, after string) (bool, error) {
 	value, err := r.command(ctx, redisSwapResult, "EVAL", swapRefresh, "1", refreshPrefix+id, before, after)
 	return value == "1", err
 }
 
-// Only cache misses reach this path. Give each command a dedicated,
-// cancellable connection. Never fall back to a replica's stale local state.
-func (r redisRefresh) command(ctx context.Context, kind redisReplyKind, args ...string) (string, error) {
-	conn, err := r.server.connect(ctx, nil)
+// One exchange owns this connection. Discard it on error or cancellation
+// so a retry cannot consume a previous command's reply.
+func (r *redisRefresh) command(ctx context.Context, kind redisReplyKind, args ...string) (string, error) {
+	conn, err := r.server.connect(ctx, r.conn)
+	r.conn = conn
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
-	defer context.AfterFunc(ctx, func() { conn.Close() })()
-	return redisReply(conn, kind, args...)
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	value, err := redisReply(conn, kind, args...)
+	if !stop() || err != nil {
+		r.close()
+	}
+	return value, err
 }
 
 func drainRefreshStore(ctx context.Context, store *rotation.Store) {

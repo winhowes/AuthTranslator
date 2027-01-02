@@ -27,10 +27,12 @@ type update struct{ claim, ready string }
 // A Reservation owns a single exchange. Always call Finish or Interrupt.
 type Reservation struct {
 	*recordKey
-	store     *Store
-	owner     *grant
-	write     *update
-	waitingOn string
+	store        *Store
+	backend      Backend
+	closeSession func()
+	owner        *grant
+	write        *update
+	waitingOn    string
 }
 
 // Reserve waits for competing replicas. Prepare may be repeated on a race.
@@ -45,7 +47,16 @@ func (s *Store) reserve(ctx context.Context, key []byte, seed string, prepare fu
 	if err != nil {
 		return nil, err
 	}
-	r := &Reservation{recordKey: record, store: s}
+	backend, closeSession := s.open()
+	r := &Reservation{recordKey: record, store: s, backend: backend, closeSession: closeSession}
+	if err := r.acquire(ctx, seed, prepare); err != nil {
+		closeSession()
+		return nil, err
+	}
+	return r, nil
+}
+
+func (r *Reservation) acquire(ctx context.Context, seed string, prepare func(string) error) error {
 	ctx, cancel := context.WithTimeout(ctx, waitLimit)
 	defer cancel()
 	// Stagger waiters so a batch of cold replicas does not repeatedly
@@ -55,11 +66,8 @@ func (s *Store) reserve(ctx context.Context, key []byte, seed string, prepare fu
 		previous := r.waitingOn
 		r.waitingOn = ""
 		ok, err := r.try(ctx, seed, prepare)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			return r, nil
+		if err != nil || ok {
+			return err
 		}
 		if previous != "" && previous == r.waitingOn {
 			delay = min(2*delay, 500*time.Millisecond)
@@ -68,7 +76,7 @@ func (s *Store) reserve(ctx context.Context, key []byte, seed string, prepare fu
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ErrBusy
+			return ErrBusy
 		case <-time.After(delay/2 + rand.N(delay/2)):
 		}
 	}
@@ -116,12 +124,17 @@ func (r *Reservation) claim(ctx context.Context, seed string, prepare func(strin
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	// The proxy may have started draining during secret resolution.
+	// Don't begin a new issuer exchange in the remaining grace period.
+	if r.store.closing.Load() {
+		return false, ErrStopping
+	}
 	r.write = &update{claim: r.seal(nil), ready: r.ready(replacement)}
 	// Once we send the claim, a disconnect must not obscure whether
 	// it succeeded. Bound this part independently, like the POST and save.
 	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveLimit)
 	defer cancel()
-	swapped, err := r.store.swap(commit, r.id, raw, r.write.claim)
+	swapped, err := swap(commit, r.backend, r.id, raw, r.write.claim)
 	if err != nil {
 		// A lost reply may mean that the marker was installed. No provider
 		// request was sent, so it is safe to restore only our own marker.
@@ -136,7 +149,7 @@ func (r *Reservation) claim(ctx context.Context, seed string, prepare func(strin
 // Repair only our own unacknowledged transition. A later state always
 // wins, including an exchange that another replica has since claimed.
 func (r *Reservation) load(ctx context.Context) (string, error) {
-	raw, err := r.store.backend.Read(ctx, r.id)
+	raw, err := r.backend.Read(ctx, r.id)
 	if err != nil {
 		return "", ErrStorage
 	}
@@ -174,6 +187,7 @@ func (r *Reservation) finish(ctx context.Context, replacement string, unknown bo
 		return ErrConflict
 	}
 	defer r.release()
+	defer r.closeSession()
 	if unknown {
 		r.write.ready = r.seal([]byte{interrupted})
 	} else if replacement != "" {
@@ -185,7 +199,7 @@ func (r *Reservation) finish(ctx context.Context, replacement string, unknown bo
 }
 
 func (r *Reservation) publish(ctx context.Context, write *update) error {
-	ok, err := r.store.swap(ctx, r.id, write.claim, write.ready)
+	ok, err := swap(ctx, r.backend, r.id, write.claim, write.ready)
 	if err != nil {
 		r.owner.pending = write
 		return err

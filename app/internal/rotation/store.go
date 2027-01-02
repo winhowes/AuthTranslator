@@ -3,6 +3,7 @@ package rotation
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,10 +21,10 @@ type Backend interface {
 // are retained here, even when a failed save needs to be retried.
 type Store struct {
 	name    string
-	backend Backend
+	open    func() (Backend, func())
 	mu      sync.Mutex
 	grants  map[string]*grant
-	closing bool
+	closing atomic.Bool
 }
 
 type grant struct {
@@ -49,7 +50,14 @@ func (g *grant) waiting(raw string) error {
 }
 
 func New(name string, backend Backend) *Store {
-	return &Store{name: name, backend: backend, grants: make(map[string]*grant)}
+	return NewWithSessions(name, func() (Backend, func()) { return backend, func() {} })
+}
+
+// NewWithSessions gives each reservation its own backend until the final
+// save. A network backend can reuse the connection for polls and writes
+// without holding idle sockets between exchanges.
+func NewWithSessions(name string, open func() (Backend, func())) *Store {
+	return &Store{name: name, open: open, grants: make(map[string]*grant)}
 }
 
 func (s *Store) Name() string {
@@ -64,7 +72,7 @@ func (s *Store) Name() string {
 func (s *Store) enter(id string) (*grant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing {
+	if s.closing.Load() {
 		return nil, ErrStopping
 	}
 	g := s.grants[id]
@@ -96,7 +104,7 @@ func (s *Store) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	s.mu.Lock()
-	s.closing = true
+	s.closing.Store(true)
 	type outstanding struct {
 		id   string
 		g    *grant
@@ -109,6 +117,11 @@ func (s *Store) Shutdown(ctx context.Context) error {
 		}
 	}
 	s.mu.Unlock()
+	if len(active) == 0 {
+		return nil
+	}
+	backend, closeSession := s.open()
+	defer closeSession()
 	var result error
 	for _, item := range active {
 		if item.done != nil {
@@ -121,8 +134,10 @@ func (s *Store) Shutdown(ctx context.Context) error {
 		// An earlier save may have failed during a short outage. Restore
 		// only this exact claim, before the last local copy disappears.
 		if write := item.g.pending; write != nil {
-			if _, err := s.swap(ctx, item.id, write.claim, write.ready); err != nil {
+			if ok, err := swap(ctx, backend, item.id, write.claim, write.ready); err != nil {
 				result = err
+			} else if !ok {
+				result = ErrConflict
 			}
 		}
 	}
@@ -131,7 +146,7 @@ func (s *Store) Shutdown(ctx context.Context) error {
 
 // Retry only the identical conditional write, never the provider POST. If
 // the reply was lost, the unique ciphertext proves this write took effect.
-func (s *Store) swap(ctx context.Context, id, before, after string) (bool, error) {
+func swap(ctx context.Context, backend Backend, id, before, after string) (bool, error) {
 	for _, delay := range [...]time.Duration{0, 25 * time.Millisecond, 125 * time.Millisecond, 500 * time.Millisecond} {
 		if delay > 0 {
 			select {
@@ -140,7 +155,7 @@ func (s *Store) swap(ctx context.Context, id, before, after string) (bool, error
 			case <-time.After(delay):
 			}
 		}
-		ok, err := s.backend.CompareAndSwap(ctx, id, before, after)
+		ok, err := backend.CompareAndSwap(ctx, id, before, after)
 		if err == nil {
 			return ok, nil
 		}

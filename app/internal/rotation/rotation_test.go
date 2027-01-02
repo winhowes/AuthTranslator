@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -248,7 +249,7 @@ func TestRefreshWriteRecovery(t *testing.T) {
 		b.transient = 3
 		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 		defer cancel()
-		if _, err := s.swap(ctx, stale.id, "", "new"); err != ErrStorage {
+		if _, err := swap(ctx, b, stale.id, "", "new"); err != ErrStorage {
 			t.Fatal("ignored retry deadline", err)
 		}
 	})
@@ -314,6 +315,39 @@ func TestRefreshShutdownSavesPending(t *testing.T) {
 		}
 		if err := restarted.Shutdown(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+		// Even a late cleanup cannot overwrite a subsequent exchange.
+		if err := s.Shutdown(t.Context()); err != ErrConflict {
+			t.Fatal("stale shutdown writer", err)
+		}
+		reserve(t, New("observer", b), "next")
+	})
+}
+
+func TestRefreshSessionLifetime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := new(memoryBackend)
+		var active atomic.Int32
+		s := NewWithSessions("scoped", func() (Backend, func()) {
+			active.Add(1)
+			return b, func() { active.Add(-1) }
+		})
+		r := reserve(t, s, bootstrap)
+		if active.Load() != 1 {
+			t.Fatal("exchange did not keep its connection")
+		}
+		if err := r.Finish(t.Context(), "rotated"); err != nil || active.Load() != 0 {
+			t.Fatal("save leaked a connection", err)
+		}
+		previous := b.values[r.id]
+		stopped := make(chan error, 1)
+		_, err := s.Reserve(t.Context(), issuer, "client", bootstrap, func(string) error {
+			go func() { stopped <- s.Shutdown(t.Context()) }()
+			synctest.Wait()
+			return nil
+		})
+		if err != ErrStopping || <-stopped != nil || active.Load() != 0 || b.values[r.id] != previous {
+			t.Fatal("started an exchange while draining or leaked its connection", err)
 		}
 	})
 }
