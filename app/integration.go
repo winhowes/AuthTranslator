@@ -18,6 +18,7 @@ import (
 
 	"github.com/winhowes/AuthTranslator/app/auth"
 	integrationplugins "github.com/winhowes/AuthTranslator/app/integrations"
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/internal/rotation"
 	"github.com/winhowes/AuthTranslator/app/internal/tlsconfig"
 	"github.com/winhowes/AuthTranslator/app/metrics"
@@ -400,6 +401,9 @@ func prepareIntegration(i *Integration) error {
 		}
 		if target, ok := cfg.(interface{ SetRefreshStore(*rotation.Store) }); ok {
 			target.SetRefreshStore(oauthRefreshStore)
+		}
+		if target, ok := cfg.(interface{ SetAccessStore(credentials.AccessStore) }); ok {
+			target.SetAccessStore(oauthAccessStore)
 		}
 		i.OutgoingAuth[idx].pooled = false
 		if writer, ok := cfg.(authplugins.FieldWriter); ok {

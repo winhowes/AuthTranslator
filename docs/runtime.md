@@ -67,6 +67,7 @@ Send `SIGHUP` after replacing related files or enable `-watch` for local paths. 
 | `-x_at_int_host` | only respect `X-AT-Int` when this host is requested |
 | `-tls-cert` and `-tls-key` | TLS certificate and key to serve HTTPS |
 | `-client-ca` | PEM trust bundle for caller certificates. Requires the server certificate and key. |
+| `-oauth-access-cache` | [OAuth service tokens](oauth2.md#access-token-caching). `auto` (default) shares matching grants through configured Redis or uses memory. Override with `redis` or `memory`. |
 | `-oauth-refresh-store` | [Refresh token storage](oauth2.md#refresh-token-storage). `auto` (default) uses configured Redis or memory. Override with `redis`, `file:<directory>` or `memory`. |
 | `-redis-addr` | Direct Redis address. Accepts `host:port` or a `redis://` or `rediss://` URL. Visible in process arguments. |
 | `-redis-addr-ref` | Startup secret reference for the full Redis address, e.g. `env:REDIS_URL`. Mutually exclusive with `-redis-addr`. |

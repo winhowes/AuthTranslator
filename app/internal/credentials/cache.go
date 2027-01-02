@@ -14,6 +14,7 @@ type cachedToken struct {
 	accessToken string
 	exp         time.Time
 	refreshAt   time.Time
+	shared      *receipt
 }
 
 func tokenUsable(ct cachedToken, now time.Time) bool {
@@ -34,6 +35,8 @@ type Cache struct {
 	mu      sync.Mutex
 	token   cachedToken
 	refresh *refreshCall
+	// An unavailable cache must not resurrect a locally rejected record.
+	rejected string
 	// Only secret providers may share an expiry-less result with concurrent
 	// waiters. Authentication plugins always require a usable lifetime.
 	allowMissingExpiry bool
@@ -60,6 +63,15 @@ type FetchToken func() (string, time.Time, error)
 // Get shares one refresh among concurrent requests. Only the initiating
 // request owns the provider call. No lock is held during I/O.
 func (c *Cache) Get(ctx context.Context, fetch FetchToken) (string, error) {
+	return c.get(ctx, func(string) (cachedToken, error) { return fetchLocal(fetch) })
+}
+
+func fetchLocal(fetch FetchToken) (cachedToken, error) {
+	value, expiry, err := fetch()
+	return cachedToken{accessToken: value, exp: expiry}, err
+}
+
+func (c *Cache) get(ctx context.Context, fetch func(string) (cachedToken, error)) (string, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -78,10 +90,11 @@ func (c *Cache) Get(ctx context.Context, fetch FetchToken) (string, error) {
 			continue
 		}
 		c.refresh = &refreshCall{done: make(chan struct{})}
+		rejected := c.rejected
 		c.mu.Unlock()
 
-		value, expiry, err := fetch()
-		return c.complete(ctx, value, expiry, err)
+		token, err := fetch(rejected)
+		return c.complete(ctx, token, err)
 	}
 }
 
@@ -101,7 +114,8 @@ func (call *refreshCall) wait(ctx context.Context) (string, error) {
 	return call.uncached, call.err
 }
 
-func (c *Cache) complete(ctx context.Context, value string, expiry time.Time, err error) (string, error) {
+func (c *Cache) complete(ctx context.Context, token cachedToken, err error) (string, error) {
+	value, expiry := token.accessToken, token.exp
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	call := c.refresh
@@ -110,7 +124,8 @@ func (c *Cache) complete(ctx context.Context, value string, expiry time.Time, er
 
 	now := time.Now()
 	uncached := c.allowMissingExpiry && expiry.IsZero()
-	if err == nil && (!ValidToken(value) || !uncached && !now.Before(expiry)) {
+	if err == nil && (!ValidToken(value) || !uncached && !now.Before(expiry) ||
+		token.shared != nil && token.shared.version == c.rejected) {
 		err = errors.New("invalid or expired provider token")
 	}
 	_, detached := err.(DetachedError)
@@ -120,9 +135,13 @@ func (c *Cache) complete(ctx context.Context, value string, expiry time.Time, er
 		c.token = cachedToken{}
 		call.uncached = value
 	case err == nil:
-		c.token = cachedToken{
-			accessToken: value, exp: expiry, refreshAt: tokenRefreshTime(now, expiry),
+		if token.refreshAt.IsZero() {
+			token.refreshAt = tokenRefreshTime(now, expiry)
 		}
+		if token.shared != nil {
+			c.rejected = ""
+		}
+		c.token = token
 	case !detached && ctx.Err() != nil:
 		// A provider may have wrapped or redacted a cancellation. Retry
 		// for live waiters unless a detached grant already ran.
@@ -147,8 +166,18 @@ func (c *Cache) complete(ctx context.Context, value string, expiry time.Time, er
 // response for an earlier token cannot discard its replacement.
 func (c *Cache) Invalidate(header, prefix string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.token.accessToken != "" && header == prefix+c.token.accessToken {
-		c.token = cachedToken{}
+	if c.token.accessToken == "" || header != prefix+c.token.accessToken {
+		c.mu.Unlock()
+		return
+	}
+	record := c.token.shared
+	c.token = cachedToken{}
+	if record != nil {
+		c.rejected = record.version
+	}
+	c.mu.Unlock()
+
+	if record != nil {
+		record.drop()
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/internal/rotation"
 )
 
@@ -20,6 +21,7 @@ const (
 	redisAcknowledgement redisReplyKind = iota
 	redisValue
 	redisRefreshRecord
+	redisAccessRecord
 	redisSwapResult
 )
 
@@ -94,11 +96,14 @@ func readRedisReply(br *bufio.Reader, kind redisReplyKind) (string, error) {
 	value := string(line[1 : len(line)-2])
 	limit := maxRedisReply
 	switch kind {
-	case redisRefreshRecord:
+	case redisRefreshRecord, redisAccessRecord:
 		if line[0] != '$' || value == "0" {
-			return "", errors.New("invalid Redis refresh record")
+			return "", errors.New("invalid Redis OAuth record")
 		}
 		limit = rotation.MaxRecord
+		if kind == redisAccessRecord {
+			limit = credentials.MaxAccessRecord
+		}
 	case redisSwapResult:
 		if line[0] != ':' || (value != "0" && value != "1") {
 			return "", errors.New("invalid Redis update reply")
@@ -109,7 +114,7 @@ func readRedisReply(br *bufio.Reader, kind redisReplyKind) (string, error) {
 		return value, nil
 	case '$':
 		n, err := strconv.Atoi(value)
-		if kind == redisAcknowledgement || err != nil || n < -1 || n > limit || kind == redisRefreshRecord && strconv.Itoa(n) != value {
+		if kind == redisAcknowledgement || err != nil || n < -1 || n > limit || (kind == redisRefreshRecord || kind == redisAccessRecord) && strconv.Itoa(n) != value {
 			return "", errors.New("invalid Redis bulk length")
 		}
 		if n == -1 {

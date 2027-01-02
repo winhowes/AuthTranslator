@@ -1017,3 +1017,57 @@ func TestJWTAccessTokenClaims(t *testing.T) {
 	check(jose.MapClaims{"aud": []string{"other", "proxy"}}, true)
 	check(jose.MapClaims{"aud": "proxy", "client_id": "other"}, false)
 }
+
+func TestPreparedSignerIdentity(t *testing.T) {
+	secrets.ClearCache()
+	t.Cleanup(secrets.ClearCache)
+	const ref = "env:OAUTH_SIGNING_KEY"
+	first := strings.Repeat("a", 64)
+	t.Setenv("OAUTH_SIGNING_KEY", first)
+	prepare := func(options SigningOptions) PreparedSigner {
+		t.Helper()
+		s, err := NewSigner([]string{ref}, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.Prepare(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	empty := PreparedSigner{}
+	if tok, err := empty.Sign(""); tok != "" || err == nil || empty.CacheIdentity() != "" {
+		t.Error("unprepared signer supplied a credential")
+	}
+	opts := SigningOptions{Subject: "orders"}
+	prepared := prepare(opts)
+	id := prepared.CacheIdentity()
+	if len(id) != 32 || id != prepare(SigningOptions{Subject: "orders", TTL: "300s"}).CacheIdentity() {
+		t.Fatal("unstable signing identity")
+	}
+	for _, variant := range []SigningOptions{
+		{Subject: "other"}, {Subject: "orders", Algorithm: "HS512"}, {Subject: "orders", TTL: "2m"},
+		{Subject: "orders", KeyID: "new"}, {Subject: "orders", Claims: map[string]any{"role": "reader"}},
+	} {
+		if id == prepare(variant).CacheIdentity() {
+			t.Fatal("ignored signing options")
+		}
+	}
+	t.Setenv("OAUTH_SIGNING_KEY", strings.Repeat("b", 64))
+	secrets.ClearCache()
+	if id == prepare(opts).CacheIdentity() {
+		t.Fatal("reused identity after key change")
+	}
+	var last string
+	for range 2 {
+		signed, err := prepared.Sign("")
+		if err != nil || signed == last {
+			t.Fatal("assertion was not freshly signed", err)
+		}
+		last = signed
+		if _, err := jose.Parse(signed, func(*jose.Token) (any, error) { return []byte(first), nil }, jose.WithValidMethods([]string{"HS256"}), jose.WithSubject("orders")); err != nil {
+			t.Fatal("assertion used a credential different from the cache lookup", err)
+		}
+	}
+}

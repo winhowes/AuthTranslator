@@ -5,6 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/winhowes/AuthTranslator/app/internal/tokenbox"
 )
 
 // Backend handles opaque identifiers and authenticated ciphertext only. An
@@ -28,9 +30,10 @@ type Store struct {
 }
 
 type grant struct {
-	// Only the current owner can access seen and pending.
+	// A shared access hit can establish prior use even during a
+	// reservation. Only the current owner can modify pending.
 	done      chan struct{}
-	seen      bool
+	seen      atomic.Bool
 	pending   *update
 	waitingOn string
 	started   time.Time
@@ -67,6 +70,27 @@ func (s *Store) Name() string {
 	return s.name
 }
 
+// Observe records proof of a previous exchange on a shared access hit.
+// A missing durable record can no longer mean this seed is unused.
+func (s *Store) Observe(endpoint, clientID, seed string) {
+	key := grantKey(endpoint, clientID, seed)
+	id := tokenbox.ID(key)
+	clear(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.grant(id).seen.Store(true)
+}
+
+// Caller holds s.mu.
+func (s *Store) grant(id string) *grant {
+	g := s.grants[id]
+	if g == nil {
+		g = &grant{}
+		s.grants[id] = g
+	}
+	return g
+}
+
 // Even different references may resolve to the same token. Keep repairs and
 // new reservations for the same digest ordered, without locking over I/O.
 func (s *Store) enter(id string) (*grant, error) {
@@ -75,11 +99,7 @@ func (s *Store) enter(id string) (*grant, error) {
 	if s.closing.Load() {
 		return nil, ErrStopping
 	}
-	g := s.grants[id]
-	if g == nil {
-		g = &grant{}
-		s.grants[id] = g
-	}
+	g := s.grant(id)
 	if g.done != nil {
 		return nil, nil
 	}
@@ -92,7 +112,7 @@ func (s *Store) leave(id string, g *grant) {
 	defer s.mu.Unlock()
 	close(g.done)
 	g.done = nil
-	if !g.seen && g.pending == nil {
+	if !g.seen.Load() && g.pending == nil {
 		delete(s.grants, id)
 	}
 }

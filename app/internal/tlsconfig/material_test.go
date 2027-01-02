@@ -51,7 +51,7 @@ func TestSnapshotTLSMaterial(t *testing.T) {
 	}
 	t.Run("provider", func(t *testing.T) {
 		var provider Provider
-		if err := provider.ConfigureTLS("http://localhost"); err != nil || provider.TLSClient != nil || provider.PrepareProvider() != nil || len(provider.SecretRefs()) != 0 {
+		if err := provider.ConfigureTLS("http://localhost"); err != nil || provider.TLSClient != nil || provider.TLSIdentity() != "" || provider.PrepareProvider() != nil || len(provider.SecretRefs()) != 0 {
 			t.Fatal("unexpected provider settings without TLS material")
 		}
 		provider.CloseIdleConnections()
@@ -78,7 +78,27 @@ func TestSnapshotTLSMaterial(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer provider.CloseIdleConnections()
+		id := provider.TLSIdentity()
+		if len(id) != 32 || strings.Contains(id, "PRIVATE KEY") {
+			t.Fatal("invalid TLS identity")
+		}
+		reloaded := func(p Provider) string {
+			t.Helper()
+			if err := p.ConfigureTLS(s.URL); err != nil {
+				t.Fatal(err)
+			}
+			defer p.CloseIdleConnections()
+			return p.TLSIdentity()
+		}
+		t.Setenv("AT_TLS_ALIAS", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})))
+		if id != reloaded(Provider{TLSCA: "env:AT_TLS_ALIAS", TLSCert: crt, TLSKey: k}) ||
+			id == reloaded(Provider{TLSCA: crt}) || id == reloaded(Provider{TLSCert: crt, TLSKey: k}) {
+			t.Fatal("identity should reflect actual trust and client material")
+		}
 		t.Setenv("AT_TLS_CERT", "updated")
+		if id != provider.TLSIdentity() {
+			t.Fatal("identity did not follow the client snapshot")
+		}
 		client, err := provider.TLSClient()
 		if err != nil || client.Timeout != credentials.ProviderTimeout || client.Transport == nil {
 			t.Fatal("TLS client changed after preparation")

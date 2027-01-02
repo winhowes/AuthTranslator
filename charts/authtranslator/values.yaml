@@ -11,6 +11,8 @@ existingSecret: ""
 redisAddressKey: ""
 redisAddress: ""
 redisCA: ""
+# Cache service access tokens by grant and scope. Choose auto, redis or memory.
+oauthAccessCache: auto
 # auto uses configured Redis or memory. For file, name an existing writable PVC.
 oauthRefreshStore: auto
 oauthRefreshClaim: ""

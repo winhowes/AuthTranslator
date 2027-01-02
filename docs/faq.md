@@ -18,7 +18,7 @@ Run [`-check`](runtime.md#check-configuration-before-starting) after editing fil
 
 ## Where do caller credentials go?
 
-Incoming plugins can remove the credentials they check. Unchecked headers can reach the destination, including `Authorization` on a passthrough route. An explicit OAuth exchange sends a verified token to the exchange endpoint. Service secrets and reusable access tokens can be cached in memory.
+Incoming plugins can remove the credentials they check. Unchecked headers can reach the destination, including `Authorization` on a passthrough route. An explicit OAuth exchange sends a verified token to the exchange endpoint. Delegated exchanges are uncached. Service tokens can be [shared through Redis](oauth2.md#access-token-caching).
 
 Built-in access logs omit header values. To inspect a translation, use a local test upstream with synthetic credentials. [`make demo`](getting-started.md) exercises a working route.
 
@@ -30,7 +30,7 @@ Built-in access logs omit header values. To inspect a translation, use a local t
 
 ## Can multiple replicas share limits and credentials?
 
-Configured [Redis](rate-limiting.md#connecting-to-redis) shares rate limits and [OAuth refresh rotation](oauth2.md#refresh-token-storage) across replicas. Access tokens stay local. Without Redis, use `-oauth-refresh-store file:/var/lib/authtranslator/oauth` to keep replacements across restarts on one host.
+Configured [Redis](rate-limiting.md#connecting-to-redis) shares rate limits, [service access tokens](oauth2.md#access-token-caching) for matching grants and scopes, and [refresh rotation](oauth2.md#refresh-token-storage). Without Redis, use `-oauth-refresh-store file:/var/lib/authtranslator/oauth` to keep replacements across restarts on one host.
 
 ## Can I use gRPC and WebSockets on the same route?
 

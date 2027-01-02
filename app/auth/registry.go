@@ -156,6 +156,7 @@ type OutgoingFields struct {
 	RequiresCallerID      bool
 	RequiresVerifiedToken bool
 	RefreshStore          string
+	AccessCache           string
 }
 
 // FieldWriter can be implemented by parsed outgoing parameters. The proxy

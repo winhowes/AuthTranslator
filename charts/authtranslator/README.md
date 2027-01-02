@@ -14,6 +14,7 @@ This chart deploys [AuthTranslator](https://github.com/winhowes/AuthTranslator) 
 | `redisAddressKey` | Key in `existingSecret` containing the complete Redis URL for `-redis-addr-ref` | `""` |
 | `redisAddress` | Address without credentials for `-redis-addr`. Mutually exclusive with `redisAddressKey`. | `""` |
 | `redisCA` | CA file for verifying Redis TLS passed to `-redis-ca` | `""` |
+| `oauthAccessCache` | [Service token cache](../../docs/oauth2.md#access-token-caching). Choose `auto`, `redis` or `memory`. | `auto` |
 | `oauthRefreshStore` | [Refresh token storage](../../docs/oauth2.md#refresh-token-storage). Choose `auto`, `redis`, `memory` or `file`. | `auto` |
 | `oauthRefreshClaim` | Existing writable claim mounted at `/var/lib/authtranslator/oauth` for `file` storage | `""` |
 | `secretRefresh` | Value passed to `-secret-refresh` | `""` |

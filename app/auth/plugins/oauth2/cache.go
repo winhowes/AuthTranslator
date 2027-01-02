@@ -26,7 +26,7 @@ type issuedToken struct {
 
 // A rotating refresh token is single-use. Integrations (and overlapping
 // reloads) using the same grant must serialize its use even when requesting
-// different scopes. Only the refresh credential is shared, never access tokens.
+// different scopes. Access tokens are specific to a complete grant request.
 type rotationKey struct{ endpoint, clientID, ref string }
 type rotation struct {
 	gate          chan struct{}
@@ -75,7 +75,11 @@ func (p *oauth2Params) refreshToken(ctx context.Context) (issuedToken, error) {
 		return issuedToken{}, err
 	}
 	if p.store != nil {
-		return p.refreshStored(ctx, seed)
+		grant, err := p.resolveGrant(ctx)
+		if err != nil {
+			return issuedToken{}, err
+		}
+		return grant.refreshStored(ctx, seed)
 	}
 	if seed != state.seed {
 		state.seed, state.current = seed, seed
@@ -92,11 +96,12 @@ func (p *oauth2Params) refreshToken(ctx context.Context) (issuedToken, error) {
 // Prepare credentials before reserving the token. A reservation is durable
 // before the first byte goes to the issuer. Never publish a new access token
 // before recording the replacement, including when the caller disconnects.
-func (p *oauth2Params) refreshStored(ctx context.Context, seed string) (issuedToken, error) {
+func (g *preparedGrant) refreshStored(ctx context.Context, seed string) (issuedToken, error) {
+	p := g.cfg
 	var req providerRequest
 	grant, err := p.store.Reserve(ctx, p.TokenURL, p.ClientID, seed, func(current string) error {
 		var err error
-		req, err = tokenRequest(ctx, p, current)
+		req, err = g.request(ctx, current)
 		return err
 	})
 	if err != nil {

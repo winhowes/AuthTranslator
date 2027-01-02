@@ -41,8 +41,9 @@ var clientCA = flag.String("client-ca", "", "PEM client CA bundle for incoming m
 var tlsKey = flag.String("tls-key", "", "path to TLS key")
 var logLevel = flag.String("log-level", "INFO", "log level: DEBUG, INFO, WARN, ERROR")
 var logFormat = flag.String("log-format", "text", "log output format: text or json")
-var redisAddr = flag.String("redis-addr", "", "Redis address for rate limits and OAuth refresh state (host:port, redis:// or rediss:// URL)")
+var redisAddr = flag.String("redis-addr", "", "Redis address for rate limits and OAuth tokens (host:port, redis:// or rediss:// URL)")
 var refreshStoreFlag = flag.String("oauth-refresh-store", "auto", "refresh token storage: auto (Redis when configured, otherwise memory), redis, file:<directory> or memory")
+var accessCacheFlag = flag.String("oauth-access-cache", "auto", "OAuth service access tokens: auto (configured Redis or memory), redis or memory")
 var redisAddrRef = flag.String("redis-addr-ref", "", "secret reference for the Redis address, including any credentials")
 var redisTimeout = flag.Duration("redis-timeout", 5*time.Second, "timeout for Redis connection setup and commands")
 var redisCA = flag.String("redis-ca", "", "path to CA certificate for Redis TLS")
@@ -157,6 +158,11 @@ func main() {
 	}
 
 	oauthRefreshStore, err = configureRefreshStore(*refreshStoreFlag, redisServer)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	oauthAccessStore, err = configureAccessStore(*accessCacheFlag, redisServer)
 	if err != nil {
 		log.Fatal(err)
 	}

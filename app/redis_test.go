@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/winhowes/AuthTranslator/app/internal/credentials"
 	"github.com/winhowes/AuthTranslator/app/internal/rotation"
 )
 
@@ -738,8 +740,8 @@ func TestRedisRefreshRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &redisRefresh{server: cfg}
-	defer r.close()
+	r := &redisOAuth{server: cfg}
+	defer r.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const key = "grant"
@@ -815,6 +817,7 @@ func TestRedisRefreshReplyValidation(t *testing.T) {
 		kind      redisReplyKind
 		responses []string
 	}{
+		{redisAccessRecord, []string{"+OK\r\n", "$0\r\n\r\n", "$-01\r\n", "$+1\r\nx\r\n", fmt.Sprintf("$%d\r\n", credentials.MaxAccessRecord+1)}},
 		{redisRefreshRecord, []string{":0\r\n", "+OK\r\n", "$0\r\n\r\n", "$-01\r\n", "$-0\r\n\r\n", "$+0\r\n\r\n", "$1\r\na\r", fmt.Sprintf("$%d\r\n", rotation.MaxRecord+1)}},
 		{redisSwapResult, []string{":-1\r\n", ":2\r\n", ":01\r\n", "+1\r\n", "$1\r\n1\r\n", "-ERR secret\r\n"}},
 	} {
@@ -867,7 +870,7 @@ func TestRedisRefreshCancel(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, err := (&redisRefresh{server: cfg}).Read(ctx, "key")
+				_, err := (&redisOAuth{server: cfg}).Read(ctx, "key")
 				done <- err
 			}()
 			conn, err := ln.Accept()
@@ -897,5 +900,84 @@ func TestRedisRefreshCancel(t *testing.T) {
 				t.Fatal("expected interrupted operation")
 			}
 		})
+	}
+}
+
+func TestRedisAccessCache(t *testing.T) {
+	srv := miniredis.RunT(t)
+	cfg, err := configureRedis("redis://"+srv.Addr()+"/3", "", "", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configureAccessStore("file:/tmp", cfg); err == nil {
+		t.Error("accepted invalid cache")
+	}
+	if store, err := configureAccessStore("memory", cfg); err != nil || store != nil {
+		t.Error("ignored opt-out")
+	}
+	open, err := configureAccessStore("redis", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := open().(*redisOAuth)
+	defer session.Close()
+	ctx := t.Context()
+	const id = "same"
+	key := accessPrefix + id
+	db := srv.DB(3)
+	if err := db.Set(refreshPrefix+id, "durable"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := session.Lookup(ctx, id); err != nil || raw != "" {
+		t.Fatal("read the refresh record", err)
+	}
+	if err := session.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	claim := strings.Repeat("\x00\xff\r\n", 7)
+	token := strings.Repeat("x", 16384)
+	version := func(raw string) string { return raw[:credentials.AccessVersionSize] }
+	swap := func(prior, next string, want bool) {
+		t.Helper()
+		if ok, err := session.Replace(ctx, id, prior, next, time.Minute); err != nil || ok != want {
+			t.Fatal("unexpected access CAS", ok, err)
+		}
+	}
+	swap("stale", claim, false)
+	swap("", claim, true)
+	swap("", token, false)
+	swap(version(claim), token, true)
+	srv.FastForward(time.Second)
+	swap(version(claim), token, true) // retry a lost acknowledgement
+	swap(version(claim), "", false)   // delayed invalidation
+	if raw, err := session.Lookup(ctx, id); err != nil || raw != token || db.TTL(key) != 59*time.Second {
+		t.Fatal("unexpected record or extended lifetime", db.TTL(key), err)
+	}
+	swap(version(token), "", true)
+	if db.Exists(key) {
+		t.Fatal("did not remove rejected token")
+	}
+	swap("", claim, true)
+	srv.FastForward(time.Minute)
+	if raw, err := session.Lookup(ctx, id); err != nil || raw != "" {
+		t.Fatal("abandoned claim survived expiry", err)
+	}
+	if raw, err := session.Read(ctx, id); err != nil || raw != "durable" || db.TTL(refreshPrefix+id) != 0 || len(srv.Keys()) != 0 {
+		t.Fatal("disturbed rotation or used wrong database", err)
+	}
+	var output bytes.Buffer
+	old := logger
+	logger = slog.New(slog.NewTextHandler(&output, nil))
+	t.Cleanup(func() { logger = old })
+	srv.SetError("ERR private-data")
+	if _, err := session.Lookup(ctx, "private-id"); err == nil {
+		t.Fatal("ignored unavailable cache")
+	}
+	if ok, err := session.Replace(ctx, "private-id", "", "private-token", time.Minute); ok || err == nil {
+		t.Fatal("ignored unavailable cache")
+	}
+	log := output.String()
+	if !strings.Contains(log, "operation=read") || !strings.Contains(log, "operation=write") || strings.Contains(log, "private") {
+		t.Fatal("missing or unsafe access-cache diagnostic")
 	}
 }

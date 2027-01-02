@@ -148,36 +148,56 @@ type providerRequest struct {
 	request *http.Request
 }
 
-func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url.Values) (providerRequest, error) {
-	client := HTTPClient
+// Resolve credentials once, before identifying a cached grant. A miss
+// must use the same secret or signing key that selected the cache entry.
+type preparedClient struct {
+	client    *http.Client
+	secret    string
+	assertion jwt.PreparedSigner
+}
+
+func (c *clientParams) resolve(ctx context.Context) (preparedClient, error) {
+	p := preparedClient{client: HTTPClient}
+	var err error
 	if c.TLSClient != nil {
-		var err error
-		client, err = c.TLSClient()
+		p.client, err = c.TLSClient()
 		if err != nil {
-			return providerRequest{}, err
+			return preparedClient{}, err
 		}
 	}
-
-	var secret string
 	if c.signer != nil {
-		assertion, err := c.signer.Sign(ctx, "")
+		p.assertion, err = c.signer.Prepare(ctx)
+		if err != nil {
+			return preparedClient{}, errors.New("cannot sign OAuth client assertion")
+		}
+	} else if c.ClientSecret != "" {
+		p.secret, err = credential(ctx, c.ClientSecret, "client_secret")
+	}
+	return p, err
+}
+
+func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url.Values) (providerRequest, error) {
+	p, err := c.resolve(ctx)
+	if err != nil {
+		return providerRequest{}, err
+	}
+	return c.request(ctx, endpoint, form, p)
+}
+
+func (c *clientParams) request(ctx context.Context, endpoint string, form url.Values, p preparedClient) (providerRequest, error) {
+	if c.signer != nil {
+		assertion, err := p.assertion.Sign("")
 		if err != nil {
 			return providerRequest{}, errors.New("cannot sign OAuth client assertion")
 		}
 		form.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
 		form.Set("client_assertion", assertion)
-	} else if c.ClientSecret != "" {
-		var err error
-		secret, err = credential(ctx, c.ClientSecret, "client_secret")
-		if err != nil {
-			return providerRequest{}, err
-		}
 	}
 	if c.ClientAuth != "basic" && c.ClientID != "" {
 		form.Set("client_id", c.ClientID)
 	}
-	if c.ClientAuth == "body" && secret != "" {
-		form.Set("client_secret", secret)
+	if c.ClientAuth == "body" && p.secret != "" {
+		form.Set("client_secret", p.secret)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -187,12 +207,12 @@ func (c *clientParams) newRequest(ctx context.Context, endpoint string, form url
 	req.Header.Set("Accept", "application/json")
 	if c.ClientAuth == "basic" {
 		// RFC 6749 section 2.3.1 encodes both components before HTTP Basic.
-		req.SetBasicAuth(url.QueryEscape(c.ClientID), url.QueryEscape(secret))
+		req.SetBasicAuth(url.QueryEscape(c.ClientID), url.QueryEscape(p.secret))
 	}
 	if err := ctx.Err(); err != nil {
 		return providerRequest{}, err
 	}
-	return providerRequest{client: client, request: req}, nil
+	return providerRequest{client: p.client, request: req}, nil
 }
 
 func (p providerRequest) post() (map[string]any, error) {
