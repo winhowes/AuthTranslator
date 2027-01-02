@@ -165,9 +165,10 @@ func (s *singleRoute) add(method string, cons *compiledConstraint) {
 }
 
 // Each list has its own search order and diagnostics. The request's
-// parsed paths, query and body are shared across both searches.
+// parsed paths, query and body are shared across both searches. Pass the
+// request separately so the cached input strings in this search do not
+// cause the entire requestCheck to escape to the heap.
 type policySearch struct {
-	check        *requestCheck
 	method, path string
 	mode         constraintMode
 	first        constraintMiss
@@ -179,10 +180,10 @@ func (check *requestCheck) lookup(p *policy, id, path, method string, mode const
 	if p == nil {
 		return nil, constraintMiss{}
 	}
-	search := policySearch{check: check, method: strings.ToUpper(method), path: path, mode: mode}
+	search := policySearch{method: strings.ToUpper(method), path: path, mode: mode}
 	if id != "" && id != "*" {
 		if caller := p.named[id]; caller != nil {
-			match := search.matchRoutes(caller)
+			match := search.matchRoutes(check, caller)
 			if match != nil || mode == allowMode {
 				return match, search.first
 			}
@@ -191,7 +192,7 @@ func (check *requestCheck) lookup(p *policy, id, path, method string, mode const
 		for _, group := range p.groups {
 			if group.selector.MatchString(id) {
 				selected = true
-				if match := search.matchRoutes(group); match != nil {
+				if match := search.matchRoutes(check, group); match != nil {
 					return match, search.first
 				}
 			}
@@ -201,7 +202,7 @@ func (check *requestCheck) lookup(p *policy, id, path, method string, mode const
 		}
 	}
 	if fallback := p.named["*"]; fallback != nil {
-		match := search.matchRoutes(fallback)
+		match := search.matchRoutes(check, fallback)
 		return match, search.first
 	}
 	return nil, search.first
@@ -209,16 +210,16 @@ func (check *requestCheck) lookup(p *policy, id, path, method string, mode const
 
 // Merge only the relevant exact and pattern rules in configuration order.
 // This keeps the first mismatch diagnostic and lazy body reads intact.
-func (s *policySearch) matchRoutes(c *policyCaller) *policyRule {
+func (s *policySearch) matchRoutes(check *requestCheck, c *policyCaller) *policyRule {
 	if c.single != nil {
-		return s.matchSingle(c.single)
+		return s.matchSingle(check, c.single)
 	}
 	patterns := c.patterns[s.method]
 	if len(patterns) == 0 && c.exact == nil {
 		return nil
 	}
-	p := &s.check.path
-	p.prepare(s.check.r, s.path)
+	p := &check.path
+	p.prepare(check.r, s.path)
 	var exact []policyRule
 	if c.exact != nil && p.canMatchExact(s.mode) {
 		exact = c.exact[routeKey{s.method, p.clean}]
@@ -233,19 +234,19 @@ func (s *policySearch) matchRoutes(c *policyCaller) *policyRule {
 				continue
 			}
 		}
-		if s.satisfies(candidate.constraint) {
+		if s.satisfies(check, candidate.constraint) {
 			return candidate
 		}
 	}
 	return nil
 }
 
-func (s *policySearch) matchSingle(route *singleRoute) *policyRule {
+func (s *policySearch) matchSingle(check *requestCheck, route *singleRoute) *policyRule {
 	if _, ok := route.candidate.source.Methods[s.method]; !ok {
 		return nil
 	}
-	p := &s.check.path
-	p.prepare(s.check.r, s.path)
+	p := &check.path
+	p.prepare(check.r, s.path)
 	if route.exact {
 		if p.clean != route.key || !p.canMatchExact(s.mode) {
 			return nil
@@ -257,17 +258,17 @@ func (s *policySearch) matchSingle(route *singleRoute) *policyRule {
 	if route.checks != nil {
 		cons = route.checks[s.method]
 	}
-	if !s.satisfies(cons) {
+	if !s.satisfies(check, cons) {
 		return nil
 	}
 	return &route.candidate
 }
 
-func (s *policySearch) satisfies(c *compiledConstraint) bool {
-	if s.check.r == nil || c == nil {
+func (s *policySearch) satisfies(check *requestCheck, c *compiledConstraint) bool {
+	if check.r == nil || c == nil {
 		return true
 	}
-	ok, miss := s.check.evaluate(c, s.mode, s.mode == allowMode && s.first.format == "")
+	ok, miss := check.evaluate(c, s.mode, s.mode == allowMode && s.first.format == "")
 	if !ok && s.first.format == "" {
 		s.first = miss
 	}
