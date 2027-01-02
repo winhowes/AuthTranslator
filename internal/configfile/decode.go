@@ -109,11 +109,11 @@ func validateStructure(node *yaml.Node, scope fieldScope, checked map[structureV
 				}
 			} else {
 				switch fieldName(key) {
-				case "methods", "query", "headers":
+				case "methods", "query", "headers", "query_regex", "headers_regex":
 					nested = namedFields
 				case "params":
 					continue
-				case "body":
+				case "body", "body_regex":
 					nested = bodyFields
 				}
 			}

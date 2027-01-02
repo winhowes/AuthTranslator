@@ -15,7 +15,7 @@ import (
 
 func resetDenylists() {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 }
 
@@ -142,10 +142,11 @@ func TestSetDenylistNormalizesEntries(t *testing.T) {
 	denylists.RLock()
 	defer denylists.RUnlock()
 
-	rules, ok := denylists.m["normalize"]["*"]
+	caller, ok := denylists.m["normalize"].named["*"]
 	if !ok {
 		t.Fatal("expected caller ID to be normalized to *")
 	}
+	rules := caller.Rules
 	if len(rules) != 1 {
 		t.Fatalf("expected one rule, got %d", len(rules))
 	}
@@ -465,13 +466,13 @@ func TestGetDenylistReturnsCopy(t *testing.T) {
 func TestMatchDenylistRulesMethodMissing(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://example.com/match", nil)
 	rules := []CallRule{
-		{Path: "/match", Segments: splitPath("/match"), Methods: map[string]RequestConstraint{}},
+		{Path: "/match", Methods: map[string]RequestConstraint{"GET": {}}},
 		{Path: "/match", Segments: splitPath("/match"), Methods: map[string]RequestConstraint{"POST": {}}},
 	}
 
-	matched, path := (&requestCheck{r: req}).matchDenylistRules(rules, splitPath(req.URL.Path), strings.ToUpper(req.Method))
-	if !matched || path != "/match" {
-		t.Fatalf("expected later rule to match, got matched=%v path=%q", matched, path)
+	matched, reason := (&requestCheck{r: req}).denied(testPolicy(t, rules), "user")
+	if !matched || !strings.HasSuffix(reason, "POST /match") {
+		t.Fatalf("expected later rule to match, got matched=%v reason=%q", matched, reason)
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -61,7 +62,7 @@ func TestMatchFormInvalidType(t *testing.T) {
 func TestMatchQuerySuccess(t *testing.T) {
 	vals := url.Values{"a": {"1", "2"}, "b": {"x"}}
 	rule := map[string][]string{"a": {"2", "1"}, "b": {"x"}}
-	if ok, _ := allowMode.matchQuery(vals, rule); !ok {
+	if ok, _ := (&requestCheck{r: &http.Request{}, query: vals}).matches(RequestConstraint{Query: rule}, allowMode); !ok {
 		t.Fatal("expected match")
 	}
 }
@@ -69,7 +70,7 @@ func TestMatchQuerySuccess(t *testing.T) {
 func TestMatchQueryMissingKey(t *testing.T) {
 	vals := url.Values{"a": {"1"}}
 	rule := map[string][]string{"a": {"1"}, "b": {"2"}}
-	if ok, _ := allowMode.matchQuery(vals, rule); ok {
+	if ok, _ := (&requestCheck{r: &http.Request{}, query: vals}).matches(RequestConstraint{Query: rule}, allowMode); ok {
 		t.Fatal("expected missing key to fail")
 	}
 }
@@ -77,7 +78,7 @@ func TestMatchQueryMissingKey(t *testing.T) {
 func TestMatchQueryMissingValue(t *testing.T) {
 	vals := url.Values{"a": {"1"}, "b": {"x"}}
 	rule := map[string][]string{"a": {"1", "2"}}
-	if ok, _ := allowMode.matchQuery(vals, rule); ok {
+	if ok, _ := (&requestCheck{r: &http.Request{}, query: vals}).matches(RequestConstraint{Query: rule}, allowMode); ok {
 		t.Fatal("expected missing value to fail")
 	}
 }

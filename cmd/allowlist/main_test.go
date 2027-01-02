@@ -588,7 +588,7 @@ func TestAddEntryMissingArgs(t *testing.T) {
 	t.Cleanup(func() { *file = old })
 
 	out := captureOutput(func() { addEntry([]string{}) })
-	if !strings.Contains(out, "-integration, -caller and -capability required") {
+	if !strings.Contains(out, "-integration, -capability and either -caller or -caller-regex required") {
 		t.Fatalf("missing error message: %s", out)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -841,7 +841,7 @@ func TestAddEntryReadFileError(t *testing.T) {
 
 func TestRemoveEntryMissingArgs(t *testing.T) {
 	out := captureOutput(func() { removeEntry([]string{}) })
-	if !strings.Contains(out, "-integration, -caller and -capability required") {
+	if !strings.Contains(out, "-integration, -capability and either -caller or -caller-regex required") {
 		t.Fatalf("missing error message")
 	}
 }
@@ -1351,4 +1351,77 @@ func TestReplaceCapabilitySet(t *testing.T) {
 		t.Fatal("could not revoke both grants")
 	}
 	check()
+}
+
+func TestCallerRegexEdits(t *testing.T) {
+	old := *file
+	*file = filepath.Join(t.TempDir(), "policy.yaml")
+	t.Cleanup(func() { *file = old })
+	args := func(flag, id string) []string {
+		return []string{"-integration", "test", flag, id, "-capability", fullAccessCapability}
+	}
+	read := func() []plugins.CallerConfig {
+		t.Helper()
+		entries, err := readEntries(false)
+		if err != nil || len(entries) != 1 {
+			t.Fatal(entries, err)
+		}
+		return entries[0].Callers
+	}
+	group := args("-caller-regex", `team-\d+`)
+	worker := args("-caller", "team-12")
+	other := args("-caller", "other")
+	if !addEntry(group) || !addEntry(group) || !addEntry(worker) || !addEntry(other) {
+		t.Fatal("add failed")
+	}
+	if !removeEntry(other) || !removeEntry(worker) {
+		t.Fatal("remove failed")
+	}
+	if got := read(); len(got) != 2 || got[0].IDRegex != `team-\d+` || got[0].ID != "" || got[1].ID != "team-12" || got[1].Rules == nil {
+		t.Fatalf("lost group or exposed its permissions to a revoked caller: %+v", got)
+	}
+	wild := args("-caller", "*")
+	if !addEntry(wild) || !removeEntry(group) {
+		t.Fatal("wildcard or group edit failed")
+	}
+	if got := read(); len(got) != 3 || got[0].Rules == nil || len(got[0].Capabilities) != 0 || got[2].ID != "*" || len(got[2].Capabilities) != 1 {
+		t.Fatalf("lost wildcard or exposed its permissions: %+v", got)
+	}
+	if !removeEntry(wild) || !addEntry(args("-caller-regex", "other.*")) || !removeEntry(args("-caller-regex", "other.*")) || len(read()) != 2 {
+		t.Fatal("failed to remove a grant without a fallback")
+	}
+	if addEntry(args("-caller-regex", "[")) || addEntry(append(group, "-caller", "literal")) || removeEntry(args("-caller-regex", "")) {
+		t.Fatal("accepted invalid caller selector")
+	}
+}
+
+func TestRegexRulesSurviveCapabilityEdits(t *testing.T) {
+	old := *file
+	*file = filepath.Join(t.TempDir(), "policy.yaml")
+	t.Cleanup(func() { *file = old })
+	doc := `- integration: test
+  callers:
+  - id_regex: 'account-[0-9]+'
+    rules:
+    - path_regex: '/items/\d+'
+      methods:
+        POST:
+          headers_regex: {X-Team: 'blue|red'}
+          query_regex: {region: 'us-.*'}
+          body_regex: {tags: ['team\.\d+']}
+`
+	if err := os.WriteFile(*file, []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := readEntries(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !addEntry([]string{"-integration", "test", "-caller", "*", "-capability", fullAccessCapability}) {
+		t.Fatal("add failed")
+	}
+	after, err := readEntries(false)
+	if err != nil || len(after[0].Callers) != 2 || !reflect.DeepEqual(before[0].Callers[0], after[0].Callers[0]) {
+		t.Fatal("editing a wildcard changed a regex rule", after, err)
+	}
 }

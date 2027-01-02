@@ -573,8 +573,8 @@ func AddIntegration(i *Integration) error {
 // body reads, or the lifetime of a WebSocket connection.
 type requestConfig struct {
 	integration *Integration
-	allow       map[string]CallerConfig
-	deny        map[string][]CallRule
+	allow       *policy
+	deny        *policy
 }
 
 func configForRequest(name string) requestConfig {

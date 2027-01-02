@@ -10,20 +10,20 @@ Use `denylist.yaml` for exceptions that must override [allowlist grants](allowli
         - path: /jobs
           methods:
             POST:
-              query: {mode: [admin]}
+              query_regex: {mode: 'admin|override'}
     - id: worker
       rules:
         - path: /archive/**
           methods: {DELETE: {}}
 ```
 
-This blocks an admin job submission for **every caller**, including `worker`. It also blocks `worker` from deleting archives.
+This blocks `admin` and `override` job submissions for **every caller**, including `worker`. It also blocks `worker` from deleting archives.
 
 ## How blocks match
 
-- The proxy checks the named caller and the wildcard (`"*"` or omitted ID). Either can block the request. Use each integration and caller once.
-- Use the same [path, method and field constraints](allowlist-yaml.md#match-a-request) as an allow rule. For encoded slashes, either path interpretation can trigger a block.
-- Every configured field must match. Additional values cannot undo a block. Both `?mode=admin` and `?mode=read&mode=admin` match the example.
+- Any matching `id`, `id_regex` or wildcard can block a request, even if the caller has an exact allowlist entry. Use each integration and selector once.
+- Use the same [path, method and field constraints](allowlist-yaml.md#match-a-request) and [regular expressions](allowlist-yaml.md#regular-expressions) as an allow rule. For encoded slashes, either path interpretation can trigger a block.
+- Every configured field must match. One matching value satisfies a regex field. Additional values cannot undo a block. Both `?mode=admin` and `?mode=read&mode=admin` match the example.
 - Checks run in order by path, method, protocol, headers, query, then body. Use `GET: {protocol: websocket}` to block only upgrades. A request is blocked if the proxy reaches a query or body check it cannot evaluate. This includes malformed input, unsupported encodings and oversized bodies.
 - For forms, use strings or lists of strings. A JSON-only predicate such as a nested object matches a form field by presence. Other constraints must still match.
 

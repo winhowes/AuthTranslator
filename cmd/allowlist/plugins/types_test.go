@@ -19,6 +19,7 @@ func TestRequestConstraintQueryRoundTrip(t *testing.T) {
         GET:
           query:
             a: ["1"]
+            b: abc
 `)
 	var entries []AllowlistEntry
 	if err := yaml.Unmarshal(input, &entries); err != nil {
@@ -28,7 +29,7 @@ func TestRequestConstraintQueryRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected entries: %#v", entries)
 	}
 	q := entries[0].Callers[0].Rules[0].Methods["GET"].Query
-	if !reflect.DeepEqual(q, map[string][]string{"a": {"1"}}) {
+	if !reflect.DeepEqual(map[string][]string(q), map[string][]string{"a": {"1"}, "b": {"abc"}}) {
 		t.Fatalf("query not parsed: %#v", q)
 	}
 	out, err := yaml.Marshal(entries)

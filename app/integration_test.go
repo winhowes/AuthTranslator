@@ -601,7 +601,7 @@ func TestDeleteIntegration(t *testing.T) {
 
 func TestDeleteIntegrationRemovesAllowlist(t *testing.T) {
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 
 	name := "delal"
@@ -620,7 +620,7 @@ func TestDeleteIntegrationRemovesAllowlist(t *testing.T) {
 
 func TestDeleteIntegrationRemovesDenylist(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	name := "deldl"

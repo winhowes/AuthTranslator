@@ -18,8 +18,8 @@ import (
 
 // Build an unpublished snapshot. A generator can depend on its parameters
 // or return an error. Only publish the actual rules we validated.
-func compileAllowlists(entries []AllowlistEntry) (map[string]map[string]CallerConfig, error) {
-	result := make(map[string]map[string]CallerConfig, len(entries))
+func compileAllowlists(entries []AllowlistEntry) (policies, error) {
+	result := make(policies, len(entries))
 	for i, e := range entries {
 		if e.Integration == "" {
 			return nil, fmt.Errorf("allowlist entry %d missing integration", i)
@@ -40,32 +40,8 @@ func compileAllowlists(entries []AllowlistEntry) (map[string]map[string]CallerCo
 	return result, nil
 }
 
-func buildAllowlist(name string, callers []CallerConfig) (map[string]CallerConfig, error) {
-	return compileAllowlist(name, callers, false)
-}
-
-// In-memory callers can use zero-value rules and empty method slots.
-// Configuration files require explicit empty lists and nonempty names.
-func compileAllowlist(name string, callers []CallerConfig, allowEmpty bool) (map[string]CallerConfig, error) {
-	compiled := make(map[string]CallerConfig, len(callers))
-	for _, c := range callers {
-		id := c.ID
-		if id == "" {
-			id = "*"
-		}
-		if _, dup := compiled[id]; dup {
-			return nil, fmt.Errorf("duplicate caller id %q", id)
-		}
-		if !allowEmpty && c.Rules == nil && len(c.Capabilities) == 0 {
-			return nil, fmt.Errorf("caller %q has no rules or capabilities", id)
-		}
-		rules, err := compileCaller(name, id, c, allowEmpty)
-		if err != nil {
-			return nil, err
-		}
-		compiled[id] = CallerConfig{ID: c.ID, Rules: rules}
-	}
-	return compiled, nil
+func buildAllowlist(name string, callers []CallerConfig) (*policy, error) {
+	return compilePolicy(name, callers, allowMode, false)
 }
 
 func compileCaller(name, id string, c CallerConfig, allowEmpty bool) ([]CallRule, error) {
@@ -141,20 +117,27 @@ func compileRules(id string, rules []CallRule, allowEmpty bool) ([]CallRule, err
 	if id != "*" && !authplugins.ValidCallerID(id) {
 		return nil, fmt.Errorf("invalid caller ID")
 	}
-	type route struct{ path, method string }
+	type route struct {
+		path, method string
+		regex        bool
+	}
 	seen := make(map[route]constraintSet, len(rules))
 	result := make([]CallRule, len(rules))
 	for ri, r := range rules {
-		if strings.TrimSpace(r.Path) == "" {
+		if r.PathRegex != "" && r.Path != "" {
+			return nil, fmt.Errorf("caller %q rule %d needs either path or path_regex", id, ri)
+		}
+		if r.PathRegex == "" && strings.TrimSpace(r.Path) == "" {
 			return nil, fmt.Errorf("caller %q rule %d missing path", id, ri)
 		}
 		if len(r.Methods) == 0 {
 			return nil, fmt.Errorf("caller %q rule %d has no methods", id, ri)
 		}
-		segments := splitPath(r.Path)
-		var normPath string
-		if len(rules) > 1 {
-			normPath = strings.Join(segments, "/")
+		var segments []string
+		normPath := string(r.PathRegex)
+		if r.PathRegex == "" {
+			normPath = cleanPath(r.Path)
+			segments = pathSegments(normPath)
 		}
 		methods := make(map[string]RequestConstraint, len(r.Methods))
 		for m, cons := range r.Methods {
@@ -172,7 +155,7 @@ func compileRules(id string, rules []CallRule, allowEmpty bool) ([]CallRule, err
 			if err := cons.Protocol.ValidateMethod(upper); err != nil {
 				return nil, fmt.Errorf("caller %q rule %d: %w", id, ri, err)
 			}
-			key := route{normPath, upper}
+			key := route{normPath, upper, r.PathRegex != ""}
 			set := seen[key]
 			if _, dup := methods[upper]; dup || len(rules) > 1 && !set.add(cons) {
 				return nil, fmt.Errorf("duplicate rule for caller %q path %q method %s", id, r.Path, upper)
@@ -182,7 +165,7 @@ func compileRules(id string, rules []CallRule, allowEmpty bool) ([]CallRule, err
 				seen[key] = set
 			}
 		}
-		result[ri] = CallRule{Path: r.Path, Segments: segments, Methods: methods}
+		result[ri] = CallRule{Path: r.Path, PathRegex: r.PathRegex, Segments: segments, Methods: methods}
 	}
 	return result, nil
 }

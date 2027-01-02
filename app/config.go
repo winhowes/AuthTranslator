@@ -32,8 +32,9 @@ type DenylistEntry struct {
 }
 
 type DenylistCaller struct {
-	ID    string     `json:"id" yaml:"id"`
-	Rules []CallRule `json:"rules" yaml:"rules,omitempty"`
+	ID      string             `json:"id,omitempty" yaml:"id,omitempty"`
+	IDRegex configfile.Pattern `json:"id_regex,omitempty" yaml:"id_regex,omitempty"`
+	Rules   []CallRule         `json:"rules" yaml:"rules,omitempty"`
 }
 
 type Config struct {
@@ -206,8 +207,8 @@ func loadPolicy[T any](name, file, remote string, loaded bool, load func(string)
 // or cleanup. Validation and reload build exactly the same routing snapshot.
 type preparedConfig struct {
 	routes map[string]*Integration
-	allow  map[string]map[string]CallerConfig
-	deny   map[string]map[string][]CallRule
+	allow  policies
+	deny   policies
 	files  policyFiles
 }
 

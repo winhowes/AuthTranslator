@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/winhowes/AuthTranslator/internal/configfile"
 )
 
 // TestMatchPath verifies wildcard path matching
@@ -481,6 +483,15 @@ func TestPolicyRepeatedFields(t *testing.T) {
 	}
 }
 
+func testPolicy(t testing.TB, rules []CallRule) *policy {
+	t.Helper()
+	p, err := buildAllowlist("reports", []CallerConfig{{Rules: rules}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func TestEscapedSegmentPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		target, pattern string
@@ -495,14 +506,10 @@ func TestEscapedSegmentPolicy(t *testing.T) {
 	} {
 		r := httptest.NewRequest("GET", tc.target, nil)
 		rule := CallRule{Path: tc.pattern, Methods: map[string]RequestConstraint{"GET": {}}}
-		rules, err := compileRules("*", []CallRule{rule}, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rule = rules[0]
+		rules := testPolicy(t, []CallRule{rule})
 		check := requestCheck{r: r}
-		denied, _ := check.denied(map[string][]CallRule{"*": {rule}}, "alice")
-		_, allowed, _ := check.allowed("test", map[string]CallerConfig{"*": {Rules: []CallRule{rule}}}, "alice", r.URL.Path, "GET")
+		denied, _ := check.denied(rules, "alice")
+		_, allowed, _ := check.allowed(rules, "alice", r.URL.Path, "GET")
 		if allowed != tc.allow || denied != tc.deny {
 			t.Errorf("%s vs %s got allow %t deny %t", tc.target, tc.pattern, allowed, denied)
 		}
@@ -634,10 +641,9 @@ func TestPolicyAlternativeDiagnostics(t *testing.T) {
 			check := requestCheck{r: r}
 			for _, n := range []int{2, 3} {
 				want := n == 3
-				allow := map[string]CallerConfig{"*": {Rules: rules[:n]}}
-				deny := map[string][]CallRule{"*": rules[:n]}
-				_, granted, why := check.allowed("reports", allow, "user", "/jobs", "POST")
-				denied, _ := check.denied(deny, "user")
+				p := testPolicy(t, rules[:n])
+				_, granted, why := check.allowed(p, "user", "/jobs", "POST")
+				denied, _ := check.denied(p, "user")
 				reason := tc.reason
 				if want {
 					reason = ""
@@ -678,8 +684,7 @@ func BenchmarkPolicyAlternatives(b *testing.B) {
 				}
 				rules[j] = CallRule{Path: "/jobs", Segments: []string{"jobs"}, Methods: map[string]RequestConstraint{"POST": c}}
 			}
-			allowed := map[string]CallerConfig{"*": {Rules: rules}}
-			blocked := map[string][]CallRule{"*": rules}
+			p := testPolicy(b, rules)
 			r := httptest.NewRequest("POST", "/jobs?team=target", nil)
 			r.Header.Set("X-Team", "target")
 			check := requestCheck{r: r, bodyRead: true, query: r.URL.Query(),
@@ -690,13 +695,276 @@ func BenchmarkPolicyAlternatives(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				if kind == "deny" {
-					if match, _ := check.denied(blocked, "user"); match {
+					if match, _ := check.denied(p, "user"); match {
 						b.Fatal("unexpected denial")
 					}
-				} else if _, ok, reason := check.allowed("reports", allowed, "user", "/jobs", "POST"); !ok || reason != "" {
+				} else if _, ok, reason := check.allowed(p, "user", "/jobs", "POST"); !ok || reason != "" {
 					b.Fatal("final grant missed", reason)
 				}
 			}
 		})
+	}
+}
+
+// Measure a whole policy lookup, including request-path preparation.
+// Route counts vary independently of the number of matching constraints.
+func BenchmarkPolicyPaths(b *testing.B) {
+	for _, n := range []int{1, 16, 512, 4096} {
+		rules := make([]CallRule, n)
+		for i := range rules {
+			rules[i] = CallRule{Path: "/v1/jobs/" + strconv.Itoa(i), Methods: map[string]RequestConstraint{"GET": {}}}
+		}
+		allow, err := buildAllowlist("reports", []CallerConfig{{ID: "worker", Rules: rules}})
+		if err != nil {
+			b.Fatal(err)
+		}
+		deny, err := buildDenylist("reports", []DenylistCaller{{ID: "worker", Rules: rules}})
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Run("last/"+strconv.Itoa(n), func(b *testing.B) {
+			r := httptest.NewRequest("GET", rules[n-1].Path, nil)
+			b.ReportAllocs()
+			for b.Loop() {
+				c := requestCheck{r: r}
+				if _, ok, _ := c.allowed(allow, "worker", r.URL.Path, r.Method); !ok {
+					b.Fatal("missed last path")
+				}
+			}
+		})
+		b.Run("miss/"+strconv.Itoa(n), func(b *testing.B) {
+			r := httptest.NewRequest("GET", "/v1/jobs/other", nil)
+			b.ReportAllocs()
+			for b.Loop() {
+				c := requestCheck{r: r}
+				if ok, _ := c.denied(deny, "worker"); ok {
+					b.Fatal("unexpected denial")
+				}
+			}
+		})
+	}
+}
+
+func TestPolicyCallerPrecedence(t *testing.T) {
+	grant := func(path string) []CallRule {
+		return []CallRule{{Path: path, Methods: map[string]RequestConstraint{"GET": {}}}}
+	}
+	rules := []CallerConfig{
+		{Rules: grant("/fallback")},
+		{IDRegex: `svc-.*`, Rules: grant("/group")},
+		{IDRegex: `.*-42`, Rules: grant("/second")},
+		{IDRegex: "empty", Rules: []CallRule{}},
+		{ID: "svc-fixed", Rules: grant("/direct")},
+		{ID: "svc-empty", Rules: []CallRule{}},
+	}
+	p, err := buildAllowlist("test", rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id, path    string
+		allow, deny bool
+	}{
+		{"svc-42", "/group", true, true},
+		{"svc-42", "/second", true, true},
+		{"svc-42", "/fallback", false, true},
+		{"svc-fixed", "/group", false, true},
+		{"svc-fixed", "/direct", true, true},
+		{"svc-fixed", "/fallback", false, true},
+		{"svc-empty", "/group", false, true},
+		{"empty", "/fallback", false, true},
+		{"a-svc-test", "/fallback", true, true},
+		{"a-svc-test", "/group", false, false},
+		{"", "/fallback", true, true},
+		{"*", "/fallback", true, true},
+	} {
+		r := httptest.NewRequest("GET", tc.path, nil)
+		check := requestCheck{r: r}
+		_, ok, _ := check.allowed(p, tc.id, tc.path, "get")
+		denied, _ := check.denied(p, tc.id)
+		if ok != tc.allow || denied != tc.deny {
+			t.Errorf("%q on %s: allow=%t deny=%t", tc.id, tc.path, ok, denied)
+		}
+	}
+	named, err := buildAllowlist("test", []CallerConfig{{IDRegex: ".*", Rules: grant("/")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", "*"} {
+		check := requestCheck{r: httptest.NewRequest("GET", "/", nil)}
+		if _, ok, _ := check.allowed(named, id, "/", "GET"); ok {
+			t.Error("an anonymous request used a named grant")
+		}
+		if denied, _ := check.denied(named, id); denied {
+			t.Error("anonymous request matched a named denial")
+		}
+	}
+}
+
+func TestPolicyRegexPaths(t *testing.T) {
+	for _, tc := range []struct {
+		expr, target string
+		allow, deny  bool
+	}{
+		{`/a|/b`, "/a", true, true},
+		{`/a|/b`, "/b/", false, false},
+		{`/a|/b`, "/admin", false, false},
+		{`/a|/b`, "/xx/b", false, false},
+		{`/jobs/\d+`, "/jobs/%31%32?q=3", true, true},
+		{`/jobs/\d+`, "/jobs//12", false, false},
+		{`/jobs/.*`, "/jobs/a%2Fb", true, true},
+		{`/jobs/[^/]+`, "/jobs/a%2fb", false, true},
+		{`/jobs/a/b`, "/jobs/a%2fb", false, true},
+		{`/jobs/a%2Fb`, "/jobs/%61%2fb", false, true},
+		{`/jobs/a%2Fb`, "/jobs/a%252Fb", true, true},
+		{`/jobs/a(?:/|%2F)b`, "/jobs/%61%2Fb", true, true},
+		{`/jobs/a%2Fb`, "/jobs/a/b", false, false},
+	} {
+		p := testPolicy(t, []CallRule{{PathRegex: configfile.Pattern(tc.expr), Methods: map[string]RequestConstraint{"GET": {}}}})
+		req := httptest.NewRequest("GET", tc.target, nil)
+		check := requestCheck{r: req}
+		_, allowed, _ := check.allowed(p, "a", req.URL.Path, "GET")
+		denied, _ := check.denied(p, "a")
+		if allowed != tc.allow || denied != tc.deny {
+			t.Errorf("pattern %s on %s: allow=%t deny=%t", tc.expr, tc.target, allowed, denied)
+		}
+	}
+}
+
+func TestPolicyRegexForm(t *testing.T) {
+	p := testPolicy(t, []CallRule{{Path: "/", Methods: map[string]RequestConstraint{"POST": {
+		Body: map[string]any{"type": "job"}, BodyRegex: map[string]any{"region": "us|eu"},
+	}}}})
+	for _, tc := range []struct {
+		body        string
+		allow, deny bool
+	}{
+		{"type=job&region=us", true, true},
+		{"type=job&region=eu&region=us", true, true},
+		{"type=job&region=us&region=uk", false, true},
+		{"type=job&region=uk", false, false},
+		{"type=job", false, false},
+		{"type=other&region=us", false, false},
+		{"region=%XX", false, true},
+	} {
+		req := newRequest("POST", "/", "application/x-www-form-urlencoded", []byte(tc.body))
+		check := requestCheck{r: req}
+		_, allowed, _ := check.allowed(p, "a", "/", "POST")
+		denied, _ := check.denied(p, "a")
+		if allowed != tc.allow || denied != tc.deny {
+			t.Errorf("form %s: allow=%t deny=%t", tc.body, allowed, denied)
+		}
+	}
+}
+
+func TestIndexedRuleOrder(t *testing.T) {
+	rule := func(path, pattern, header string) CallRule {
+		return CallRule{Path: path, PathRegex: configfile.Pattern(pattern), Methods: map[string]RequestConstraint{
+			"GET": {Headers: map[string][]string{header: {}}},
+		}}
+	}
+	glob := rule("/jobs/*", "", "Glob")
+	exact := rule("/jobs/7", "", "Exact")
+	pattern := rule("", `/jobs/\d+`, "Pattern")
+	unrelated := rule("/jobs/8", "", "Wrong")
+	for _, tc := range []struct {
+		rules []CallRule
+		first string
+	}{
+		{[]CallRule{unrelated, rule("/other/*", "", "WrongGlob"), glob, exact, pattern}, "Glob"},
+		{[]CallRule{rule("", "/jobs/[a-z]+", "WrongRegex"), exact, pattern, glob}, "Exact"},
+		{[]CallRule{exact, pattern, unrelated, glob}, "Exact"},
+		{[]CallRule{pattern, glob, exact}, "Pattern"},
+	} {
+		p := testPolicy(t, tc.rules)
+		req := httptest.NewRequest("GET", "/jobs/7", nil)
+		check := requestCheck{r: req}
+		if _, ok, why := check.allowed(p, "", req.URL.Path, req.Method); ok || why != "missing header "+tc.first {
+			t.Errorf("first failure %s, want %s", why, tc.first)
+		}
+		for _, header := range []string{"Glob", "Pattern", "Exact"} {
+			req.Header.Set(header, "1")
+			if _, ok, why := check.allowed(p, "", req.URL.Path, req.Method); !ok || why != "" {
+				t.Errorf("missed %s: %s", header, why)
+			}
+			req.Header.Del(header)
+		}
+	}
+}
+
+func TestSinglePathMethodPredicates(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		rules := []CallRule{{Path: "/items", Methods: map[string]RequestConstraint{
+			"GET":  {},
+			"PUT":  {QueryRegex: map[string]string{"scope": "write|all"}},
+			"POST": {Query: map[string][]string{"scope": {"new"}}},
+		}}}
+		if multi {
+			rules = append(rules, CallRule{Path: "/more", Methods: map[string]RequestConstraint{"GET": {}}})
+		}
+		p := testPolicy(t, rules)
+		for _, tc := range []struct {
+			method, target string
+			ok             bool
+		}{
+			{"GET", "/items", true},
+			{"GET", "/items/", true},
+			{"GET", "/item", false},
+			{"PUT", "/items", false},
+			{"PUT", "/items?scope=all", true},
+			{"PUT", "/items?scope=new", false},
+			{"POST", "/items?scope=all", false},
+			{"POST", "/items?scope=new", true},
+			{"PATCH", "/items?scope=new", false},
+		} {
+			r := httptest.NewRequest(tc.method, tc.target, nil)
+			check := requestCheck{r: r}
+			_, ok, _ := check.allowed(p, "abc", r.URL.Path, r.Method)
+			denied, _ := check.denied(p, "abc")
+			if ok != tc.ok || denied != tc.ok {
+				t.Errorf("%s %s multiple paths=%v allow=%v deny=%v", tc.method, tc.target, multi, ok, denied)
+			}
+		}
+	}
+}
+
+func TestPolicyBodyCharsetLabels(t *testing.T) {
+	cons := RequestConstraint{BodyRegex: map[string]any{"team": "café"}}
+	for _, tc := range []struct{ media, body string }{
+		{"application/json", `{"team":"café"}`},
+		{"application/vnd.api+json", `{"team":"café"}`},
+		{"application/x-www-form-urlencoded", "team=caf%C3%A9"},
+	} {
+		for _, charset := range []string{"utf8", "UTF8", `"Utf-8"`, "iso-8859-1", "UTF-16"} {
+			r := newRequest("POST", "/", tc.media+"; charset="+charset, []byte(tc.body))
+			want := !strings.HasPrefix(charset, "iso-") && charset != "UTF-16"
+			if allowed, why := validateRequestReason(r, cons); allowed != want {
+				t.Errorf("%s %s: allowed=%t reason=%q", tc.media, charset, allowed, why)
+			}
+		}
+	}
+}
+
+func TestEncodedPathViewsAreLazy(t *testing.T) {
+	r := httptest.NewRequest("GET", "/files/a%2Fb", nil)
+	check := requestCheck{r: r}
+	methods := map[string]RequestConstraint{"GET": {}}
+	exact := testPolicy(t, []CallRule{{Path: "/files/a/b", Methods: methods}, {Path: "/other", Methods: methods}})
+	if _, ok, _ := check.allowed(exact, "", r.URL.Path, r.Method); ok {
+		t.Fatal("ambiguous exact grant")
+	}
+	if denied, _ := check.denied(exact, ""); !denied {
+		t.Fatal("missed decoded denial")
+	}
+	if check.path.escaped != "" || check.path.escapedSegments != nil || check.path.segments != nil {
+		t.Fatal("eagerly split an encoded literal")
+	}
+	mixed := testPolicy(t, []CallRule{
+		{PathRegex: "/files/a/b", Methods: methods},
+		{Path: "/files/a/*", Methods: methods},
+		{PathRegex: "/files/.*", Methods: methods},
+	})
+	if _, ok, _ := check.allowed(mixed, "", r.URL.Path, r.Method); !ok || check.path.escaped != "/files/a%2Fb" || len(check.path.escapedSegments) != 2 {
+		t.Fatal("failed to check both path interpretations on demand")
 	}
 }

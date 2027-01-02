@@ -11,7 +11,7 @@ import (
 
 func TestAllowlistCaseInsensitive(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

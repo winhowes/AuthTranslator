@@ -114,6 +114,8 @@ go run ./cmd/allowlist remove -integration slack -caller bot -capability post_ch
 
 Omit the preset after `list` to see [all capabilities](capabilities.md). For a [named route](capabilities.md#named-routes), use `-integration slack-prod -capability slack.post_channels`. Put `-file PATH` before `add` or `remove` to edit a file other than `allowlist.yaml`.
 
+Use `-caller-regex 'worker-[0-9]+'` with `add` or `remove` to edit a [caller group](allowlist-yaml.md#choose-the-caller). Supply the same pattern to remove it. `-caller` targets a literal ID or `'*'`. When revocation would expose a fallback grant, the CLI keeps an empty rule list.
+
 `add` replaces **all grants for that integration, caller and capability**. Repeat `-params` for each resource to keep. A single invalid grant cancels the edit. `remove` revokes the whole set.
 
 Use each key once in `-params`. Separate pairs with commas, as in `'username=bot,channels=["C123","C456"]'`. Arrays, objects, quoted strings, `true`, `false` and `null` use JSON syntax. Other values are strings. Use [literal resource IDs](capabilities.md#restricting-a-grant-to-named-resources).

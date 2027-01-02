@@ -6,8 +6,8 @@ import (
 	"github.com/winhowes/AuthTranslator/internal/endpoint"
 )
 
-func compileDenylists(entries []DenylistEntry) (map[string]map[string][]CallRule, error) {
-	result := make(map[string]map[string][]CallRule, len(entries))
+func compileDenylists(entries []DenylistEntry) (policies, error) {
+	result := make(policies, len(entries))
 	for i, e := range entries {
 		if e.Integration == "" {
 			return nil, fmt.Errorf("denylist entry %d missing integration", i)

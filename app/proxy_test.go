@@ -189,7 +189,7 @@ func promCounterValue(t *testing.T, prefix string) float64 {
 
 func TestProxyHandlerPrefersHeader(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	srvHeaderHit := false
@@ -238,7 +238,7 @@ func TestProxyHandlerPrefersHeader(t *testing.T) {
 
 func TestProxyHandlerUsesHost(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -265,7 +265,7 @@ func TestProxyHandlerUsesHost(t *testing.T) {
 
 func TestProxyHandlerLatencyMetricsForProxiedRequest(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -349,7 +349,7 @@ func TestProxyHandlerPreProxyIncludesMetricsRequestHooks(t *testing.T) {
 
 func TestProxyHandlerMetricsBodyReadPreservesUpstreamBody(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	plugin := &bodyReadingMetricsPlugin{matchHost: "body-metrics"}
@@ -402,7 +402,7 @@ func TestProxyHandlerMetricsBodyReadPreservesUpstreamBody(t *testing.T) {
 
 func TestProxyHandlerHostCaseInsensitive(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -429,7 +429,7 @@ func TestProxyHandlerHostCaseInsensitive(t *testing.T) {
 
 func TestProxyHandlerDisableXAtInt(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	*disableXATInt = true
@@ -478,7 +478,7 @@ func TestProxyHandlerDisableXAtInt(t *testing.T) {
 
 func TestProxyHandlerDenylistBlocks(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -987,7 +987,7 @@ func TestProxyHandlerRewritesHost(t *testing.T) {
 
 func TestProxyHandlerWildcardMissingDestination(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	integ := Integration{Name: "wild-missing", Destination: "http://*.example.com", InRateLimit: 1, OutRateLimit: 1}
@@ -1020,7 +1020,7 @@ func TestProxyHandlerWildcardMissingDestination(t *testing.T) {
 
 func TestProxyHandlerWildcardHostMismatch(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	integ := Integration{Name: "wild-mismatch", Destination: "http://*.example.com", InRateLimit: 1, OutRateLimit: 1}
@@ -1050,7 +1050,7 @@ func TestProxyHandlerWildcardHostMismatch(t *testing.T) {
 
 func TestProxyHandlerWildcardSuccess(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	integ := Integration{Name: "wild-success", Destination: "http://*.example.com/base?static=1", InRateLimit: 1, OutRateLimit: 1}
@@ -1107,7 +1107,7 @@ func TestProxyHandlerWildcardSuccess(t *testing.T) {
 
 func TestProxyHandlerWildcardAddAuthSeesResolvedDestination(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	captureAddAuthCount = 0
@@ -1162,7 +1162,7 @@ func TestProxyHandlerWildcardAddAuthSeesResolvedDestination(t *testing.T) {
 
 func TestProxyHandlerStaticAddAuthSeesResolvedDestination(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	captureAddAuthCount = 0
@@ -1242,7 +1242,7 @@ func TestProxyHandlerOutgoingAuthError(t *testing.T) {
 	logger = slog.New(slog.NewTextHandler(&output, nil))
 	t.Cleanup(func() { logger = oldLogger })
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	integ := Integration{
@@ -1289,7 +1289,7 @@ func TestProxyHandlerOutgoingAuthError(t *testing.T) {
 
 func TestProxyHandlerWildcardPreservesEncodedPath(t *testing.T) {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 
 	integ := Integration{
@@ -3068,5 +3068,46 @@ func TestProxyCredentialAffinity(t *testing.T) {
 	install(secrets.RoundRobin, token)
 	if call("", "/", 204, "ignored") != "c" || call("", "/", 204) != "b" {
 		t.Fatal("round robin skipped a slot")
+	}
+}
+
+// Include request cloning, policy selection, a synthetic upstream and
+// response copying. Vary route count independently of caller count.
+func BenchmarkProxyPolicyPaths(b *testing.B) {
+	old := logger
+	logger = slog.New(slog.DiscardHandler)
+	b.Cleanup(func() { logger = old })
+	for _, size := range []int{1, 512, 4096} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			integ := &Integration{Name: "jobsbench", Destination: "https://example.com"}
+			if err := AddIntegration(integ); err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { DeleteIntegration(integ.Name) })
+			integ.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusNoContent, Request: r, Header: http.Header{}, Body: http.NoBody}, nil
+			})
+			allow, deny := make([]CallRule, size), make([]CallRule, size)
+			for i := range size {
+				methods := map[string]RequestConstraint{"GET": {}}
+				allow[i] = CallRule{Path: "/jobs/" + strconv.Itoa(i), Methods: methods}
+				deny[i] = CallRule{Path: "/private/" + strconv.Itoa(i), Methods: methods}
+			}
+			if err := SetAllowlist(integ.Name, []CallerConfig{{Rules: allow}}); err != nil {
+				b.Fatal(err)
+			}
+			if err := SetDenylist(integ.Name, []DenylistCaller{{Rules: deny}}); err != nil {
+				b.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "http://jobsbench"+allow[size-1].Path, nil)
+			b.ReportAllocs()
+			for b.Loop() {
+				rec := httptest.NewRecorder()
+				proxyHandler(rec, request.Clone(request.Context()))
+				if rec.Code != http.StatusNoContent {
+					b.Fatal(rec.Code)
+				}
+			}
+		})
 	}
 }

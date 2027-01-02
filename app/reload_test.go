@@ -25,7 +25,7 @@ import (
 
 func resetDenylistState() {
 	denylists.Lock()
-	denylists.m = make(map[string]map[string][]CallRule)
+	denylists.m = make(policies)
 	denylists.Unlock()
 }
 
@@ -59,7 +59,7 @@ func TestReloadAllowlistStale(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -100,7 +100,7 @@ func TestReloadAllowlistStale(t *testing.T) {
 	}
 
 	allowlists.RLock()
-	_, ok := allowlists.m["test"]["a"]
+	_, ok := allowlists.m["test"].named["a"]
 	allowlists.RUnlock()
 	if !ok {
 		t.Fatal("allowlist entry missing after load")
@@ -116,7 +116,7 @@ func TestReloadAllowlistStale(t *testing.T) {
 	}
 
 	allowlists.RLock()
-	_, ok = allowlists.m["test"]["a"]
+	_, ok = allowlists.m["test"].named["a"]
 	allowlists.RUnlock()
 	if !ok {
 		t.Fatal("allowlist entry lost after failed reload")
@@ -130,7 +130,7 @@ func TestReloadClearsSecretCache(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -209,7 +209,7 @@ func TestReloadMultipleIntegrationsRemainDistinct(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -270,7 +270,7 @@ func TestReloadIntegrationError(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -319,7 +319,7 @@ func TestReloadPrepareIntegrationFailureRollsBack(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -377,13 +377,13 @@ func TestReloadDenylistLoadError(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
-	denylists.Lock()
-	denylists.m["integration"] = map[string][]CallRule{"caller": {{}}}
-	denylists.Unlock()
+	if err := SetDenylist("integration", []DenylistCaller{{ID: "caller", Rules: []CallRule{{Path: "/", Methods: map[string]RequestConstraint{"GET": {}}}}}}); err != nil {
+		t.Fatal(err)
+	}
 
 	cfgFile, err := os.CreateTemp("", "cfg*.yaml")
 	if err != nil {
@@ -426,9 +426,9 @@ func TestReloadDenylistLoadError(t *testing.T) {
 	}
 
 	denylists.RLock()
-	callers, ok := denylists.m["integration"]["caller"]
+	caller, ok := denylists.m["integration"].named["caller"]
 	denylists.RUnlock()
-	if !ok || len(callers) == 0 {
+	if !ok || len(caller.Rules) == 0 {
 		t.Fatal("existing denylist entries should be preserved on load error")
 	}
 }
@@ -440,7 +440,7 @@ func TestReloadInvalidAllowlist(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -479,7 +479,7 @@ func TestReloadInvalidAllowlistKeepsExistingIntegrations(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -536,7 +536,7 @@ func TestReloadInvalidDenylist(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -584,7 +584,7 @@ func TestReloadInvalidDenylistRestoresPreviousState(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -671,7 +671,7 @@ func TestReloadDenylistMissing(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -747,7 +747,7 @@ func TestReloadSetDenylistError(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -785,7 +785,7 @@ func TestReloadSetDenylistError(t *testing.T) {
 	flag.Set("denylist", dlFile.Name())
 
 	old := buildDenylistForReload
-	buildDenylistForReload = func(string, []DenylistCaller) (map[string][]CallRule, error) {
+	buildDenylistForReload = func(string, []DenylistCaller) (*policy, error) {
 		return nil, fmt.Errorf("boom")
 	}
 	defer func() { buildDenylistForReload = old }()
@@ -817,7 +817,7 @@ func TestReloadSetDenylistErrorRestoresExistingState(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -888,7 +888,7 @@ func TestReloadSetDenylistErrorRestoresExistingState(t *testing.T) {
 	flag.Set("denylist", dlFile.Name())
 
 	old := buildDenylistForReload
-	buildDenylistForReload = func(string, []DenylistCaller) (map[string][]CallRule, error) {
+	buildDenylistForReload = func(string, []DenylistCaller) (*policy, error) {
 		allowlists.RLock()
 		_, haveBaseAllowlist := allowlists.m["base"]
 		_, haveTestAllowlist := allowlists.m["test"]
@@ -943,7 +943,7 @@ func TestReloadAllowlistMissing(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -993,7 +993,7 @@ func TestReloadAllowlistMissing(t *testing.T) {
 	}
 
 	allowlists.RLock()
-	_, ok := allowlists.m["test"]["a"]
+	_, ok := allowlists.m["test"].named["a"]
 	allowlists.RUnlock()
 	if !ok {
 		t.Fatal("allowlist entry missing after load")
@@ -1006,7 +1006,7 @@ func TestReloadAllowlistMissing(t *testing.T) {
 	}
 
 	allowlists.RLock()
-	_, ok = allowlists.m["test"]["a"]
+	_, ok = allowlists.m["test"].named["a"]
 	allowlists.RUnlock()
 	if !ok {
 		t.Fatal("allowlist entry lost after missing file reload")
@@ -1019,7 +1019,7 @@ func TestReloadDuplicateIntegration(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -1061,7 +1061,7 @@ func TestReloadRemoteSources(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -1105,7 +1105,7 @@ func TestReloadSetAllowlistError(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -1136,7 +1136,7 @@ func TestReloadSetAllowlistError(t *testing.T) {
 	flag.Set("denylist", writeEmptyDenylist(t))
 
 	old := buildAllowlistForReload
-	buildAllowlistForReload = func(string, []CallerConfig) (map[string]CallerConfig, error) {
+	buildAllowlistForReload = func(string, []CallerConfig) (*policy, error) {
 		return nil, fmt.Errorf("boom")
 	}
 	defer func() { buildAllowlistForReload = old }()
@@ -1168,7 +1168,7 @@ func TestReloadSetAllowlistErrorRestoresExistingState(t *testing.T) {
 	integrations.m = make(map[string]*Integration)
 	integrations.Unlock()
 	allowlists.Lock()
-	allowlists.m = make(map[string]map[string]CallerConfig)
+	allowlists.m = make(policies)
 	allowlists.Unlock()
 	resetDenylistState()
 
@@ -1219,7 +1219,7 @@ func TestReloadSetAllowlistErrorRestoresExistingState(t *testing.T) {
 	flag.Set("denylist", writeEmptyDenylist(t))
 
 	old := buildAllowlistForReload
-	buildAllowlistForReload = func(string, []CallerConfig) (map[string]CallerConfig, error) {
+	buildAllowlistForReload = func(string, []CallerConfig) (*policy, error) {
 		allowlists.RLock()
 		_, haveBaseAllowlist := allowlists.m["base"]
 		_, haveTestAllowlist := allowlists.m["test"]
@@ -1341,7 +1341,7 @@ func TestReloadPolicySnapshot(t *testing.T) {
 			t.Fatalf("accepted invalid denylist %q", invalid)
 		}
 		after := configForRequest("snapshot")
-		if after.integration != before.integration || len(after.allow) != 1 || len(after.deny) != 1 || after.integration.inLimiter.Allow("key") {
+		if after.integration != before.integration || len(after.allow.entries()) != 1 || len(after.deny.entries()) != 1 || after.integration.inLimiter.Allow("key") {
 			t.Fatalf("failed reload changed active state for %q", invalid)
 		}
 		if val, err := secrets.LoadSecret(context.Background(), "env:SNAPSHOT_SECRET"); err != nil || val != "first" {
@@ -1813,5 +1813,64 @@ func TestCheckKeepsActiveConfiguration(t *testing.T) {
 	out.Reset()
 	if err := checkConfiguration(&out); err != nil || !strings.Contains(out.String(), "integrations=0") {
 		t.Fatal("explicit empty config should be checkable", err)
+	}
+}
+
+func TestReloadRegexPoliciesAtomically(t *testing.T) {
+	const allow = `- integration: ordersbench
+  callers:
+  - id_regex: 'svc-.*'
+    rules: [{path_regex: '/orders/[0-9]+', methods: {GET: {}}}]
+`
+	const deny = `- integration: ordersbench
+  callers:
+  - rules: [{path: '/orders/*', methods: {GET: {query_regex: {view: 'internal|restricted'}}}}]
+`
+	installReloadFixture(t, strings.TrimPrefix(allow, "- integration: ordersbench\n  callers:\n"), deny)
+	if err := reload(); err != nil {
+		t.Fatal(err)
+	}
+	prev := configForRequest("ordersbench")
+	write := func(path, contents string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkRejected := func() {
+		t.Helper()
+		if err := reload(); err == nil || !strings.Contains(err.Error(), "regex") || strings.Contains(err.Error(), "hidden[") {
+			t.Fatalf("invalid reload: %v", err)
+		}
+		cfg := configForRequest("ordersbench")
+		if cfg.allow != prev.allow || cfg.deny != prev.deny || cfg.integration != prev.integration {
+			t.Fatal("partial policy reload")
+		}
+	}
+	write(*allowlistFile, strings.Replace(allow, "svc-.*", "hidden[", 1))
+	checkRejected()
+	write(*allowlistFile, strings.Replace(allow, "svc-.*", "job-.*", 1))
+	write(*denylistFile, strings.Replace(deny, "internal|restricted", "hidden[", 1))
+	checkRejected()
+	write(*denylistFile, deny)
+	if err := reload(); err != nil {
+		t.Fatal(err)
+	}
+	next := configForRequest("ordersbench")
+	for _, tc := range []struct {
+		cfg      requestConfig
+		id, view string
+		ok       bool
+	}{
+		{prev, "svc-a", "public", true},
+		{next, "svc-a", "public", false},
+		{next, "job-a", "public", true},
+		{next, "job-a", "restricted", false},
+	} {
+		r := httptest.NewRequest("GET", "/orders/17?view="+tc.view, nil)
+		w := httptest.NewRecorder()
+		if got := tc.cfg.authorize(w, r, tc.id); got != tc.ok || !got && w.Code != http.StatusForbidden {
+			t.Fatalf("caller %s view %s authorized=%t status=%d", tc.id, tc.view, got, w.Code)
+		}
 	}
 }

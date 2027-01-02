@@ -192,7 +192,7 @@ func (cfg requestConfig) authorize(w http.ResponseWriter, r *http.Request, calle
 	// Policies must not treat arbitrary client forwarding claims as verified.
 	stripForwardingHeaders(r.Header)
 	check := requestCheck{r: r}
-	if blocked, _ := check.denied(cfg.deny, caller); blocked {
+	if blocked, _ := check.lookup(cfg.deny, caller, r.URL.Path, r.Method, denyMode); blocked != nil {
 		logger.LogAttrs(r.Context(), slog.LevelWarn, "request denied by denylist",
 			slog.String("integration", integ.Name), slog.String("caller_id", caller))
 		proxyError(w, integ.Name, http.StatusForbidden, "denylist matched", internalReasonDenylistMatch)
@@ -200,8 +200,8 @@ func (cfg requestConfig) authorize(w http.ResponseWriter, r *http.Request, calle
 	}
 	// A present, empty caller map grants no access. Only absence disables the check.
 	if cfg.allow != nil {
-		_, ok, detail := check.allowed(integ.Name, cfg.allow, caller, r.URL.Path, r.Method)
-		if !ok {
+		if granted, miss := check.lookup(cfg.allow, caller, r.URL.Path, r.Method, allowMode); granted == nil {
+			detail := miss.String()
 			reason, metric := "no allowlist match", internalReasonNoAllowlistMatch
 			if detail != "" {
 				reason, metric = "request constraints not met", internalReasonConstraintFailure
